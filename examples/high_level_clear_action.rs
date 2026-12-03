@@ -6,10 +6,11 @@
 //! Run with: `cargo run --example high_level_clear_action`
 
 use eframe::egui;
-use rsplot::{GraphGrid, Plot1D, PlotWidget};
+use rsplot::{CurveSpec, GraphGrid, Plot1D, PlotWidget, Symbol};
 
 struct ClearActionApp {
     plot: Plot1D,
+    legend_selector: rsplot::LegendSelector,
 }
 
 impl ClearActionApp {
@@ -23,7 +24,10 @@ impl ClearActionApp {
         plot.set_graph_grid_mode(GraphGrid::MajorAndMinor);
         populate(&mut plot);
         plot.drain_events();
-        Self { plot }
+        Self {
+            plot,
+            legend_selector: rsplot::LegendSelector::new(),
+        }
     }
 }
 
@@ -34,7 +38,8 @@ impl eframe::App for ClearActionApp {
             .default_size(220.0)
             .show(ui, |ui| {
                 ui.heading("Legends");
-                self.plot.show_legend(ui);
+                self.plot
+                    .show_legend_selector(ui, &mut self.legend_selector);
                 ui.separator();
                 self.plot.show_active_stats(ui);
             });
@@ -62,7 +67,14 @@ fn populate(plot: &mut PlotWidget) {
 
     let sx: Vec<f64> = (0..32).map(|i| i as f64 / 31.0 * 12.0).collect();
     let sy: Vec<f64> = sx.iter().map(|x| 0.7 * (x * 1.8).cos()).collect();
-    plot.add_scatter_with_legend(&sx, &sy, egui::Color32::LIGHT_BLUE, "scatter");
+    let markers = plot.add_curve_spec(CurveSpec::markers(
+        &sx,
+        &sy,
+        egui::Color32::LIGHT_BLUE,
+        Symbol::Circle,
+        6.0,
+    ));
+    plot.set_item_legend(markers, "scatter");
 
     let edges: Vec<f64> = (0..=16).map(|i| i as f64 * 12.0 / 16.0).collect();
     let counts: Vec<f64> = edges
@@ -85,6 +97,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "rsplot - high-level clear action",
         options,
-        Box::new(|cc| Ok(Box::new(ClearActionApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(ClearActionApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

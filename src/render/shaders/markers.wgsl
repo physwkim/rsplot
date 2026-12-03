@@ -2,14 +2,13 @@
 //
 // A non-instanced draw of 6 * point-count vertices builds one screen-space quad
 // per point (read from the same storage buffer as the line). The quad spans
-// local coords uv ∈ [-1, 1]²; the fragment shader fills the symbol's signed
-// region and discards the rest. Sizes are in physical pixels, uniform under any
+// local coords uv ∈ [-1, 1]²; the fragment shader outputs the symbol's
+// coverage (silx `alphaSymbol`) and discards zero-coverage pixels. Sizes are in physical pixels, uniform under any
 // data aspect ratio or zoom (doc/design.md §13 B2).
 
 struct Params {
     ortho: mat4x4<f32>,
     color: vec4<f32>,
-    axis_log: vec2<f32>,      // 1.0 if that axis is log10, else 0.0
     viewport_px: vec2<f32>,   // data-area size in physical pixels
     half_size_px: f32,        // half the marker size, in physical pixels
     // 0 circle, 1 square, 2 cross, 3 plus, 4 triangle, 5 diamond, 6 point,
@@ -17,6 +16,7 @@ struct Params {
     // 14..17 caret left/right/up/down, 18 heart (matches Symbol::code).
     symbol: u32,
     use_vertex_color: f32,    // >0.5 to take each marker's color from `vcolors`
+    tie_shift_px: f32,        // how far `ortho` sits below the exact mapping
 };
 
 @group(0) @binding(0) var<storage, read> params: Params;
@@ -26,17 +26,10 @@ struct Params {
 // sampled, but the binding must be present). Mirrors curve.wgsl's vcolors.
 @group(0) @binding(2) var<storage, read> vcolors: array<vec4<f32>>;
 
-const INV_LN10: f32 = 0.4342944819032518;
-
-fn apply_scale(p: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(
-        select(p.x, log(p.x) * INV_LN10, params.axis_log.x > 0.5),
-        select(p.y, log(p.y) * INV_LN10, params.axis_log.y > 0.5),
-    );
-}
-
+// The points are already in the axes' scaled space (silx scales curves on
+// the CPU), so the map to clip space is linear.
 fn to_ndc(p: vec2<f32>) -> vec2<f32> {
-    let clip = params.ortho * vec4<f32>(apply_scale(p), 0.0, 1.0);
+    let clip = params.ortho * vec4<f32>(p, 0.0, 1.0);
     return clip.xy / clip.w;
 }
 
@@ -71,7 +64,12 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
     var out: VsOut;
     out.pos = vec4<f32>(pos_px / half_vp, 0.0, 1.0);
-    out.uv = corner;
+    // silx's symbol shaders read `gl_PointCoord`, whose y grows downward; the
+    // clip-space corner's y grows upward, so flip it. Every asymmetric glyph
+    // below (ticks, carets, heart, triangle) is written in that y-down frame.
+    // The tie shift decides which pixels a quad covers; the glyph is still
+    // sampled where GL samples it, or its hard thresholds see the shift.
+    out.uv = vec2<f32>(corner.x, params.tie_shift_px / params.half_size_px - corner.y);
     out.color = vcolors[ci];
     return out;
 }
@@ -81,9 +79,19 @@ fn edge(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
-fn inside(uv: vec2<f32>) -> bool {
-    // Bar half-thickness for cross/plus symbols.
-    let th = 0.32;
+// silx's `alphaSymbol` (GLPlotCurve.py:612-745): per-pixel coverage in [0, 1].
+// Symbols not yet ported return a hard 0/1.
+// silx's local_smoothstep(edge0, edge1, x) (GLSL 1.20 has no reversed-edge smoothstep).
+fn silx_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn hard(inside: bool) -> f32 {
+    return select(0.0, 1.0, inside);
+}
+
+fn alpha_symbol(uv: vec2<f32>) -> f32 {
     // Pixel-space offset from the marker center: silx's symbol shaders test
     // against fixed-pixel thresholds (`size * (coord - 0.5)` in GLPlotCurve.py),
     // which equals `half_size_px * uv` here since `marker_size = 2 * half_size_px`
@@ -91,94 +99,98 @@ fn inside(uv: vec2<f32>) -> bool {
     let pix = uv * params.half_size_px;
     switch params.symbol {
         case 0u: { // circle
-            return dot(uv, uv) <= 1.0;
+            return clamp(params.half_size_px * (1.0 - length(uv)), 0.0, 1.0);
         }
         case 1u: { // square (fills the whole quad)
-            return true;
+            return 1.0;
         }
         case 2u: { // cross (X): near either diagonal
-            let d1 = abs(uv.x - uv.y) * 0.70710677;
-            let d2 = abs(uv.x + uv.y) * 0.70710677;
-            return min(d1, d2) <= th;
+            let size = 2.0 * params.half_size_px;
+            let pos = floor(size * (uv * 0.5 + 0.5)) + 0.5;
+            let d1 = abs(pos.x - pos.y);
+            let d2 = abs(pos.x + pos.y - size);
+            return silx_smoothstep(1.5, 0.5, min(d1, d2));
         }
         case 3u: { // plus (+): horizontal or vertical bar
-            return abs(uv.x) <= th || abs(uv.y) <= th;
+            return silx_smoothstep(1.5, 0.5, min(abs(pix.x), abs(pix.y)));
         }
         case 4u: { // upward triangle
-            let a = vec2<f32>(0.0, 1.0);
-            let b = vec2<f32>(-0.866, -0.5);
-            let c = vec2<f32>(0.866, -0.5);
+            let a = vec2<f32>(0.0, -1.0);
+            let b = vec2<f32>(-0.866, 0.5);
+            let c = vec2<f32>(0.866, 0.5);
             let e1 = edge(uv, a, b);
             let e2 = edge(uv, b, c);
             let e3 = edge(uv, c, a);
-            return (e1 >= 0.0 && e2 >= 0.0 && e3 >= 0.0)
-                || (e1 <= 0.0 && e2 <= 0.0 && e3 <= 0.0);
+            return hard((e1 >= 0.0 && e2 >= 0.0 && e3 >= 0.0)
+                || (e1 <= 0.0 && e2 <= 0.0 && e3 <= 0.0));
         }
         case 5u: { // diamond (rotated square): silx |cx| + |cy| < 0.5
-            return abs(uv.x) + abs(uv.y) <= 1.0;
+            return clamp(params.half_size_px * (1.0 - abs(uv.x) - abs(uv.y)), 0.0, 1.0);
         }
         case 6u: { // point: a small filled circle (size shrunk on the CPU side)
-            return dot(uv, uv) <= 1.0;
+            return clamp(params.half_size_px * (1.0 - length(uv)), 0.0, 1.0);
         }
         case 7u: { // pixel: a single-pixel square (size set to 1px on the CPU side)
-            return true;
+            return 1.0;
         }
         case 8u: { // vertical line: thin vertical stroke (silx |pix.x| <= 1)
-            return abs(pix.x) <= 1.0;
+            return silx_smoothstep(1.5, 0.5, abs(pix.x));
         }
         case 9u: { // horizontal line: thin horizontal stroke (silx |pix.y| <= 1)
-            return abs(pix.y) <= 1.0;
+            return silx_smoothstep(1.5, 0.5, abs(pix.y));
         }
         case 10u: { // tick left: horizontal stroke on the left half (silx pix.x <= 0.5)
-            return pix.x <= 0.5 && abs(pix.y) <= 1.0;
+            return select(silx_smoothstep(1.5, 0.5, abs(pix.y)), 0.0, pix.x > 0.5);
         }
         case 11u: { // tick right: horizontal stroke on the right half (silx pix.x >= -0.5)
-            return pix.x >= -0.5 && abs(pix.y) <= 1.0;
+            return select(silx_smoothstep(1.5, 0.5, abs(pix.y)), 0.0, pix.x < -0.5);
         }
         case 12u: { // tick up: vertical stroke on the upper half (silx pix.y <= 0.5)
-            return pix.y <= 0.5 && abs(pix.x) <= 1.0;
+            return select(silx_smoothstep(1.5, 0.5, abs(pix.x)), 0.0, pix.y > 0.5);
         }
         case 13u: { // tick down: vertical stroke on the lower half (silx pix.y >= -0.5)
-            return pix.y >= -0.5 && abs(pix.x) <= 1.0;
+            return select(silx_smoothstep(1.5, 0.5, abs(pix.x)), 0.0, pix.y < -0.5);
         }
         case 14u: { // caret left: open wedge, silx |pix.x| - |pix.y| >= -0.1, pix.x > 0.5
-            return pix.x > 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1;
+            let d = abs(pix.x) - abs(pix.y);
+            return select(0.0, silx_smoothstep(-0.1, 0.1, d), d >= -0.1 && pix.x > 0.5);
         }
         case 15u: { // caret right: silx |pix.x| - |pix.y| >= -0.1, pix.x < 0.5
-            return pix.x < 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1;
+            let d = abs(pix.x) - abs(pix.y);
+            return select(0.0, silx_smoothstep(-0.1, 0.1, d), d >= -0.1 && pix.x < 0.5);
         }
         case 16u: { // caret up: silx |pix.y| - |pix.x| >= -0.1, pix.y > 0.5
-            return pix.y > 0.5 && (abs(pix.y) - abs(pix.x)) >= -0.1;
+            let d = abs(pix.y) - abs(pix.x);
+            return select(0.0, silx_smoothstep(-0.1, 0.1, d), d >= -0.1 && pix.y > 0.5);
         }
         case 17u: { // caret down: silx |pix.y| - |pix.x| >= -0.1, pix.y < 0.5
-            return pix.y < 0.5 && (abs(pix.y) - abs(pix.x)) >= -0.1;
+            let d = abs(pix.y) - abs(pix.x);
+            return select(0.0, silx_smoothstep(-0.1, 0.1, d), d >= -0.1 && pix.y < 0.5);
         }
         case 18u: { // heart: silx cardioid SDF (GLPlotCurve.py HEART fragment).
-            // silx works in `coord = (gl_PointCoord - 0.5) * 2`, which is exactly
-            // our `uv`. It then scales, biases, and tests r - d(theta) against the
-            // implicit heart curve. silx feathers the edge with
-            // smoothstep(0.1, 0.001, r - d); the 0.5-alpha silhouette contour sits
-            // at r - d ~= 0.05, which we use as the hard inside test.
+            // silx's HEART: coord = (gl_PointCoord - 0.5) * 2 is our `uv`; the edge
+            // is feathered with smoothstep(0.1, 0.001, r - d) over ~0.4 px.
             var p = uv * 0.75;
             p.y = p.y + 0.25;
             let a = atan2(p.x, -p.y) / 3.141593;
             let r = length(p);
             let h = abs(a);
             let d = (13.0 * h - 22.0 * h * h + 10.0 * h * h * h) / (6.0 - 5.0 * h);
-            return (r - d) <= 0.05;
+            return silx_smoothstep(0.1, 0.001, clamp(r - d, 0.0, 1.0));
         }
         default: {
-            return dot(uv, uv) <= 1.0;
+            return hard(dot(uv, uv) <= 1.0);
         }
     }
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    if (!inside(in.uv)) {
+    let a = alpha_symbol(in.uv);
+    if (a <= 0.0) {
         discard;
     }
     // Per-point scatter color when set (silx Scatter colormap RGBA, with any
     // per-point alpha already baked in on the CPU side), else the uniform color.
-    return select(params.color, in.color, params.use_vertex_color > 0.5);
+    return a * select(params.color, in.color, params.use_vertex_color > 0.5);
 }

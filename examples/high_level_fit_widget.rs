@@ -1,21 +1,19 @@
 //! Fit Widget Example.
 //!
-//! Demonstrates the `FitWidget` together with `ItemsSelectionDialog` reuse: the
-//! main window plots the candidate curves (the selected one drawn as the active
-//! curve), and the dialog (configured single-select, curve and histogram only)
-//! picks which one to fit. This mirrors silx `actions/fit.py`'s `_initFit`,
-//! which fits a curve FROM a plot: it builds an `ItemsSelectionDialog`, calls
-//! `setItemsSelectionMode(SingleSelection)` and
-//! `setAvailableKinds(["curve", "histogram"])`, then runs `setData` on the
-//! chosen item. The fit result (data + fitted curve) shows in the detached
-//! Fit Widget window.
+//! Demonstrates the fit window a `Plot1D` owns (its toolbar's fit button, silx
+//! `FitAction`) together with `ItemsSelectionDialog` reuse: the main window
+//! plots the candidate curves, and the dialog (configured single-select, curve
+//! and histogram only) picks which one is the active curve, which the fit
+//! follows. This mirrors silx `actions/fit.py`'s `_initFit`, which builds an
+//! `ItemsSelectionDialog` with `setItemsSelectionMode(SingleSelection)` and
+//! `setAvailableKinds(["curve", "histogram"])`. The fit result shows in the
+//! plot's Fit Widget window and as a `Fit <legend>` curve.
 //!
 //! Run with: `cargo run --example high_level_fit_widget`
 
 use eframe::egui;
 use rsplot::{
-    FitWidget, ItemHandle, ItemsSelectionDialog, Plot1D, PlotItemKind, SelectableItem,
-    SelectionMode,
+    ItemHandle, ItemsSelectionDialog, Plot1D, PlotItemKind, SelectableItem, SelectionMode,
 };
 
 /// One fittable dataset shown in the picker.
@@ -41,7 +39,6 @@ fn gaussian(mu: f64, sigma: f64, a: f64, bg: f64) -> Dataset {
 }
 
 struct FitApp {
-    fit_widget: FitWidget,
     datasets: Vec<Dataset>,
     /// Main-window plot of the candidate curves (silx fits a curve FROM a
     /// plot); the selected dataset is drawn as the active curve.
@@ -50,7 +47,7 @@ struct FitApp {
     curve_handles: Vec<ItemHandle>,
     /// Curve picker (silx `ItemsSelectionDialog`), single-select over curves.
     picker: ItemsSelectionDialog,
-    /// Index of the dataset currently feeding the fit widget.
+    /// Index of the dataset currently the active curve.
     fitted: Option<usize>,
 }
 
@@ -60,9 +57,6 @@ impl FitApp {
             .wgpu_render_state
             .as_ref()
             .expect("eframe must use the wgpu renderer");
-
-        let mut fit_widget = FitWidget::new(rs, 0);
-        fit_widget.set_open(true);
 
         let datasets = vec![
             Dataset {
@@ -79,7 +73,7 @@ impl FitApp {
             },
         ];
 
-        let mut plot = Plot1D::new(rs, 1);
+        let mut plot = Plot1D::new(rs, 0);
         plot.set_graph_title("Curves to fit (pick one on the left)");
         let colors = [
             egui::Color32::LIGHT_BLUE,
@@ -105,7 +99,6 @@ impl FitApp {
         picker.set_selection_mode(SelectionMode::Single);
 
         let mut app = Self {
-            fit_widget,
             datasets,
             plot,
             curve_handles,
@@ -113,12 +106,12 @@ impl FitApp {
             fitted: None,
         };
         app.sync_fitted_item();
+        app.plot.set_fit_open(true);
         app
     }
 
-    /// Feed the picker's currently selected dataset to the fit widget, if it
-    /// changed (silx `_setFittedItem` → `FitWidget.setData`), and highlight it
-    /// as the main plot's active curve.
+    /// Make the picker's selected dataset the plot's active curve, if it
+    /// changed; the plot's fit window follows the active curve.
     fn sync_fitted_item(&mut self) {
         // The picker is single-select, so at most one label comes back.
         let chosen = self
@@ -132,10 +125,6 @@ impl FitApp {
             self.fitted = chosen_idx;
             self.plot
                 .set_active_curve(chosen_idx.map(|i| self.curve_handles[i]));
-            if let Some(i) = chosen_idx {
-                let d = &self.datasets[i];
-                self.fit_widget.set_data(&d.x, &d.y);
-            }
         }
     }
 }
@@ -149,17 +138,13 @@ impl eframe::App for FitApp {
                 ui.heading("Curve to fit");
                 self.picker.ui(ui);
             });
-        // Apply any selection change to the fit widget's data.
+        // Apply any selection change to the active curve.
         self.sync_fitted_item();
 
         egui::CentralPanel::default().show(ui, |ui| {
-            if !self.fit_widget.is_open() && ui.button("Open Fit Widget").clicked() {
-                self.fit_widget.set_open(true);
-            }
-            // Main plot of the candidate curves; the fit widget renders into
-            // its own detached window beside this one.
-            self.plot.show(ui);
-            self.fit_widget.show(ui.ctx());
+            // The toolbar's fit button opens the fit window, which renders
+            // into its own detached window beside this one.
+            self.plot.show_with_toolbar(ui);
         });
     }
 }
@@ -171,6 +156,10 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(FitApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(FitApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

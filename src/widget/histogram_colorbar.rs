@@ -11,8 +11,9 @@
 //!
 //! This is an intentional pyqtgraph-style addition, not a silx widget: silx
 //! adjusts levels through a separate `ColormapDialog`. The bar's value axis spans
-//! the **data range** (padded for drag headroom), so the handles have room to
-//! move within it — unlike the static [`crate::widget::colorbar::ColorBarWidget`]
+//! the **data range and both levels** (padded for drag headroom) and holds while a
+//! level handle is dragged — unlike the static
+//! [`crate::widget::colorbar::ColorBarWidget`]
 //! whose axis is exactly `[vmin, vmax]`. The two never share an axis meaning, so
 //! they stay distinct widgets.
 //!
@@ -34,10 +35,10 @@ pub enum Handle {
     Max,
 }
 
-/// Fraction of the (transformed) data span added as headroom on each end of the
-/// axis, so the handles can be dragged slightly past the data min/max — the
-/// padding is fixed (data-derived), so it does not jitter while dragging.
-const AXIS_PAD_FRAC: f64 = 0.05;
+/// Margin added on each end of the axis, as a fraction of the (transformed)
+/// span: silx `setDataMargins(0.125, 0.125, ..)` (ColormapDialog.py:518). It is
+/// also how far one drag reaches past the outermost value.
+const AXIS_PAD_FRAC: f64 = 0.125;
 /// Gradient-strip thickness in points (matches silx `_ColorScale`, 25 px).
 const BAR_THICKNESS: f32 = 25.0;
 /// Minimum cross-axis room reserved on the right for value labels, in points.
@@ -57,10 +58,21 @@ const V_INSET: f32 = 6.0;
 
 // ── Pure mapping / hit-test / clamp helpers ─────────────────────────────────
 
+/// The scale of the bar's value axis under `norm`: silx's histogram plot is
+/// logarithmic under log normalization and linear otherwise
+/// (`_updateDisplayMode`, ColormapDialog.py:800-809).
+fn axis_scale(norm: Normalization) -> Normalization {
+    match norm {
+        Normalization::Log => Normalization::Log,
+        _ => Normalization::Linear,
+    }
+}
+
 /// The bar's value axis `(lo, hi)` for a `data_range` under `norm`: the data
-/// range, sanitized (swapped if reversed, expanded if degenerate, floored
-/// positive for log) and padded by `AXIS_PAD_FRAC` of the transformed span on
-/// each end for drag headroom.
+/// range, sanitized (swapped if reversed; under log a lower end `<= 0` gives way
+/// to the upper one, the only positive value the range holds; widened by a tenth
+/// of the value when empty) and padded by an eighth of its span on the
+/// axis (in decades under log) at each end.
 pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
     let (mut lo, mut hi) = data_range;
     if hi < lo {
@@ -69,75 +81,113 @@ pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
     // Log requires strictly-positive bounds before transforming.
     if norm == Normalization::Log {
         if hi <= 0.0 || !hi.is_finite() {
-            return (1.0, 10.0);
-        }
-        if lo <= 0.0 || !lo.is_finite() {
-            lo = hi * 1e-6;
+            // silx's limits for a plot with nothing to show.
+            (lo, hi) = (1.0, 100.0);
+        } else if lo <= 0.0 || !lo.is_finite() {
+            lo = hi;
         }
     }
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    // silx `checkAxisLimits` (panzoom.py:48-72), ahead of the margins.
+    if lo == hi {
+        let half = if lo == 0.0 { 0.1 } else { 0.1 * lo.abs() };
+        (lo, hi) = (lo - half, hi + half);
+    }
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() {
         return (lo, if hi > lo { hi } else { lo + 1.0 });
     }
-    let span = th - tl;
-    let pad = if span > 0.0 {
-        span * AXIS_PAD_FRAC
-    } else {
-        // Degenerate (all-equal) data: open a small symmetric window.
-        if tl.abs() > 0.0 { tl.abs() * 0.5 } else { 0.5 }
-    };
+    let pad = (th - tl) * AXIS_PAD_FRAC;
     (
-        norm.inverse_transform(tl - pad),
-        norm.inverse_transform(th + pad),
+        scale.inverse_transform(tl - pad),
+        scale.inverse_transform(th + pad),
     )
 }
 
-/// Map a data value to its `[0, 1]` fraction along the axis `[lo, hi]` under
-/// `norm` (0 at `lo`/bottom, 1 at `hi`/top), clamped. Returns 0 for a degenerate
+/// The span [`axis_range`] pads: the data and both levels, as silx's dialog
+/// bounds its histogram plot by both (`_updateLutItem`,
+/// ColormapDialog.py:703-742). A log axis has no place for a level `<= 0`
+/// (`_getDisplayableRange`, :488-512), and data reaching there starts at its
+/// smallest `positive` value.
+fn axis_span(
+    data_range: (f64, f64),
+    positive: Option<f64>,
+    levels: [f64; 2],
+    norm: Normalization,
+) -> (f64, f64) {
+    let (a, b) = data_range;
+    let (mut lo, mut hi) = (a.min(b), a.max(b));
+    if norm == Normalization::Log && lo <= 0.0 && hi > 0.0 {
+        lo = positive.map_or(hi, |p| p.min(hi));
+    }
+    let shown = |v: &f64| v.is_finite() && (norm != Normalization::Log || *v > 0.0);
+    for v in levels.into_iter().filter(shown) {
+        (lo, hi) = (lo.min(v), hi.max(v));
+    }
+    (lo, hi)
+}
+
+/// Map a data value to its `[0, 1]` fraction along the axis `[lo, hi]` (0 at
+/// `lo`/bottom, 1 at `hi`/top; logarithmic under [`Normalization::Log`], linear
+/// otherwise), clamped. Returns 0 for a degenerate
 /// axis. Non-finite transforms (e.g. log of a non-positive value) clamp to the
 /// near end.
 pub fn value_to_frac(v: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() || th <= tl {
         return 0.0;
     }
-    let tv = norm.transform(v);
+    let tv = scale.transform(v);
     ((tv - tl) / (th - tl)).clamp(0.0, 1.0)
 }
 
 /// Inverse of [`value_to_frac`]: map a `[0, 1]` fraction back to a data value on
 /// the axis `[lo, hi]` under `norm`. Returns `lo` for a degenerate axis.
 pub fn frac_to_value(frac: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() || th <= tl {
         return lo;
     }
     let t = tl + frac.clamp(0.0, 1.0) * (th - tl);
-    norm.inverse_transform(t)
+    scale.inverse_transform(t)
+}
+
+/// Index of the first histogram bin drawn under `norm`, `None` when no bin is:
+/// silx `_ColormapHistogram._computeNormalizedHistogram` keeps the bins whose
+/// lower edge `norm` accepts (`is_valid`: `> 0` for log, `>= 0` for sqrt).
+pub fn first_valid_bin(edges: &[f64], norm: Normalization) -> Option<usize> {
+    let valid = |e: f64| match norm {
+        Normalization::Log => e > 0.0,
+        Normalization::Sqrt => e >= 0.0,
+        _ => true,
+    };
+    // Lower edges only; edges increase monotonically.
+    edges
+        .split_last()
+        .and_then(|(_, lower)| lower.iter().position(|&e| valid(e)))
 }
 
 /// Which handle (if any) a pointer at `pointer_frac` grabs, given the handle
 /// fractions and a tolerance `tol` (all in `[0, 1]` axis fraction). When both
-/// are within tolerance the nearer one wins.
+/// are within tolerance the max handle wins (silx picks the top-most marker).
 pub fn hit_handle(pointer_frac: f64, vmin_frac: f64, vmax_frac: f64, tol: f64) -> Option<Handle> {
-    let dmin = (pointer_frac - vmin_frac).abs();
-    let dmax = (pointer_frac - vmax_frac).abs();
-    match (dmin <= tol, dmax <= tol) {
-        (true, true) => Some(if dmin <= dmax {
-            Handle::Min
-        } else {
-            Handle::Max
-        }),
-        (true, false) => Some(Handle::Min),
-        (false, true) => Some(Handle::Max),
-        (false, false) => None,
+    // silx `_getMarkerAt` picks the top-most marker; "Max" is added after
+    // "Min", so it wins whenever both are in reach (including vmin == vmax).
+    if (pointer_frac - vmax_frac).abs() <= tol {
+        Some(Handle::Max)
+    } else if (pointer_frac - vmin_frac).abs() <= tol {
+        Some(Handle::Min)
+    } else {
+        None
     }
 }
 
-/// The level pair the context menu's "Auto range" resets to (pyqtgraph
+/// The level pair the context menu's "Auto range" resets to off a log axis (pyqtgraph
 /// `HistogramLUTItem.imageChanged(autoLevel=True)`: the data extremes): the
 /// data range, swapped if reversed; `None` when degenerate or non-finite
 /// (there is no sensible pair to set).
@@ -149,10 +199,38 @@ pub fn auto_range_levels(data_range: (f64, f64)) -> Option<(f64, f64)> {
     (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
 }
 
-/// Apply a dragged `handle` to `value` and return the new `(vmin, vmax)` pair.
-/// The dragged handle is clamped into `[lo, hi]` and may not cross the other
-/// handle: `vmin + min_sep <= vmax` always holds, and the non-dragged level is
-/// preserved. `min_sep` is a value-space minimum separation.
+/// "Auto range" under `norm`. Under log it never picks a level `<= 0`: silx
+/// `LogarithmicNormalization.autoscale_minmax` (math/colormap.py:421-422) takes
+/// the smallest `positive` value, and without one the minimum is
+/// `DEFAULT_RANGE`'s and the maximum no lower (math/colormap.py:290-297).
+fn auto_levels(
+    data_range: (f64, f64),
+    positive: Option<f64>,
+    norm: Normalization,
+) -> Option<(f64, f64)> {
+    if norm != Normalization::Log {
+        return auto_range_levels(data_range);
+    }
+    let lo = data_range.0.min(data_range.1);
+    let hi = data_range.0.max(data_range.1);
+    if lo > 0.0 {
+        return auto_range_levels((lo, hi));
+    }
+    match positive {
+        Some(positive) => auto_range_levels((positive.min(hi), hi)),
+        None => {
+            let (min, max) = (1.0, 10.0);
+            let hi = if hi.is_finite() { hi } else { max };
+            Some((min, hi.max(min)))
+        }
+    }
+}
+
+/// Apply a dragged `handle` to `value` and return the new `(vmin, vmax)` pair
+/// (silx `ColormapDialog._plotMinMarkerConstraint` / `_plotMaxMarkerConstraint`):
+/// the min handle may reach `vmax` and the max handle `vmin`, with no minimum
+/// separation. `[lo, hi]` is the visible axis, which bounds the pointer, but
+/// the level order wins over it; the non-dragged level is preserved.
 pub fn apply_handle_drag(
     handle: Handle,
     value: f64,
@@ -160,18 +238,38 @@ pub fn apply_handle_drag(
     vmax: f64,
     lo: f64,
     hi: f64,
-    min_sep: f64,
 ) -> (f64, f64) {
     match handle {
-        Handle::Min => {
-            // Upper bound never drops below `lo`, so `clamp` sees lo <= upper.
-            let upper = (vmax - min_sep).max(lo);
-            (value.clamp(lo, upper), vmax)
-        }
-        Handle::Max => {
-            let lower = (vmin + min_sep).min(hi);
-            (vmin, value.clamp(lower, hi))
-        }
+        Handle::Min => (value.clamp(lo, hi).min(vmax), vmax),
+        Handle::Max => (vmin, value.clamp(lo, hi).max(vmin)),
+    }
+}
+
+/// Where silx's blue "Gamma" marker sits (`ColormapDialog._updateGammaPosition`):
+/// the value whose normalized ratio is one half, `vmin + range * 0.5^(1/gamma)`;
+/// `vmin` when the range is not positive.
+pub fn gamma_marker_value(vmin: f64, vmax: f64, gamma: f64) -> f64 {
+    let range = vmax - vmin;
+    if range > 0.0 {
+        vmin + range * 0.5_f64.powf(1.0 / gamma)
+    } else {
+        vmin
+    }
+}
+
+/// The gamma a dragged marker at `pos` stands for (silx
+/// `_histogramRangeMoving`), clipped to the gamma spin box's `[0.01, 100]`.
+pub fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f64 {
+    const GAMMA_MIN: f64 = 0.01;
+    const GAMMA_MAX: f64 = 100.0;
+    if vmax < vmin {
+        1.0
+    } else if pos >= vmax {
+        GAMMA_MAX
+    } else if pos <= vmin {
+        GAMMA_MIN
+    } else {
+        (0.5_f64.ln() / ((pos - vmin) / (vmax - vmin)).ln()).clamp(GAMMA_MIN, GAMMA_MAX)
     }
 }
 
@@ -211,6 +309,9 @@ pub struct HistogramColorBarResponse {
     /// drag, or "Auto range" from the right-click menu (the data extremes) —
     /// ready to apply to the colormap; `None` when nothing changed.
     pub dragged_levels: Option<(f64, f64)>,
+    /// The new gamma exponent when the Gamma marker (shown for
+    /// [`Normalization::Gamma`] only) was dragged this frame.
+    pub dragged_gamma: Option<f64>,
 }
 
 impl HistogramColorBar {
@@ -280,7 +381,28 @@ impl HistogramColorBar {
         response: egui::Response,
     ) -> HistogramColorBarResponse {
         let norm = self.colormap.normalization;
-        let (lo, hi) = axis_range(self.data_range, norm);
+        let min_id = response.id.with("hcb_min");
+        let max_id = response.id.with("hcb_max");
+        // silx rescales its histogram plot when a marker is released
+        // (`markerMoved`, ColormapDialog.py:616): the axis the user grabbed
+        // holds until then.
+        let axis_id = response.id.with("hcb_axis");
+        let dragging = ui.ctx().is_being_dragged(min_id) || ui.ctx().is_being_dragged(max_id);
+        let held = dragging
+            .then(|| ui.data(|d| d.get_temp::<(f64, f64)>(axis_id)))
+            .flatten();
+        // silx's histogram is binned from the smallest positive value under
+        // log, so its first positive edge is that value.
+        let positive = self
+            .histogram
+            .as_ref()
+            .and_then(|(_, edges)| first_valid_bin(edges, Normalization::Log).map(|i| edges[i]));
+        let (lo, hi) = held.unwrap_or_else(|| {
+            let levels = [self.vmin, self.vmax];
+            let span = axis_span(self.data_range, positive, levels, norm);
+            axis_range(span, norm)
+        });
+        ui.data_mut(|d| d.insert_temp(axis_id, (lo, hi)));
 
         // Vertical span of the strip: the caller-pinned bounds (the image's
         // data-area guides) when given, else the allocated box inset by V_INSET.
@@ -305,19 +427,17 @@ impl HistogramColorBar {
                 pos2(rect.right(), y + HANDLE_GRAB_HALF),
             )
         };
-        let min_resp = ui.interact(
-            grab(y_of_frac(vmin_frac)),
-            response.id.with("hcb_min"),
-            Sense::drag(),
-        );
-        let max_resp = ui.interact(
-            grab(y_of_frac(vmax_frac)),
-            response.id.with("hcb_max"),
-            Sense::drag(),
-        );
+        // silx ColormapDialog: markers are draggable only if the colormap is editable.
+        let sense = if self.colormap.is_editable() {
+            Sense::drag()
+        } else {
+            Sense::hover()
+        };
+        let min_resp = ui.interact(grab(y_of_frac(vmin_frac)), min_id, sense);
+        let max_resp = ui.interact(grab(y_of_frac(vmax_frac)), max_id, sense);
 
-        let min_sep = ((hi - lo).abs() * 0.005).max(f64::MIN_POSITIVE);
         let mut dragged_levels = None;
+        let mut dragged_gamma = None;
         let frac_at = |y: f32| ((bar_bottom - y) / bar_height).clamp(0.0, 1.0) as f64;
         if min_resp.dragged()
             && let Some(p) = min_resp.interact_pointer_pos()
@@ -330,7 +450,6 @@ impl HistogramColorBar {
                 self.vmax,
                 lo,
                 hi,
-                min_sep,
             ));
         } else if max_resp.dragged()
             && let Some(p) = max_resp.interact_pointer_pos()
@@ -343,10 +462,28 @@ impl HistogramColorBar {
                 self.vmax,
                 lo,
                 hi,
-                min_sep,
             ));
         }
-        if min_resp.hovered() || max_resp.hovered() || min_resp.dragged() || max_resp.dragged() {
+        if norm == Normalization::Gamma {
+            let gamma_pos = gamma_marker_value(self.vmin, self.vmax, self.colormap.gamma as f64);
+            let gamma_resp = ui.interact(
+                grab(y_of_frac(value_to_frac(gamma_pos, lo, hi, norm))),
+                response.id.with("hcb_gamma"),
+                Sense::drag(),
+            );
+            if gamma_resp.dragged()
+                && let Some(p) = gamma_resp.interact_pointer_pos()
+            {
+                // silx `_plotGammaMarkerConstraint`: the marker stays in [vmin, vmax].
+                let v = frac_to_value(frac_at(p.y), lo, hi, norm)
+                    .clamp(self.vmin.min(self.vmax), self.vmax);
+                dragged_gamma = Some(gamma_from_marker(v, self.vmin, self.vmax));
+            }
+            if gamma_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+        }
+        if self.colormap.is_editable() && (min_resp.hovered() || max_resp.hovered()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
 
@@ -356,7 +493,7 @@ impl HistogramColorBar {
         // level change reaches the owner through one apply path.
         response.context_menu(|ui| {
             if ui.button("Auto range").clicked() {
-                if let Some(levels) = auto_range_levels(self.data_range) {
+                if let Some(levels) = auto_levels(self.data_range, positive, norm) {
                     dragged_levels = Some(levels);
                 }
                 ui.close();
@@ -396,12 +533,16 @@ impl HistogramColorBar {
         let hist_rect = Rect::from_min_max(pos2(rect.left(), bar_top), pos2(bar_left, bar_bottom));
 
         if ui.is_rect_visible(rect) {
-            self.paint(ui, rect, bar_rect, hist_rect, lo, hi, draw_vmin, draw_vmax);
+            let draw_gamma = dragged_gamma.unwrap_or(self.colormap.gamma as f64);
+            self.paint(
+                ui, rect, bar_rect, hist_rect, lo, hi, draw_vmin, draw_vmax, draw_gamma,
+            );
         }
 
         HistogramColorBarResponse {
             response,
             dragged_levels,
+            dragged_gamma,
         }
     }
 
@@ -416,6 +557,7 @@ impl HistogramColorBar {
         hi: f64,
         draw_vmin: f64,
         draw_vmax: f64,
+        draw_gamma: f64,
     ) {
         let norm = self.colormap.normalization;
         let fg = ui.visuals().text_color();
@@ -426,11 +568,18 @@ impl HistogramColorBar {
 
         // 1) Histogram bars, growing leftward from the gradient strip.
         if let Some((counts, edges)) = &self.histogram {
-            let max_count = counts.iter().copied().max().unwrap_or(0);
-            if max_count > 0 && hist_rect.width() > 0.0 {
+            let first = first_valid_bin(edges, norm);
+            // The kept bins set the scale, like silx's clipped histogram.
+            let max_count = counts
+                .iter()
+                .skip(first.unwrap_or(0))
+                .copied()
+                .max()
+                .unwrap_or(0);
+            if let (Some(first), true) = (first, max_count > 0 && hist_rect.width() > 0.0) {
                 let hist_fill = fg.gamma_multiply(0.40);
                 let w = hist_rect.width();
-                for (i, &c) in counts.iter().enumerate() {
+                for (i, &c) in counts.iter().enumerate().skip(first) {
                     if c == 0 {
                         continue;
                     }
@@ -457,7 +606,7 @@ impl HistogramColorBar {
             let value = frac_to_value(frac, lo, hi, norm);
             let idx =
                 ((self.colormap.normalize(value) * 255.0).round() as i32).clamp(0, 255) as usize;
-            let c = self.colormap.lut[idx];
+            let c = self.colormap.sample(idx, 256);
             painter.rect_filled(
                 Rect::from_min_max(pos2(bar_rect.left(), y0), pos2(bar_rect.right(), y0 + 1.0)),
                 egui::CornerRadius::ZERO,
@@ -479,6 +628,22 @@ impl HistogramColorBar {
         };
         self.paint_handle(&painter, &columns, y_of(draw_vmax), draw_vmax, fg);
         self.paint_handle(&painter, &columns, y_of(draw_vmin), draw_vmin, fg);
+        if norm == Normalization::Gamma {
+            // silx's blue "Gamma" marker.
+            let y = y_of(gamma_marker_value(draw_vmin, draw_vmax, draw_gamma));
+            let blue = Color32::from_rgb(0, 0, 255);
+            painter.line_segment(
+                [pos2(columns.hist_left, y), pos2(bar_rect.right(), y)],
+                Stroke::new(1.5_f32, blue),
+            );
+            painter.text(
+                pos2(columns.hist_left + 2.0, y - 1.0),
+                egui::Align2::LEFT_BOTTOM,
+                "Gamma",
+                FontId::proportional(FONT_SIZE),
+                blue,
+            );
+        }
     }
 
     /// Draw one level handle: a line across the histogram + strip, a right-
@@ -545,11 +710,33 @@ mod tests {
     // ── axis_range ──────────────────────────────────────────────────────
 
     #[test]
-    fn axis_range_pads_linear_span_symmetrically() {
-        let (lo, hi) = axis_range((0.0, 100.0), Normalization::Linear);
-        // 5% of 100 padded on each end.
-        assert!((lo - (-5.0)).abs() < 1e-9, "{lo}");
-        assert!((hi - 105.0).abs() < 1e-9, "{hi}");
+    fn axis_range_pads_the_span_as_silx_data_margins() {
+        // Limits read off silx's ColormapDialog histogram plot.
+        let n = Normalization::Linear;
+        let log = Normalization::Log;
+        for (range, norm, want) in [
+            ((2.0, 8.0), n, (1.25, 8.75)),
+            ((5.0, 5.0), n, (4.375, 5.625)),
+            ((-5.0, -5.0), n, (-5.625, -4.375)),
+            ((0.0, 0.0), n, (-0.125, 0.125)),
+            ((10.0, 100.0), log, (7.498942093324558, 133.3521432163324)),
+        ] {
+            let (lo, hi) = axis_range(range, norm);
+            assert!(
+                (lo - want.0).abs() < 1e-9 && (hi - want.1).abs() < 1e-9,
+                "{range:?} {norm:?}: ({lo}, {hi}) vs {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn axis_range_degenerate_log_widens_before_the_margins() {
+        // silx `checkAxisLimits`: (0.9 v, 1.1 v), then 0.125 of that in log10.
+        let (lo, hi) = axis_range((5.0, 5.0), Normalization::Log);
+        let (a, b) = (4.5_f64.log10(), 5.5_f64.log10());
+        let pad = 0.125 * (b - a);
+        assert!((lo.log10() - (a - pad)).abs() < 1e-12, "{lo}");
+        assert!((hi.log10() - (b + pad)).abs() < 1e-12, "{hi}");
     }
 
     #[test]
@@ -557,12 +744,6 @@ mod tests {
         let (lo, hi) = axis_range((10.0, 2.0), Normalization::Linear);
         assert!(lo < hi);
         assert!(lo < 2.0 && hi > 10.0);
-    }
-
-    #[test]
-    fn axis_range_degenerate_opens_a_window() {
-        let (lo, hi) = axis_range((7.0, 7.0), Normalization::Linear);
-        assert!(lo < 7.0 && hi > 7.0, "({lo}, {hi})");
     }
 
     #[test]
@@ -575,7 +756,24 @@ mod tests {
     #[test]
     fn axis_range_log_all_nonpositive_falls_back() {
         let (lo, hi) = axis_range((-5.0, -1.0), Normalization::Log);
-        assert_eq!((lo, hi), (1.0, 10.0));
+        // silx's default limits 1..100, padded.
+        assert!((lo - 10f64.powf(-0.25)).abs() < 1e-12, "{lo}");
+        assert!((hi - 10f64.powf(2.25)).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
+    fn the_axis_is_logarithmic_only_under_log() {
+        use Normalization::{Arcsinh, Gamma, Sqrt};
+        for norm in [Sqrt, Arcsinh, Gamma] {
+            assert_eq!(axis_range((2.0, 8.0), norm), (1.25, 8.75), "{norm:?}");
+            assert_eq!(value_to_frac(5.0, 0.0, 10.0, norm), 0.5, "{norm:?}");
+            assert_eq!(frac_to_value(0.25, -2.0, 6.0, norm), 0.0, "{norm:?}");
+        }
+        // A linear axis has a place for a negative level under sqrt too.
+        assert_eq!(
+            axis_span((0.0, 10.0), None, [-4.0, 8.0], Sqrt),
+            (-4.0, 10.0)
+        );
     }
 
     // ── value_to_frac / frac_to_value ───────────────────────────────────
@@ -623,6 +821,21 @@ mod tests {
     // ── hit_handle ──────────────────────────────────────────────────────
 
     #[test]
+    fn first_valid_bin_clips_edges_the_norm_rejects() {
+        let edges = [-2.0, -1.0, 0.0, 1.0, 2.0];
+        // Log needs a lower edge > 0: bins 0..=2 start at -2, -1, 0.
+        assert_eq!(first_valid_bin(&edges, Normalization::Log), Some(3));
+        // Sqrt accepts 0.
+        assert_eq!(first_valid_bin(&edges, Normalization::Sqrt), Some(2));
+        assert_eq!(first_valid_bin(&edges, Normalization::Linear), Some(0));
+        // silx: all lower edges invalid -> no histogram.
+        assert_eq!(
+            first_valid_bin(&[-3.0, -2.0, -1.0], Normalization::Log),
+            None
+        );
+    }
+
+    #[test]
     fn hit_handle_picks_nearest_within_tol() {
         assert_eq!(hit_handle(0.21, 0.2, 0.8, 0.05), Some(Handle::Min));
         assert_eq!(hit_handle(0.79, 0.2, 0.8, 0.05), Some(Handle::Max));
@@ -630,10 +843,13 @@ mod tests {
     }
 
     #[test]
-    fn hit_handle_both_in_tol_takes_closer() {
-        // Handles close together; pointer nearer the max.
+    fn hit_handle_both_in_tol_takes_the_max_marker_like_silx() {
+        // silx `_getMarkerAt` returns the top-most marker under the pointer, and
+        // "Max" is added after "Min": it wins whenever both are in reach, nearer
+        // or not — including when vmin == vmax.
         assert_eq!(hit_handle(0.52, 0.48, 0.53, 0.1), Some(Handle::Max));
-        assert_eq!(hit_handle(0.49, 0.48, 0.53, 0.1), Some(Handle::Min));
+        assert_eq!(hit_handle(0.49, 0.48, 0.53, 0.1), Some(Handle::Max));
+        assert_eq!(hit_handle(0.5, 0.5, 0.5, 0.05), Some(Handle::Max));
     }
 
     // ── auto_range_levels ───────────────────────────────────────────────
@@ -660,31 +876,88 @@ mod tests {
     #[test]
     fn apply_handle_drag_min_clamps_to_lo_and_below_vmax() {
         // Drag min below lo -> clamps to lo; vmax untouched.
-        let (a, b) = apply_handle_drag(Handle::Min, -100.0, 2.0, 8.0, 0.0, 10.0, 0.5);
+        let (a, b) = apply_handle_drag(Handle::Min, -100.0, 2.0, 8.0, 0.0, 10.0);
         assert_eq!((a, b), (0.0, 8.0));
-        // Drag min up past vmax -> stops min_sep below vmax.
-        let (a, b) = apply_handle_drag(Handle::Min, 20.0, 2.0, 8.0, 0.0, 10.0, 0.5);
-        assert!((a - 7.5).abs() < 1e-12, "{a}");
-        assert_eq!(b, 8.0);
+        // Drag min up past vmax -> stops at vmax itself (silx
+        // `_plotMinMarkerConstraint`: `min(x, vmax)`, no separation).
+        let (a, b) = apply_handle_drag(Handle::Min, 20.0, 2.0, 8.0, 0.0, 10.0);
+        assert_eq!((a, b), (8.0, 8.0));
     }
 
     #[test]
     fn apply_handle_drag_max_clamps_to_hi_and_above_vmin() {
         // Drag max above hi -> clamps to hi; vmin untouched.
-        let (a, b) = apply_handle_drag(Handle::Max, 100.0, 2.0, 8.0, 0.0, 10.0, 0.5);
+        let (a, b) = apply_handle_drag(Handle::Max, 100.0, 2.0, 8.0, 0.0, 10.0);
         assert_eq!((a, b), (2.0, 10.0));
-        // Drag max down past vmin -> stops min_sep above vmin.
-        let (a, b) = apply_handle_drag(Handle::Max, -5.0, 2.0, 8.0, 0.0, 10.0, 0.5);
-        assert_eq!(a, 2.0);
-        assert!((b - 2.5).abs() < 1e-12, "{b}");
+        // Drag max down past vmin -> stops at vmin itself (silx
+        // `_plotMaxMarkerConstraint`: `max(x, vmin)`).
+        let (a, b) = apply_handle_drag(Handle::Max, -5.0, 2.0, 8.0, 0.0, 10.0);
+        assert_eq!((a, b), (2.0, 2.0));
     }
 
     #[test]
     fn apply_handle_drag_does_not_panic_when_levels_touch_lo() {
         // vmax already at lo: upper bound is max(vmax-sep, lo) == lo, clamp(lo,lo).
-        let (a, b) = apply_handle_drag(Handle::Min, 5.0, 0.0, 0.0, 0.0, 10.0, 0.5);
+        let (a, b) = apply_handle_drag(Handle::Min, 5.0, 0.0, 0.0, 0.0, 10.0);
         assert_eq!(a, 0.0);
         assert_eq!(b, 0.0);
+    }
+
+    #[test]
+    fn apply_handle_drag_keeps_the_levels_ordered_when_both_are_off_the_axis() {
+        // Both levels above the axis: max stops at vmin, not at `hi`.
+        let (a, b) = apply_handle_drag(Handle::Max, 9.0, 20.0, 30.0, 0.0, 10.0);
+        assert_eq!((a, b), (20.0, 20.0));
+        // Both below: min stops at vmax, not at `lo`.
+        let (a, b) = apply_handle_drag(Handle::Min, 1.0, -30.0, -20.0, 0.0, 10.0);
+        assert_eq!((a, b), (-20.0, -20.0));
+    }
+
+    /// Drag from `from` through `to` on a bar spanning y 20..220 over the data
+    /// 0..10, feeding each reported level pair back; returns the final pair.
+    fn drag_levels(mut levels: (f64, f64), from: f32, to: &[f32]) -> (f64, f64) {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
+        let from = pos2(40.0, from);
+        let press = Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        let moves = to.iter().map(|&y| Event::PointerMoved(pos2(40.0, y)));
+        for event in [Event::PointerMoved(from), press].into_iter().chain(moves) {
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let bar = HistogramColorBar::new(Colormap::viridis(levels.0, levels.1))
+                    .with_data_range((0.0, 10.0))
+                    .with_bar_bounds(20.0, 220.0);
+                levels = bar.ui_at(ui, gutter).dragged_levels.unwrap_or(levels);
+            });
+        }
+        levels
+    }
+
+    #[test]
+    fn the_axis_covers_levels_outside_the_data_so_both_handles_can_be_grabbed() {
+        // Data 0..10, levels 20..30: the axis is 0..30 padded by 3.75, so Min
+        // sits at 20 and Max at 30, apart.
+        let y_of = |v: f64| 220.0 - 200.0 * ((v + 3.75) / 37.5) as f32;
+        let (vmin, vmax) = drag_levels((20.0, 30.0), y_of(20.0), &[200.0, y_of(5.0)]);
+        assert!((vmin - 5.0).abs() < 1e-4, "{vmin}");
+        assert_eq!(vmax, 30.0);
+    }
+
+    #[test]
+    fn the_axis_holds_while_a_handle_is_dragged() {
+        // Held past the top, Max stays at the grabbed axis's end; an axis
+        // following the level would creep outward frame after frame.
+        let (_, vmax) = drag_levels((0.0, 10.0), 220.0 - 200.0 * (11.25 / 12.5), &[10.0; 5]);
+        assert!((vmax - 11.25).abs() < 1e-9, "{vmax}");
     }
 
     // ── widget plumbing ─────────────────────────────────────────────────
@@ -832,6 +1105,244 @@ mod tests {
                 gutter.right()
             );
         }
+    }
+
+    /// Drag the vmin handle (levels 0.25..1.0 on a 0..1 axis, bar y 20..220)
+    /// from its position up to the half-way y; returns the last frame's
+    /// `dragged_levels`.
+    fn drag_min_handle(colormap: Colormap) -> Option<(f64, f64)> {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
+        // 0.25 on the axis -0.125..1.125.
+        let from = pos2(40.0, 160.0);
+        let to = pos2(40.0, 120.0);
+        let mut last = None;
+        let frames = [
+            vec![Event::PointerMoved(from)],
+            vec![Event::PointerButton {
+                pos: from,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+            vec![Event::PointerMoved(pos2(40.0, 140.0))],
+            vec![Event::PointerMoved(to)],
+        ];
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let bar = HistogramColorBar::new(colormap.clone())
+                    .with_data_range((0.0, 1.0))
+                    .with_levels(0.25, 1.0)
+                    .with_bar_bounds(20.0, 220.0);
+                last = bar.ui_at(ui, gutter).dragged_levels;
+            });
+        }
+        last
+    }
+
+    #[test]
+    fn dragging_the_min_handle_reports_the_new_level() {
+        let (vmin, vmax) = drag_min_handle(Colormap::viridis(0.25, 1.0)).expect("drag reported");
+        assert!((vmin - 0.5).abs() < 1e-6, "vmin {vmin}");
+        assert_eq!(vmax, 1.0);
+    }
+
+    /// silx bins a log histogram from the smallest positive value
+    /// (ColormapDialog.py:1255-1291), which bounds the plot where the data
+    /// reaches zero or below.
+    #[test]
+    fn a_log_axis_over_data_reaching_below_zero_starts_at_the_smallest_positive() {
+        use egui::{Event, PointerButton};
+        let data = [-5.0, 0.0, 0.5, 1000.0];
+        let histogram = crate::core::histogram::compute_histogram(&data, None, true);
+        let mut cm = Colormap::viridis(10.0, 100.0);
+        cm.normalization = Normalization::Log;
+        let ctx = egui::Context::default();
+        let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
+        // 10 on the padded axis; the drag goes past the bottom of the bar.
+        let (lo, hi) = axis_range((0.5, 1000.0), Normalization::Log);
+        let at = value_to_frac(10.0, lo, hi, Normalization::Log) as f32;
+        let from = pos2(40.0, 220.0 - 200.0 * at);
+        let press = Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        let to = [200.0, 229.0].map(|y| Event::PointerMoved(pos2(40.0, y)));
+        let mut last = None;
+        for event in [Event::PointerMoved(from), press].into_iter().chain(to) {
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let bar = HistogramColorBar::new(cm.clone())
+                    .with_data_range((-5.0, 1000.0))
+                    .with_histogram(histogram.clone())
+                    .with_bar_bounds(20.0, 220.0);
+                last = bar.ui_at(ui, gutter).dragged_levels;
+            });
+        }
+        let (vmin, _) = last.expect("drag reported");
+        assert!((vmin / lo - 1.0).abs() < 1e-9, "{vmin} vs {lo}");
+    }
+
+    /// The levels "Auto range" picked from the context menu sets under Log.
+    fn log_auto_range(data: &[f64], data_range: (f64, f64)) -> Option<(f64, f64)> {
+        use egui_kittest::{Harness, kittest::Queryable};
+        // No samples: a bar given a data range and no histogram.
+        let histogram = crate::core::histogram::compute_histogram(data, None, true);
+        let mut cm = Colormap::viridis(10.0, 100.0);
+        cm.normalization = Normalization::Log;
+        let mut harness = Harness::builder().build_ui_state(
+            move |ui, picked: &mut Option<(f64, f64)>| {
+                let bar = HistogramColorBar::new(cm.clone())
+                    .with_data_range(data_range)
+                    .with_histogram(histogram.clone());
+                let response = bar.ui(ui, egui::vec2(60.0, 220.0));
+                *picked = response.dragged_levels.or(*picked);
+            },
+            None,
+        );
+        harness.run();
+        // Clear of both level handles on each axis tested.
+        let at = pos2(30.0, 60.0);
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerMoved(at));
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        harness.run();
+        harness.get_by_label("Auto range").click();
+        harness.run();
+        *harness.state()
+    }
+
+    #[test]
+    fn auto_range_on_a_log_axis_starts_at_the_smallest_positive() {
+        let (vmin, vmax) =
+            log_auto_range(&[-5.0, 0.0, 0.5, 1000.0], (-5.0, 1000.0)).expect("levels set");
+        assert!((vmin / 0.5 - 1.0).abs() < 1e-9, "{vmin}");
+        assert_eq!(vmax, 1000.0);
+        assert_eq!(
+            log_auto_range(&[0.5, 1000.0], (0.5, 1000.0)),
+            Some((0.5, 1000.0))
+        );
+        // silx `Normalization.autoscale` with no positive value: DEFAULT_RANGE's
+        // minimum, and a maximum no lower.
+        assert_eq!(
+            log_auto_range(&[-5.0, -1.0], (-5.0, -1.0)),
+            Some((1.0, 1.0))
+        );
+    }
+
+    /// silx `Normalization.autoscale` falls back bound by bound
+    /// (math/colormap.py:290-297): with no positive minimum known, the minimum
+    /// is `DEFAULT_RANGE`'s and the maximum the data's, no lower than it.
+    #[test]
+    fn auto_range_on_a_log_axis_without_a_positive_minimum_takes_the_default_one() {
+        for (range, levels) in [
+            ((-5.0, 1000.0), (1.0, 1000.0)),
+            ((0.0, 1000.0), (1.0, 1000.0)),
+            ((-5.0, 0.5), (1.0, 1.0)),
+            ((-5.0, 0.0), (1.0, 1.0)),
+        ] {
+            assert_eq!(log_auto_range(&[], range), Some(levels), "{range:?}");
+        }
+        assert_eq!(log_auto_range(&[], (0.5, 1000.0)), Some((0.5, 1000.0)));
+    }
+
+    #[test]
+    fn a_non_editable_colormap_cannot_be_dragged() {
+        // silx ColormapDialog: `marker.setDraggable(colormap.isEditable())`.
+        let mut cm = Colormap::viridis(0.25, 1.0);
+        cm.set_editable(false);
+        assert_eq!(drag_min_handle(cm), None);
+    }
+
+    #[test]
+    fn gamma_marker_sits_where_the_normalized_ratio_is_one_half() {
+        // silx `_updateGammaPosition`: posMin + range * 0.5 ** (1 / gamma).
+        assert_eq!(gamma_marker_value(0.0, 10.0, 1.0), 5.0);
+        assert!((gamma_marker_value(0.0, 10.0, 2.0) - 10.0 * 0.5_f64.sqrt()).abs() < 1e-12);
+        // Zero or negative range: the marker sits at the minimum.
+        assert_eq!(gamma_marker_value(3.0, 3.0, 2.0), 3.0);
+        assert_eq!(gamma_marker_value(4.0, 3.0, 2.0), 4.0);
+    }
+
+    #[test]
+    fn gamma_from_marker_inverts_the_marker_position_and_clips_like_silx() {
+        let g = gamma_from_marker(gamma_marker_value(0.0, 10.0, 2.5), 0.0, 10.0);
+        assert!((g - 2.5).abs() < 1e-9, "{g}");
+        // `_histogramRangeMoving`: at/above vmax -> spin-box max, at/below vmin -> min.
+        assert_eq!(gamma_from_marker(10.0, 0.0, 10.0), 100.0);
+        assert_eq!(gamma_from_marker(0.0, 0.0, 10.0), 0.01);
+        assert_eq!(gamma_from_marker(5.0, 10.0, 0.0), 1.0);
+        // Clipped to the spin-box range.
+        assert_eq!(gamma_from_marker(9.999999, 0.0, 10.0), 100.0);
+    }
+
+    /// Drag from y=120 (the Gamma marker for gamma 1 on 0..1, bar y 20..220 is
+    /// at value 0.5) to `to_y`; returns the last frame's `dragged_gamma`.
+    fn drag_gamma_marker(norm: Normalization, to_y: f32) -> Option<f64> {
+        use egui::{Event, PointerButton};
+        let mut cm = Colormap::viridis(0.0, 1.0);
+        cm.normalization = norm;
+        cm.gamma = 1.0;
+        let ctx = egui::Context::default();
+        let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
+        let from = pos2(40.0, 120.0);
+        let mut last = None;
+        let frames = [
+            vec![Event::PointerMoved(from)],
+            vec![Event::PointerButton {
+                pos: from,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+            vec![Event::PointerMoved(pos2(40.0, 100.0))],
+            vec![Event::PointerMoved(pos2(40.0, to_y))],
+        ];
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let bar = HistogramColorBar::new(cm.clone())
+                    .with_data_range((0.0, 1.0))
+                    .with_levels(0.0, 1.0)
+                    .with_bar_bounds(20.0, 220.0);
+                last = bar.ui_at(ui, gutter).dragged_gamma;
+            });
+        }
+        last
+    }
+
+    #[test]
+    fn dragging_the_gamma_marker_reports_the_gamma_it_stands_for() {
+        // y=170 is a quarter of the way up the padded axis.
+        let (lo, hi) = axis_range((0.0, 1.0), Normalization::Gamma);
+        let v = lo + 0.25 * (hi - lo);
+        let want = 0.5_f64.ln() / v.ln();
+        let g = drag_gamma_marker(Normalization::Gamma, 170.0).expect("gamma reported");
+        assert!((g - want).abs() < 1e-6, "{g} vs {want}");
+    }
+
+    #[test]
+    fn the_gamma_marker_exists_only_for_gamma_normalization() {
+        assert_eq!(drag_gamma_marker(Normalization::Linear, 170.0), None);
     }
 
     #[test]

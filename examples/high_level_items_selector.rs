@@ -6,7 +6,7 @@
 //! Run with: `cargo run --example high_level_items_selector`
 
 use eframe::egui;
-use rsplot::{Colormap, GraphGrid, ItemHandle, PlotItemKind, PlotWidget};
+use rsplot::{Colormap, ColormapName, GraphGrid, ItemHandle, PlotItemKind, PlotWidget};
 
 struct ItemRow {
     handle: ItemHandle,
@@ -44,7 +44,13 @@ impl ItemsSelectorApp {
 
         let sx = [0.0, 1.0, 2.5];
         let sy = [3.0, 2.5, 0.9];
-        let handle = plot.add_scatter_with_legend(&sx, &sy, egui::Color32::LIGHT_BLUE, "A scatter");
+        let handle = plot.add_scatter_with_legend(
+            &sx,
+            &sy,
+            &sy,
+            Some(&Colormap::autoscale(ColormapName::Viridis)),
+            "A scatter",
+        );
         rows.push(ItemRow {
             handle,
             legend: "A scatter",
@@ -142,6 +148,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "rsplot - high-level item selector",
         options,
-        Box::new(|cc| Ok(Box::new(ItemsSelectorApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(ItemsSelectorApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

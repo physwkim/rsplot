@@ -1,10 +1,8 @@
 //! Save the current plot view to a PNG (silx `saveGraph`).
 //!
-//! [`save_graph`] renders the data layer (background clear, image, curves) for
-//! the plot's current limits into an offscreen texture at a chosen pixel size,
-//! copies it back to the CPU, and writes a PNG. This captures the wgpu-rendered
-//! data layer; the egui-drawn chrome (axes, ticks, colorbar) is not included
-//! (`doc/design.md` §13 E1).
+//! [`save_graph`] shows the plot in an offscreen egui pass at a chosen pixel
+//! size, so the file holds what the widget draws (data layer and chrome), copies
+//! the texture back to the CPU, and writes a PNG.
 //!
 //! The readback's row stride is padded to `COPY_BYTES_PER_ROW_ALIGNMENT`, and
 //! the bytes are converted to tightly packed RGBA8 (swapping channels when the
@@ -12,8 +10,7 @@
 //! unit-tested; the GPU render + readback runs only with a real device.
 //!
 //! Beyond PNG, the raster snapshot can also be exported as PPM (P6), SVG (a
-//! base64 PNG `<image>`), uncompressed baseline TIFF (with DPI resolution
-//! tags), EPS (an embedded `colorimage` raster), and PDF (a single-page
+//! base64 PNG `<image>`), uncompressed baseline TIFF, EPS (an embedded `colorimage` raster), and PDF (a single-page
 //! `/DeviceRGB` image XObject), mirroring silx `PlotImageFile.saveImageToFile`
 //! / `BackendBase.saveGraph(fileName, fileFormat, dpi)`.
 //! [`save_graph_with_format`] dispatches by [`SaveFormat`], and each `encode_*`
@@ -23,19 +20,20 @@
 //! DEFERRED (not implemented here): true *vector* export of plot primitives
 //! (the SVG/EPS/PDF embed the rendered raster rather than re-emitting geometry,
 //! which would require the backend to record draw ops); and matplotlib-parity
-//! DPI scaling of the actual render (DPI is recorded in the TIFF resolution
-//! tags / JFIF density but does not rescale the rendered pixel grid). JPEG is
+//! DPI scaling of the actual render (DPI does not rescale the rendered pixel grid
+//! and is not recorded in any format). JPEG is
 //! covered by the hand-written baseline encoder in [`crate::render::jpeg`].
 
 use std::fmt;
 use std::path::Path;
 
+use egui::mutex::RwLockWriteGuard;
 use egui::{Pos2, Rect};
-use egui_wgpu::{RenderState, wgpu};
+use egui_wgpu::{RenderState, Renderer, RendererOptions, ScreenDescriptor, wgpu};
 
 use crate::core::plot::Plot;
-use crate::core::transform::Scale;
 use crate::render::backend_wgpu::WgpuResources;
+use crate::widget::plot_widget::PlotView;
 
 /// Why a [`save_graph`] call failed.
 #[derive(Debug)]
@@ -176,6 +174,24 @@ pub fn encode_ppm(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// The `.npy` v1.0 preamble (magic, version, length, header) as numpy's
+/// `_wrap_header` writes it: the dict is first padded for a first-axis length
+/// of up to 21 digits (`GROWTH_AXIS_MAX_DIGITS`, room to append along that
+/// axis), then spaces and a newline bring the preamble to a multiple of 64 --
+/// a full extra 64 bytes when it already is one.
+pub(crate) fn npy_preamble_v1(dict: &str, first_axis_len: usize) -> Vec<u8> {
+    const GROWTH_AXIS_MAX_DIGITS: usize = 21;
+    let growth = GROWTH_AXIS_MAX_DIGITS.saturating_sub(first_axis_len.to_string().len());
+    let hlen = dict.len() + growth + 1;
+    let padlen = 64 - (10 + hlen) % 64;
+    let mut out = b"\x93NUMPY\x01\x00".to_vec();
+    out.extend_from_slice(&((hlen + padlen) as u16).to_le_bytes());
+    out.extend_from_slice(dict.as_bytes());
+    out.extend(std::iter::repeat_n(b' ', growth + padlen));
+    out.push(b'\n');
+    out
+}
+
 /// Encode a 2D `uint8` array `(height, width)` (row-major / C-order) as a NumPy
 /// `.npy` v1.0 byte stream.
 ///
@@ -183,37 +199,131 @@ pub fn encode_ppm(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
 /// "npy")`): a `\x93NUMPY` magic, a `\x01\x00` version, a little-endian `u16`
 /// header length, then the ASCII header dict
 /// `{'descr': '|u1', 'fortran_order': False, 'shape': (h, w), }` padded with
-/// spaces so the whole preamble length is a multiple of 64 and terminated by a
+/// spaces (numpy's layout, see `npy_preamble_v1`) and terminated by a
 /// newline, then the raw C-order bytes. Pure (no GPU / filesystem) so it is
 /// directly unit-testable; `data` is expected to be `height * width` bytes long.
 pub fn encode_mask_npy(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
-    const MAGIC: &[u8] = b"\x93NUMPY";
     let header =
         format!("{{'descr': '|u1', 'fortran_order': False, 'shape': ({height}, {width}), }}");
-    // Preamble = magic(6) + version(2) + header-len(2) + header + '\n',
-    // padded with spaces so the whole preamble length is a multiple of 64.
-    let unpadded = MAGIC.len() + 2 + 2 + header.len() + 1;
-    let pad = (64 - (unpadded % 64)) % 64;
-    let header_len = header.len() + pad + 1; // padding + trailing newline
-    debug_assert!(header_len <= u16::MAX as usize);
-
-    let mut out = Vec::with_capacity(unpadded + pad + data.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&[1u8, 0u8]); // version 1.0
-    out.extend_from_slice(&(header_len as u16).to_le_bytes());
-    out.extend_from_slice(header.as_bytes());
-    out.extend(std::iter::repeat_n(b' ', pad));
-    out.push(b'\n');
+    let mut out = npy_preamble_v1(&header, height as usize);
     out.extend_from_slice(data);
     out
+}
+
+/// The sample type of a mask file, as numpy/fabio name it.
+///
+/// silx loads a mask with `numpy.asarray(mask, dtype=numpy.uint8)`
+/// (`MaskToolsWidget.setSelectionMask`), so any numeric file dtype is accepted
+/// and cast: integers wrap modulo 256, floats truncate toward zero first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MaskDtype {
+    Bool,
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    U64,
+    I64,
+    F32,
+    F64,
+}
+
+impl MaskDtype {
+    fn size(self) -> usize {
+        match self {
+            MaskDtype::Bool | MaskDtype::U8 | MaskDtype::I8 => 1,
+            MaskDtype::U16 | MaskDtype::I16 => 2,
+            MaskDtype::U32 | MaskDtype::I32 | MaskDtype::F32 => 4,
+            MaskDtype::U64 | MaskDtype::I64 | MaskDtype::F64 => 8,
+        }
+    }
+
+    /// A numpy `descr` such as `<i2`, `|u1`, `>f8` or `|b1`; the flag is
+    /// `true` for big-endian.
+    fn from_numpy(descr: &str) -> Option<(Self, bool)> {
+        let (big, rest) = match descr.as_bytes().first()? {
+            b'>' => (true, &descr[1..]),
+            b'<' | b'|' | b'=' => (false, &descr[1..]),
+            _ => (false, descr),
+        };
+        let kind = match rest {
+            "b1" => MaskDtype::Bool,
+            "u1" => MaskDtype::U8,
+            "i1" => MaskDtype::I8,
+            "u2" => MaskDtype::U16,
+            "i2" => MaskDtype::I16,
+            "u4" => MaskDtype::U32,
+            "i4" => MaskDtype::I32,
+            "u8" => MaskDtype::U64,
+            "i8" => MaskDtype::I64,
+            "f4" => MaskDtype::F32,
+            "f8" => MaskDtype::F64,
+            _ => return None,
+        };
+        Some((kind, big))
+    }
+
+    /// An EDF `DataType` value.
+    fn from_edf(name: &str) -> Option<Self> {
+        Some(match name {
+            "UnsignedByte" => MaskDtype::U8,
+            "SignedByte" => MaskDtype::I8,
+            "UnsignedShort" => MaskDtype::U16,
+            "SignedShort" => MaskDtype::I16,
+            "UnsignedInteger" | "UnsignedLong" => MaskDtype::U32,
+            "SignedInteger" | "SignedLong" => MaskDtype::I32,
+            "Unsigned64" => MaskDtype::U64,
+            "Signed64" => MaskDtype::I64,
+            "FloatValue" | "Float" | "Real" => MaskDtype::F32,
+            "DoubleValue" | "Double" => MaskDtype::F64,
+            _ => return None,
+        })
+    }
+
+    /// Cast `count` samples of this type from `raw` to the `uint8` mask,
+    /// `numpy.asarray(a, dtype=uint8)` per element.
+    fn to_mask(self, raw: &[u8], big_endian: bool) -> Vec<u8> {
+        let n = self.size();
+        raw.chunks_exact(n)
+            .map(|c| {
+                let mut b = [0u8; 8];
+                b[..n].copy_from_slice(c);
+                if big_endian {
+                    b[..n].reverse();
+                }
+                let bits = u64::from_le_bytes(b);
+                match self {
+                    MaskDtype::Bool => u8::from(c[0] != 0),
+                    // Integers wrap modulo 256: the low byte, whatever the sign.
+                    MaskDtype::U8
+                    | MaskDtype::I8
+                    | MaskDtype::U16
+                    | MaskDtype::I16
+                    | MaskDtype::U32
+                    | MaskDtype::I32
+                    | MaskDtype::U64
+                    | MaskDtype::I64 => bits as u8,
+                    MaskDtype::F32 => float_to_mask(f64::from(f32::from_bits(bits as u32))),
+                    MaskDtype::F64 => float_to_mask(f64::from_bits(bits)),
+                }
+            })
+            .collect()
+    }
+}
+
+/// numpy's float → `uint8` cast: truncate toward zero, then wrap (NaN → 0).
+fn float_to_mask(v: f64) -> u8 {
+    (v as i64) as u8
 }
 
 /// Decode a 2D `uint8` NumPy `.npy` byte stream into `(height, width, data)` in
 /// C (row-major) order.
 ///
-/// Accepts only `descr` of `|u1` / `<u1` / `>u1` / `u1` (uint8) with
-/// `fortran_order: False` and a 2D shape — what [`encode_mask_npy`] /
-/// `numpy.save` of a mask produces. Any other dtype, Fortran order,
+/// Accepts any numeric dtype in either byte order, C or Fortran order, and a
+/// 2D shape; the samples are cast to `uint8` as silx's
+/// `numpy.asarray(mask, dtype=numpy.uint8)` does. A non-numeric dtype, other
 /// dimensionality, truncated body, or malformed header is an
 /// [`std::io::ErrorKind::InvalidData`] error. Pure over a byte stream so the
 /// round-trip is directly unit-testable.
@@ -248,22 +358,28 @@ pub fn decode_mask_npy(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
 
     let descr =
         npy_header_field(header, "descr").ok_or_else(|| invalid("npy header missing 'descr'"))?;
-    // uint8: '|u1' is canonical; tolerate explicit endianness markers.
-    if !matches!(descr.as_str(), "|u1" | "<u1" | ">u1" | "u1") {
-        return Err(invalid("npy mask must be uint8 ('|u1')"));
-    }
+    let (dtype, big_endian) = MaskDtype::from_numpy(&descr)
+        .ok_or_else(|| invalid("npy mask dtype is not a numeric type"))?;
 
     let fortran = npy_header_field(header, "fortran_order")
         .ok_or_else(|| invalid("npy header missing 'fortran_order'"))?;
-    if fortran != "False" {
-        return Err(invalid("npy mask must be C-order (fortran_order: False)"));
-    }
+    let fortran = match fortran.as_str() {
+        "False" => false,
+        "True" => true,
+        _ => return Err(invalid("npy 'fortran_order' is not a boolean")),
+    };
 
     let (height, width) = npy_shape_2d(header)?;
 
     let count = (height as usize) * (width as usize);
-    let mut data = vec![0u8; count];
-    r.read_exact(&mut data)?;
+    let mut raw = vec![0u8; count * dtype.size()];
+    r.read_exact(&mut raw)?;
+    let mut data = dtype.to_mask(&raw, big_endian);
+    if fortran {
+        // Stored column-major: element (row, col) is at col * height + row.
+        let (h, w) = (height as usize, width as usize);
+        data = (0..h * w).map(|i| data[(i % w) * h + i / w]).collect();
+    }
     Ok((height, width, data))
 }
 
@@ -312,7 +428,7 @@ fn npy_shape_2d(header: &str) -> std::io::Result<(u32, u32)> {
 /// Mirrors `fabio.edfimage` writing of a `uint8` image (silx
 /// `MaskToolsWidget.save(.., "edf")`): an ASCII header block opening with `{`,
 /// one `KEY = VALUE ;` line per field (`HeaderID`/`Image`/`ByteOrder`/
-/// `DataType`/`Dim_1`/`Dim_2`/`Size`), space-padded so the header block length
+/// `DataType`/`Dim_1`/`Dim_2`/`Size`, then silx's `program_name`/`masked_value`), space-padded so the header block length
 /// (through the closing `}\n`) is a multiple of 512 bytes, then the raw C-order
 /// pixel bytes. `Dim_1` is the fast axis (width / columns) and `Dim_2` the slow
 /// axis (height / rows), so the byte layout matches the row-major mask directly
@@ -322,13 +438,19 @@ pub fn encode_mask_edf(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
     const BLOCK: usize = 512;
     let size = (height as usize) * (width as usize);
     let mut header = String::from("{\n");
-    header.push_str("HeaderID = EH:000001:000000:000000 ;\n");
-    header.push_str("Image = 1 ;\n");
+    header.push_str("EDF_DataBlockID = 0.Image.Psd ;\n");
+    header.push_str(&format!("EDF_BinarySize = {size} ;\n"));
+    header.push_str("EDF_HeaderSize =   512 ;\n");
     header.push_str("ByteOrder = LowByteFirst ;\n");
     header.push_str("DataType = UnsignedByte ;\n");
     header.push_str(&format!("Dim_1 = {width} ;\n"));
     header.push_str(&format!("Dim_2 = {height} ;\n"));
+    header.push_str("Image = 0 ;\n");
+    header.push_str("HeaderID = EH:000000:000000:000000 ;\n");
     header.push_str(&format!("Size = {size} ;\n"));
+    // silx MaskToolsWidget.save passes these as the extra EDF header.
+    header.push_str("program_name = silx-mask ;\n");
+    header.push_str("masked_value = nonzero ;\n");
     // Pad with spaces so the block (including the closing "}\n") is 512-aligned.
     let unpadded = header.len() + 2; // + "}\n"
     let pad = (BLOCK - (unpadded % BLOCK)) % BLOCK;
@@ -368,9 +490,9 @@ pub fn decode_mask_edf(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
 
     let data_type = edf_header_field(header, "DataType")
         .ok_or_else(|| invalid("EDF header missing 'DataType'"))?;
-    if data_type != "UnsignedByte" {
-        return Err(invalid("EDF mask must be UnsignedByte"));
-    }
+    let dtype = MaskDtype::from_edf(&data_type)
+        .ok_or_else(|| invalid("EDF mask DataType is not a numeric type"))?;
+    let big_endian = edf_header_field(header, "ByteOrder").is_some_and(|b| b == "HighByteFirst");
     let width: u32 = edf_header_field(header, "Dim_1")
         .ok_or_else(|| invalid("EDF header missing 'Dim_1'"))?
         .parse()
@@ -386,11 +508,11 @@ pub fn decode_mask_edf(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
     if bytes.get(data_start) == Some(&b'\n') {
         data_start += 1;
     }
-    let count = (height as usize) * (width as usize);
+    let count = (height as usize) * (width as usize) * dtype.size();
     if bytes.len().saturating_sub(data_start) < count {
         return Err(invalid("EDF body shorter than Dim_1 * Dim_2"));
     }
-    let data = bytes[data_start..data_start + count].to_vec();
+    let data = dtype.to_mask(&bytes[data_start..data_start + count], big_endian);
     Ok((height, width, data))
 }
 
@@ -404,23 +526,61 @@ fn edf_header_field(header: &str, key: &str) -> Option<String> {
     })
 }
 
+/// A single-strip, uncompressed grayscale TIFF laid out as silx's
+/// `TiffIO(filename, mode="w").writeImage(data, software="silx")` writes it:
+/// ten IFD entries, then the samples. `sample_format` is the TIFF
+/// `SampleFormat` (1 unsigned, 3 IEEE float); `samples` are the raw
+/// little-endian bytes of `height` rows of `width` samples of `bits` bits.
+pub(crate) fn silx_tiff(
+    width: usize,
+    height: usize,
+    bits: u16,
+    sample_format: u16,
+    samples: &[u8],
+) -> Vec<u8> {
+    const IFD_ENTRIES: u16 = 10;
+    const DATA_OFFSET: u32 = 8 + 2 + IFD_ENTRIES as u32 * 12 + 4;
+    const SHORT: u16 = 3;
+    const LONG: u16 = 4;
+    const ASCII: u16 = 2;
+    let mut out = b"II*\0\x08\0\0\0".to_vec();
+    out.extend_from_slice(&IFD_ENTRIES.to_le_bytes());
+    let mut entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value);
+    };
+    let long = |v: u32| v.to_le_bytes();
+    let short = |v: u16| [v.to_le_bytes()[0], v.to_le_bytes()[1], 0, 0];
+    entry(256, LONG, 1, long(width as u32)); // ImageWidth
+    entry(257, LONG, 1, long(height as u32)); // ImageLength
+    entry(258, SHORT, 1, short(bits)); // BitsPerSample
+    entry(259, SHORT, 1, short(1)); // Compression: none
+    entry(262, SHORT, 1, short(1)); // PhotometricInterpretation: BlackIsZero
+    entry(273, LONG, 1, long(DATA_OFFSET)); // StripOffsets
+    entry(278, LONG, 1, long(height as u32)); // RowsPerStrip
+    entry(279, LONG, 1, long(samples.len() as u32)); // StripByteCounts
+    entry(305, ASCII, 4, *b"silx"); // Software
+    entry(339, SHORT, 1, short(sample_format)); // SampleFormat
+    out.extend_from_slice(&0u32.to_le_bytes()); // no further IFD
+    out.extend_from_slice(samples);
+    out
+}
+
 /// Encode a 2D `uint8` mask `(height, width)` (row-major / C-order) as a
-/// single-page grayscale TIFF byte stream.
-///
-/// Mirrors silx `MaskToolsWidget.save(.., "tif")` (via fabio / `tifffile`): a
-/// 2D `uint8` image is exactly a `width × height` grayscale TIFF. Encoded with
-/// the image-rs `tiff` crate (uncompressed `Gray8`), so the row-major mask bytes
-/// map directly to scanlines. Fallible (the encoder writes into an in-memory
-/// buffer); `data` is expected to be `height * width` bytes long.
+/// single-page grayscale TIFF, byte for byte as silx
+/// `MaskToolsWidget.save(.., "tif")` writes it (`silx_tiff`). Never fails;
+/// `data` is expected to be `height * width` bytes long.
 pub fn encode_mask_tiff(height: u32, width: u32, data: &[u8]) -> std::io::Result<Vec<u8>> {
-    use tiff::encoder::{TiffEncoder, colortype::Gray8};
-    let to_io = |e: tiff::TiffError| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
-    let mut cursor = std::io::Cursor::new(Vec::new());
-    let mut encoder = TiffEncoder::new(&mut cursor).map_err(to_io)?;
-    encoder
-        .write_image::<Gray8>(width, height, data)
-        .map_err(to_io)?;
-    Ok(cursor.into_inner())
+    let n = (height as usize) * (width as usize);
+    Ok(silx_tiff(
+        width as usize,
+        height as usize,
+        8,
+        1,
+        &data[..n.min(data.len())],
+    ))
 }
 
 /// Decode a single-page grayscale `uint8` TIFF byte stream into
@@ -428,8 +588,9 @@ pub fn encode_mask_tiff(height: u32, width: u32, data: &[u8]) -> std::io::Result
 ///
 /// Accepts the 2D `uint8` layout that [`encode_mask_tiff`] / fabio / `tifffile`
 /// produce — any common single-channel compression (deflate/lzw/packbits) the
-/// `tiff` crate handles. A multi-channel (e.g. RGB) image, a non-`uint8` sample
-/// type, or a body whose length is not `width * height` is an
+/// `tiff` crate handles. Samples of any numeric type are cast to `uint8` as
+/// silx does. A multi-channel (e.g. RGB) image, or a body whose length is not
+/// `width * height`, is an
 /// [`std::io::ErrorKind::InvalidData`] error (a mask is a single-channel 2D
 /// `uint8` array, faithful to silx loading the image as a 2D mask).
 pub fn decode_mask_tiff(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
@@ -439,9 +600,18 @@ pub fn decode_mask_tiff(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
 
     let mut decoder = Decoder::new(std::io::Cursor::new(bytes)).map_err(to_io)?;
     let (width, height) = decoder.dimensions().map_err(to_io)?;
-    let data = match decoder.read_image().map_err(to_io)? {
+    let data: Vec<u8> = match decoder.read_image().map_err(to_io)? {
         DecodingResult::U8(v) => v,
-        _ => return Err(invalid("TIFF mask must be 8-bit (uint8) samples")),
+        DecodingResult::I8(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::U16(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::I16(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::U32(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::I32(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::U64(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::I64(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::F32(v) => v.into_iter().map(|x| float_to_mask(f64::from(x))).collect(),
+        DecodingResult::F64(v) => v.into_iter().map(float_to_mask).collect(),
+        _ => return Err(invalid("TIFF mask sample type is not numeric")),
     };
     // A 2D mask is single-channel: width*height samples. An RGB(A) image has
     // 3/4× that and is not a mask.
@@ -525,8 +695,7 @@ pub fn list_mask_datasets_hdf5(path: &std::path::Path) -> std::io::Result<Vec<St
 ///
 /// Mirrors silx `MaskToolsWidget._loadFromHdf5` (gui/plot/MaskToolsWidget.py:679-696):
 /// the dataset is opened and read; a non-2D dataset is rejected. The samples are
-/// read as `uint8` (a mask is `uint8`); a dataset whose element size is not one
-/// byte is a [`rust_hdf5::Hdf5Error`] type mismatch surfaced as an I/O error. A
+/// cast to `uint8` (see `read_hdf5_as_mask`). A
 /// body whose length is not `width * height` is an
 /// [`std::io::ErrorKind::InvalidData`] error.
 pub fn read_mask_hdf5(
@@ -543,13 +712,32 @@ pub fn read_mask_hdf5(
     }
     let shape = ds.shape();
     let (height, width) = (shape[0], shape[1]);
-    let data: Vec<u8> = ds.read_raw().map_err(to_io)?;
+    let data = read_hdf5_as_mask(&ds)?;
     if data.len() != height * width {
         return Err(invalid(
             "HDF5 mask body length does not match its (height, width) shape",
         ));
     }
     Ok((height as u32, width as u32, data))
+}
+
+/// Read a dataset of any numeric type as a `uint8` mask, cast as silx's
+/// `numpy.asarray(dataset[()], dtype=numpy.uint8)`: integers wrap, floats
+/// truncate. `rust-hdf5` converts per dataset class (integers checked, floats
+/// widened), so each class is tried in turn; one-byte enum/bool data is read
+/// raw.
+fn read_hdf5_as_mask(ds: &rust_hdf5::H5Dataset) -> std::io::Result<Vec<u8>> {
+    if let Ok(v) = ds.read_numeric_as::<i64>() {
+        return Ok(v.into_iter().map(|x| x as u8).collect());
+    }
+    if let Ok(v) = ds.read_numeric_as::<u64>() {
+        return Ok(v.into_iter().map(|x| x as u8).collect());
+    }
+    if let Ok(v) = ds.read_numeric_as::<f64>() {
+        return Ok(v.into_iter().map(float_to_mask).collect());
+    }
+    ds.read_raw::<u8>()
+        .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 /// Read the first (lexicographically smallest path) 2D `uint8` dataset in the
@@ -856,10 +1044,10 @@ pub fn encode_svg(rgba: &[u8], width: u32, height: u32) -> Result<String, png::E
 }
 
 /// Encode tightly packed `width * height` RGBA8 pixels as an uncompressed
-/// baseline TIFF (RGB, alpha dropped) with the requested resolution.
+/// baseline TIFF (RGB, alpha dropped).
 ///
 /// Hand-written little-endian (`II`/42) baseline TIFF — no external crate. The
-/// IFD carries the baseline required tags plus resolution:
+/// IFD carries the baseline required tags:
 ///
 /// - 256 ImageWidth (LONG), 257 ImageLength (LONG)
 /// - 258 BitsPerSample (3 × SHORT = 8,8,8, stored out-of-line)
@@ -869,29 +1057,30 @@ pub fn encode_svg(rgba: &[u8], width: u32, height: u32) -> Result<String, png::E
 /// - 277 SamplesPerPixel = 3
 /// - 278 RowsPerStrip = `height`
 /// - 279 StripByteCounts (LONG = width·height·3)
-/// - 282 XResolution (RATIONAL = `dpi`/1), 283 YResolution (RATIONAL)
-/// - 296 ResolutionUnit = 2 (inch)
 ///
-/// Tags are emitted in ascending ID order as the baseline spec requires. This
-/// extends silx's TIFF path (which delegates to fabio's `TiffIO.writeImage`)
-/// with explicit DPI resolution tags, as `saveGraph(..., dpi)` requests.
-pub fn encode_tiff(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Vec<u8> {
+/// No resolution tags are written: silx's TIFF path (fabio `TiffIO.writeImage`)
+/// records none, and `saveGraph` ignores `dpi`. Description, Software and
+/// SampleFormat are the tags fabio adds. Tags are emitted in ascending
+/// ID order as the baseline spec requires.
+pub fn encode_tiff(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     let rgb = rgba_to_rgb(rgba, width, height);
-    let dpi = dpi.max(1);
 
-    // 12 IFD entries: 256, 257, 258, 259, 262, 273, 277, 278, 279, 282, 283, 296.
+    // 12 IFD entries: 256, 257, 258, 259, 262, 270, 273, 277, 278, 279, 305, 339.
     const N_ENTRIES: u16 = 12;
+    // fabio `TiffIO.writeImage` with `info` ignored and the default software;
+    // no DateTime (`date` is None). The description carries a trailing newline.
+    const DESCRIPTION: &[u8] = b"Title=OpenGL Plot Snapshot\n";
+    const SOFTWARE: &[u8] = b"PyMca.TiffIO";
     // Header (8) + entry count (2) + entries (12·N) + next-IFD offset (4).
     let ifd_start: u32 = 8;
     let ifd_len: u32 = 2 + 12 * (N_ENTRIES as u32) + 4;
-    // Out-of-line data that follows the IFD, in the order it is written:
-    //   BitsPerSample (3 × SHORT = 6 bytes),
-    //   XResolution (RATIONAL = 8 bytes), YResolution (RATIONAL = 8 bytes).
+    // Out-of-line data that follows the IFD, in the order fabio writes it:
+    // BitsPerSample (3 × SHORT = 6 bytes), Software, ImageDescription.
     let after_ifd: u32 = ifd_start + ifd_len;
     let bits_offset: u32 = after_ifd;
-    let xres_offset: u32 = bits_offset + 6;
-    let yres_offset: u32 = xres_offset + 8;
-    let strip_offset: u32 = yres_offset + 8;
+    let software_offset: u32 = bits_offset + 6;
+    let description_offset: u32 = software_offset + SOFTWARE.len() as u32;
+    let strip_offset: u32 = description_offset + DESCRIPTION.len() as u32;
     let strip_byte_count: u32 = width * height * 3;
 
     let mut out: Vec<u8> = Vec::with_capacity(strip_offset as usize + rgb.len());
@@ -924,13 +1113,13 @@ pub fn encode_tiff(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Vec<u8> {
     entry(258, 3, 3, bits_offset, false); // BitsPerSample (3 SHORTs, out-of-line)
     entry(259, 3, 1, 1, true); // Compression = none
     entry(262, 3, 1, 2, true); // Photometric = RGB
+    entry(270, 2, DESCRIPTION.len() as u32, description_offset, false); // ImageDescription
     entry(273, 4, 1, strip_offset, false); // StripOffsets (LONG)
     entry(277, 3, 1, 3, true); // SamplesPerPixel = 3
     entry(278, 4, 1, height, false); // RowsPerStrip = height (one strip)
     entry(279, 4, 1, strip_byte_count, false); // StripByteCounts (LONG)
-    entry(282, 5, 1, xres_offset, false); // XResolution (RATIONAL, out-of-line)
-    entry(283, 5, 1, yres_offset, false); // YResolution (RATIONAL, out-of-line)
-    entry(296, 3, 1, 2, true); // ResolutionUnit = inch
+    entry(305, 2, SOFTWARE.len() as u32, software_offset, false); // Software
+    entry(339, 3, 1, 1, true); // SampleFormat = unsigned integer
 
     out.extend_from_slice(&0u32.to_le_bytes()); // next IFD offset = 0 (last)
 
@@ -939,12 +1128,8 @@ pub fn encode_tiff(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Vec<u8> {
     out.extend_from_slice(&8u16.to_le_bytes());
     out.extend_from_slice(&8u16.to_le_bytes());
     out.extend_from_slice(&8u16.to_le_bytes());
-    // XResolution = dpi/1.
-    out.extend_from_slice(&dpi.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
-    // YResolution = dpi/1.
-    out.extend_from_slice(&dpi.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(SOFTWARE);
+    out.extend_from_slice(DESCRIPTION);
 
     // --- Image data (single strip) ---
     debug_assert_eq!(out.len() as u32, strip_offset);
@@ -978,9 +1163,23 @@ fn push_ascii_hex(s: &mut String, data: &[u8]) {
 /// whitespace-tolerant ASCII hex. Pure over the RGBA pixels (no GPU /
 /// filesystem) so it is directly testable.
 pub fn encode_eps(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    encode_postscript(rgba, width, height, true)
+}
+
+/// Plain PostScript (silx `"ps"`): the [`encode_eps`] document without the
+/// EPSF marker.
+pub fn encode_ps(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    encode_postscript(rgba, width, height, false)
+}
+
+fn encode_postscript(rgba: &[u8], width: u32, height: u32, epsf: bool) -> Vec<u8> {
     let rgb = rgba_to_rgb(rgba, width, height);
     let mut s = String::with_capacity(200 + rgb.len() * 2);
-    s.push_str("%!PS-Adobe-3.0 EPSF-3.0\n");
+    s.push_str(if epsf {
+        "%!PS-Adobe-3.0 EPSF-3.0\n"
+    } else {
+        "%!PS-Adobe-3.0\n"
+    });
     s.push_str(&format!("%%BoundingBox: 0 0 {width} {height}\n"));
     s.push_str("%%EndComments\n");
     s.push_str("gsave\n");
@@ -999,27 +1198,56 @@ pub fn encode_eps(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
 }
 
 /// Encode tightly packed `width * height` RGBA8 pixels as a single-page PDF
-/// embedding the raster (alpha dropped).
+/// embedding the raster (alpha dropped): a page of `page` points showing the
+/// image in `placement`, `[x, y, width, height]` in points from the page's
+/// bottom left.
 ///
 /// Like [`encode_eps`], this is the faithful raster-embedding substitute for
 /// silx's matplotlib-only vector PDF (rsplot has no matplotlib dependency): a
-/// minimal PDF-1.4 file with a catalog, one page sized to the image, and a
-/// `/DeviceRGB` `/ASCIIHexDecode` image XObject drawn by a content stream whose
-/// `cm` matrix scales the unit image to the page. PDF image space puts the
-/// first sample row at the top, so feeding top-to-bottom RGB renders upright
-/// (no Y-flip needed). The cross-reference table records each object's byte
-/// offset. Pure over the RGBA pixels (no GPU / filesystem) so it is directly
-/// testable.
-pub fn encode_pdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+/// minimal PDF-1.4 file with a catalog, one page, and a `/DeviceRGB`
+/// `/ASCIIHexDecode` image XObject drawn by a content stream whose `cm` matrix
+/// places the unit image on the page. PDF image space puts the first sample row
+/// at the top, so feeding top-to-bottom RGB renders upright (no Y-flip
+/// needed). The cross-reference table records each object's byte offset. Pure
+/// over the RGBA pixels (no GPU / filesystem) so it is directly testable.
+pub fn encode_pdf(
+    rgba: &[u8],
+    (width, height): (u32, u32),
+    page: (f64, f64),
+    placement: [f64; 4],
+) -> Vec<u8> {
     let rgb = rgba_to_rgb(rgba, width, height);
+    pdf_with_image(&rgb, "/DeviceRGB", (width, height), page, placement)
+}
+
+/// [`encode_pdf`] for a page of one gray sample a pixel, `gray`, which Qt's
+/// PDF engine writes as a `/DeviceGray` image (`QPdfEnginePrivate::
+/// writeImage`, qpdf.cpp:2616-2619).
+pub(crate) fn encode_pdf_gray(
+    gray: &[u8],
+    size: (u32, u32),
+    page: (f64, f64),
+    placement: [f64; 4],
+) -> Vec<u8> {
+    pdf_with_image(gray, "/DeviceGray", size, page, placement)
+}
+
+/// The PDF of [`encode_pdf`] around `samples`, 8 bits each in `color_space`.
+fn pdf_with_image(
+    samples: &[u8],
+    color_space: &str,
+    (width, height): (u32, u32),
+    (page_width, page_height): (f64, f64),
+    [x, y, image_width, image_height]: [f64; 4],
+) -> Vec<u8> {
     // Image stream: ASCII-hex samples terminated by the '>' EOD marker.
-    let mut hex = String::with_capacity(rgb.len() * 2 + 1);
-    push_ascii_hex(&mut hex, &rgb);
+    let mut hex = String::with_capacity(samples.len() * 2 + 1);
+    push_ascii_hex(&mut hex, samples);
     hex.push('>');
     let img_len = hex.len();
 
-    // Content stream: scale the unit image to the page and paint it.
-    let content = format!("q {width} 0 0 {height} 0 0 cm /Im0 Do Q");
+    // Content stream: scale the unit image into its place and paint it.
+    let content = format!("q {image_width} 0 0 {image_height} {x} {y} cm /Im0 Do Q");
     let content_len = content.len();
 
     let mut out: Vec<u8> = Vec::with_capacity(img_len + 600);
@@ -1037,7 +1265,7 @@ pub fn encode_pdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     offsets[3] = out.len();
     out.extend_from_slice(
         format!(
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] \
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} {page_height}] \
              /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
         )
         .as_bytes(),
@@ -1047,7 +1275,7 @@ pub fn encode_pdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out.extend_from_slice(
         format!(
             "4 0 obj\n<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
-             /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode \
+             /ColorSpace {color_space} /BitsPerComponent 8 /Filter /ASCIIHexDecode \
              /Length {img_len} >>\nstream\n"
         )
         .as_bytes(),
@@ -1073,15 +1301,6 @@ pub fn encode_pdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-/// Per-axis log flags `[x, y]` (1.0 = log10) for the shaders, matching a
-/// transform's scales.
-fn axis_log_flags(t: &crate::core::transform::Transform) -> [f32; 2] {
-    [
-        f32::from(t.x.scale == Scale::Log10),
-        f32::from(t.y.scale == Scale::Log10),
-    ]
-}
-
 /// An output image format for [`save_graph_with_format`].
 ///
 /// Faithful to silx `PlotWidget.saveGraph` / `PlotImageFile.saveImageToFile`,
@@ -1098,14 +1317,15 @@ pub enum SaveFormat {
     Ppm,
     /// SVG wrapping a base64 PNG `<image>` (RGB), via [`encode_svg`].
     Svg,
-    /// Uncompressed baseline TIFF (RGB) with resolution tags, via
-    /// [`encode_tiff`].
+    /// Uncompressed baseline TIFF (RGB), via [`encode_tiff`].
     Tiff,
     /// Baseline JFIF JPEG (RGB, alpha dropped), via
     /// [`crate::render::jpeg::encode_jpeg`].
     Jpeg,
     /// Encapsulated PostScript embedding the raster (RGB), via [`encode_eps`].
     Eps,
+    /// PostScript embedding the raster (RGB), via [`encode_ps`].
+    Ps,
     /// Single-page PDF embedding the raster (RGB), via [`encode_pdf`].
     Pdf,
 }
@@ -1113,34 +1333,34 @@ pub enum SaveFormat {
 impl SaveFormat {
     /// Map a file extension (case-insensitive, no leading dot) to a format.
     ///
-    /// Recognizes silx's raster extensions `png`, `ppm`, `svg`, `tif`/`tiff`,
-    /// `jpg`/`jpeg` plus `eps`/`pdf` (raster-embedding). Returns `None` for
-    /// still-unsupported extensions (`ps`).
+    /// Reads the one extension table, `BUILTIN_FILTERS` in
+    /// `widget::actions::io`; `None` for extensions it does not list as a
+    /// figure.
     pub fn from_extension(ext: &str) -> Option<Self> {
-        match ext.to_ascii_lowercase().as_str() {
-            "png" => Some(SaveFormat::Png),
-            "ppm" => Some(SaveFormat::Ppm),
-            "svg" => Some(SaveFormat::Svg),
-            "tif" | "tiff" => Some(SaveFormat::Tiff),
-            "jpg" | "jpeg" => Some(SaveFormat::Jpeg),
-            "eps" => Some(SaveFormat::Eps),
-            "pdf" => Some(SaveFormat::Pdf),
+        match crate::widget::actions::io::FileFilters::builtin_for_extension(ext) {
+            Some(crate::widget::actions::io::BuiltinFilter::Figure(format)) => Some(format),
             _ => None,
         }
     }
 
     /// Infer the format from a path's extension via [`Self::from_extension`].
     pub fn from_path(path: &Path) -> Option<Self> {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .and_then(Self::from_extension)
+        path_extension(path).and_then(Self::from_extension)
     }
 }
 
-/// Render the plot's current view to a `size = (width, height)` pixel image and
-/// return the readback as tightly packed RGBA8. Captures the data layer (clear,
-/// image, curves); chrome is not included. Requires [`crate::install`] to have
-/// run on `render_state`.
+/// The text after the last `.` of the file name (silx
+/// `filename.rsplit(".")[-1]`), so a hidden file such as `.png` has the
+/// extension `png`, which `Path::extension` does not report.
+pub(crate) fn path_extension(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()?.rsplit_once('.').map(|(_, e)| e)
+}
+
+/// Render the plot widget (background, data layer, axes, ticks, labels, title
+/// and overlays) as a `size = (width, height)` pixel image and return the
+/// readback as tightly packed RGBA8. The colorbar is not part of it, as in silx
+/// `saveGraph`, where it is a widget of its own. Requires [`crate::install`] to
+/// have run on `render_state`.
 ///
 /// This is the single owner of the plot→pixels readback: [`save_graph`] and
 /// [`save_graph_with_format`] encode its output to a file, and the print-preview
@@ -1155,60 +1375,201 @@ pub fn render_plot_rgba(
     if w == 0 || h == 0 {
         return Err(SaveError::Readback("zero-size target".into()));
     }
+    // Showing a plot refits it to the widget, so the live one stays untouched.
+    let mut shown = plot.clone();
+    shown.show_colorbar = false;
 
-    // Build the transform for a target-sized area. The ortho mapping is area
-    // independent, but the viewport pixel size drives the line-width expansion.
-    let area = Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32));
-    let transform = plot.transform(area);
-    let transform_right = plot.transform_y2(area);
-    let ortho_left = transform.ortho_matrix();
-    let axis_log_left = axis_log_flags(&transform);
-    let (ortho_right, axis_log_right) = match &transform_right {
-        Some(t) => (t.ortho_matrix(), axis_log_flags(t)),
-        None => (ortho_left, axis_log_left),
+    // A context and a renderer of its own: the application's share its font
+    // atlas texture ids, which a second context would overwrite.
+    let ctx = egui::Context::default();
+    crate::core::items::set_dots_per_inch(&ctx, plot.dots_per_inch);
+    let ppp = plot.pixels_per_point;
+    let max_side = render_state.device.limits().max_texture_dimension_2d as usize;
+    let input = || {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(w as f32, h as f32) / ppp,
+            )),
+            max_texture_side: Some(max_side),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        input
     };
-    // Per-extra-axis matrices (parallel to plot.extra); curves on extra axes
-    // render in saves even though their tick chrome is not drawn here. An axis
-    // with no range falls back to the left matrix.
-    let mut ortho_extra = Vec::with_capacity(plot.extra.len());
-    let mut axis_log_extra = Vec::with_capacity(plot.extra.len());
-    for i in 0..plot.extra.len() {
-        match plot.transform_extra(i, area) {
-            Some(t) => {
-                ortho_extra.push(t.ortho_matrix());
-                axis_log_extra.push(axis_log_flags(&t));
-            }
-            None => {
-                ortho_extra.push(ortho_left);
-                axis_log_extra.push(axis_log_left);
+    let mut offscreen = OffscreenRenderer::new(render_state)?;
+    let mut pass = || {
+        let mut output = ctx.run_ui(input(), |ui| {
+            PlotView::new().show(ui, &mut shown);
+        });
+        let mut textures = std::mem::take(&mut output.textures_delta);
+        for (id, deltas) in &textures.set {
+            for delta in deltas {
+                offscreen.renderer.update_texture(
+                    &render_state.device,
+                    &render_state.queue,
+                    *id,
+                    delta,
+                );
             }
         }
+        // The renderer goes away with its textures, so none is freed one by one.
+        textures.clear();
+        output
+    };
+    // The first pass only registers the plot font, which the second one uses.
+    pass();
+    let output = pass();
+    let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+    let screen = ScreenDescriptor {
+        size_in_pixels: [w, h],
+        pixels_per_point: output.pixels_per_point,
+    };
+    read_back(render_state, &mut offscreen.renderer, &primitives, &screen)
+}
+
+/// An egui renderer holding the plot's GPU resources, lent by the application's
+/// renderer (which stays locked) and returned on drop.
+struct OffscreenRenderer<'a> {
+    lender: RwLockWriteGuard<'a, Renderer>,
+    renderer: Renderer,
+}
+
+impl<'a> OffscreenRenderer<'a> {
+    fn new(render_state: &'a RenderState) -> Result<Self, SaveError> {
+        let mut renderer = Renderer::new(
+            &render_state.device,
+            render_state.target_format,
+            RendererOptions {
+                dithering: false,
+                ..Default::default()
+            },
+        );
+        let mut lender = render_state.renderer.write();
+        let resources = lender
+            .callback_resources
+            .remove::<WgpuResources>()
+            .ok_or_else(|| {
+                SaveError::Readback(
+                    "WgpuResources not installed — call rsplot::install() first".into(),
+                )
+            })?;
+        renderer.callback_resources.insert(resources);
+        Ok(Self { lender, renderer })
     }
-    let renderer = render_state.renderer.read();
-    let res: &WgpuResources = renderer
-        .callback_resources
-        .get()
-        .expect("WgpuResources not installed — call rsplot::install() first");
-    let bg = res.encode_color(plot.data_background);
-    res.render_to_rgba(
-        &render_state.device,
-        &render_state.queue,
-        render_state.target_format,
-        plot.id,
-        size,
-        bg,
-        ortho_left,
-        axis_log_left,
-        ortho_right,
-        axis_log_right,
-        &ortho_extra,
-        &axis_log_extra,
-    )
+}
+
+impl Drop for OffscreenRenderer<'_> {
+    fn drop(&mut self) {
+        if let Some(resources) = self.renderer.callback_resources.remove::<WgpuResources>() {
+            self.lender.callback_resources.insert(resources);
+        }
+    }
+}
+
+/// Paint `primitives` into an offscreen texture of `screen`'s size and read it
+/// back as tightly packed RGBA8, top row first.
+fn read_back(
+    render_state: &RenderState,
+    renderer: &mut Renderer,
+    primitives: &[egui::ClippedPrimitive],
+    screen: &ScreenDescriptor,
+) -> Result<Vec<u8>, SaveError> {
+    let (device, queue) = (&render_state.device, &render_state.queue);
+    let [w, h] = screen.size_in_pixels;
+    let extent = wgpu::Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("rsplot offscreen target"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: render_state.target_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("rsplot offscreen encoder"),
+    });
+    let prepared = renderer.update_buffers(device, queue, &mut encoder, primitives, screen);
+    {
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rsplot offscreen pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        renderer.render(&mut pass, primitives, screen);
+    }
+
+    let bpr = padded_bytes_per_row(w);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rsplot readback buffer"),
+        size: u64::from(bpr) * u64::from(h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: Some(h),
+            },
+        },
+        extent,
+    );
+    queue.submit(prepared.into_iter().chain([encoder.finish()]));
+
+    // Map the buffer and block until the GPU is done.
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| SaveError::Readback(format!("poll: {e}")))?;
+    rx.recv()
+        .map_err(|e| SaveError::Readback(format!("map channel: {e}")))?
+        .map_err(|e| SaveError::Readback(format!("buffer map: {e}")))?;
+
+    let rgba = {
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| SaveError::Readback(format!("buffer map: {e}")))?;
+        rows_to_rgba8(&mapped, w, h, bpr, render_state.target_format)
+    };
+    buffer.unmap();
+    Ok(rgba)
 }
 
 /// Render the plot's current view to a `size = (width, height)` pixel PNG at
-/// `path`. Captures the data layer (clear + image + curves); chrome is not
-/// included. Requires [`crate::install`] to have run on `render_state`.
+/// `path` (see [`render_plot_rgba`] for what it shows). Requires [`crate::install`] to have run on `render_state`.
 pub fn save_graph(
     render_state: &RenderState,
     plot: &Plot,
@@ -1223,21 +1584,18 @@ pub fn save_graph(
 }
 
 /// Render the plot's current view and save it to `path` in the given
-/// [`SaveFormat`], at the requested `dpi` (used where the format carries
-/// resolution — currently TIFF). Captures the data layer only; chrome is not
-/// included.
+/// [`SaveFormat`] (see [`render_plot_rgba`] for what it shows).
 ///
 /// Faithful to silx `BackendBase.saveGraph(fileName, fileFormat, dpi)`: the
-/// caller chooses the format explicitly and threads DPI through. For raster
-/// formats (PNG/PPM/SVG) `dpi` is recorded only where the container supports it
-/// (SVG width/height stay in px); TIFF writes `XResolution`/`YResolution`.
+/// caller chooses the format explicitly. `dpi` is accepted for that signature
+/// but, as in `BackendOpenGL.saveGraph`, ignored: no format records a resolution.
 pub fn save_graph_with_format(
     render_state: &RenderState,
     plot: &Plot,
     size: (u32, u32),
     path: impl AsRef<Path>,
     format: SaveFormat,
-    dpi: u32,
+    _dpi: Option<u32>,
 ) -> Result<(), SaveError> {
     let (w, h) = size;
     let rgba = render_plot_rgba(render_state, plot, size)?;
@@ -1255,19 +1613,24 @@ pub fn save_graph_with_format(
             std::fs::write(path, svg)?;
         }
         SaveFormat::Tiff => {
-            let bytes = encode_tiff(&rgba, w, h, dpi);
+            let bytes = encode_tiff(&rgba, w, h);
             std::fs::write(path, bytes)?;
         }
         SaveFormat::Jpeg => {
-            let bytes = crate::render::jpeg::encode_jpeg(&rgba, w, h, dpi);
+            let bytes = crate::render::jpeg::encode_jpeg(&rgba, w, h);
             std::fs::write(path, bytes)?;
         }
         SaveFormat::Eps => {
             let bytes = encode_eps(&rgba, w, h);
             std::fs::write(path, bytes)?;
         }
+        SaveFormat::Ps => {
+            let bytes = encode_ps(&rgba, w, h);
+            std::fs::write(path, bytes)?;
+        }
         SaveFormat::Pdf => {
-            let bytes = encode_pdf(&rgba, w, h);
+            let page = (f64::from(w), f64::from(h));
+            let bytes = encode_pdf(&rgba, (w, h), page, [0.0, 0.0, page.0, page.1]);
             std::fs::write(path, bytes)?;
         }
     }
@@ -1432,12 +1795,29 @@ mod tests {
     }
 
     #[test]
+    fn ps_is_plain_postscript_without_the_epsf_marker() {
+        let text = String::from_utf8(encode_ps(&[255, 0, 0, 255], 1, 1)).unwrap();
+        assert!(text.starts_with("%!PS-Adobe-3.0\n"));
+        assert!(text.contains("colorimage"));
+    }
+
+    #[test]
     fn save_format_rejects_still_unsupported_and_unknown_extensions() {
-        // PostScript (`ps`) is not wired → still unsupported. (EPS, PDF, and
-        // JPEG are now covered by the hand-written encoders.)
-        assert_eq!(SaveFormat::from_extension("ps"), None);
         assert_eq!(SaveFormat::from_extension("bmp"), None);
         assert_eq!(SaveFormat::from_extension(""), None);
+    }
+
+    #[test]
+    fn a_hidden_file_named_after_its_format_resolves_to_it() {
+        assert_eq!(
+            SaveFormat::from_path(Path::new("/tmp/.png")),
+            Some(SaveFormat::Png)
+        );
+        assert_eq!(
+            crate::widget::actions::io::SaveTarget::from_path(Path::new(".csv")),
+            Some(crate::widget::actions::io::SaveTarget::CurveCsv)
+        );
+        assert_eq!(SaveFormat::from_path(Path::new("/tmp/noext")), None);
     }
 
     #[test]
@@ -1513,6 +1893,15 @@ mod tests {
     }
 
     #[test]
+    fn encode_pdf_places_the_image_on_a_page_of_its_own_size() {
+        let pdf = encode_pdf(&[0; 16], (2, 2), (595.0, 842.0), [0.0, 247.0, 595.0, 595.0]);
+        let text = std::str::from_utf8(&pdf).expect("PDF body is ASCII here");
+        assert!(text.contains("/MediaBox [0 0 595 842]"));
+        assert!(text.contains("/Width 2 /Height 2 "));
+        assert!(text.contains("q 595 0 0 595 0 247 cm /Im0 Do Q"));
+    }
+
+    #[test]
     fn encode_pdf_is_well_formed_and_xref_offsets_point_at_objects() {
         let rgba = [
             10, 20, 30, 255, // (0,0)
@@ -1520,7 +1909,7 @@ mod tests {
             70, 80, 90, 255, // (1,0)
             100, 110, 120, 255, // (1,1)
         ];
-        let pdf = encode_pdf(&rgba, 2, 2);
+        let pdf = encode_pdf(&rgba, (2, 2), (2.0, 2.0), [0.0, 0.0, 2.0, 2.0]);
         let text = std::str::from_utf8(&pdf).expect("PDF body is ASCII here");
 
         assert!(text.starts_with("%PDF-1.4\n"));
@@ -1575,6 +1964,138 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    /// numpy pads the dict for a 21-digit first axis, then to a multiple of 64
+    /// (a full extra block when already aligned); values from `numpy.save`.
+    /// silx casts any numeric mask with `numpy.asarray(m, dtype=uint8)`:
+    /// integers wrap, floats truncate. Expected values are numpy's.
+    fn npy(descr: &str, fortran: bool, body: &[u8]) -> Vec<u8> {
+        let dict = format!(
+            "{{'descr': '{descr}', 'fortran_order': {}, 'shape': (2, 3), }}",
+            if fortran { "True" } else { "False" }
+        );
+        let mut out = b"\x93NUMPY\x01\x00".to_vec();
+        let pad = 64 - (10 + dict.len() + 1) % 64;
+        let len = (dict.len() + pad + 1) as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(dict.as_bytes());
+        out.extend(std::iter::repeat_n(b' ', pad));
+        out.push(b'\n');
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn mask_npy_numeric_dtypes_cast_like_numpy_uint8() {
+        let i16s: Vec<u8> = [0i16, 1, -1, 300, 4, 5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let (h, w, d) = decode_mask_npy(&npy("<i2", false, &i16s)).unwrap();
+        assert_eq!((h, w), (2, 3));
+        assert_eq!(d, [0, 1, 255, 44, 4, 5]);
+
+        let f32s: Vec<u8> = [0f32, 1.9, -1.0, 250.7, 4.0, f32::NAN]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let (_, _, d) = decode_mask_npy(&npy(">f4", false, &f32s)).unwrap();
+        assert_eq!(d, [0, 1, 255, 250, 4, 0]);
+
+        let (_, _, d) = decode_mask_npy(&npy("|b1", false, &[1, 0, 1, 0, 0, 1])).unwrap();
+        assert_eq!(d, [1, 0, 1, 0, 0, 1]);
+    }
+
+    #[test]
+    fn mask_npy_fortran_order_is_transposed_to_c_order() {
+        // numpy [[0,1,2],[3,4,5]] stored column-major.
+        let (h, w, d) = decode_mask_npy(&npy("|u1", true, &[0, 3, 1, 4, 2, 5])).unwrap();
+        assert_eq!((h, w), (2, 3));
+        assert_eq!(d, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn mask_hdf5_numeric_datasets_cast_like_numpy_uint8() {
+        let dir = std::env::temp_dir().join(format!("rsplot_mask_h5_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.h5");
+        let file = rust_hdf5::H5File::create(&path).unwrap();
+        let i = file
+            .new_dataset::<i16>()
+            .shape([2usize, 3])
+            .create("i")
+            .unwrap();
+        i.write_raw(&[0i16, 1, -1, 300, 4, 5]).unwrap();
+        let f = file
+            .new_dataset::<f64>()
+            .shape([2usize, 3])
+            .create("f")
+            .unwrap();
+        f.write_raw(&[0f64, 1.9, -1.0, 250.7, 4.0, 5.0]).unwrap();
+        file.close().unwrap();
+        assert_eq!(read_mask_hdf5(&path, "i").unwrap().2, [0, 1, 255, 44, 4, 5]);
+        assert_eq!(
+            read_mask_hdf5(&path, "f").unwrap().2,
+            [0, 1, 255, 250, 4, 5]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mask_edf_numeric_dtypes_cast_like_numpy_uint8() {
+        let body: Vec<u8> = [0i16, 1, -1, 300, 4, 5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut bytes =
+            b"{\nDim_1 = 3 ;\nDim_2 = 2 ;\nDataType = SignedShort ;\nByteOrder = LowByteFirst ;\n}\n"
+                .to_vec();
+        bytes.extend_from_slice(&body);
+        let (h, w, d) = decode_mask_edf(&bytes).unwrap();
+        assert_eq!((h, w), (2, 3));
+        assert_eq!(d, [0, 1, 255, 44, 4, 5]);
+    }
+
+    #[test]
+    fn mask_tiff_float_samples_cast_like_numpy_uint8() {
+        let samples: Vec<u8> = [0f32, 1.9, -1.0, 250.7, 4.0, 5.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let bytes = silx_tiff(3, 2, 32, 3, &samples);
+        let (h, w, d) = decode_mask_tiff(&bytes).unwrap();
+        assert_eq!((h, w), (2, 3));
+        assert_eq!(d, [0, 1, 255, 250, 4, 5]);
+    }
+
+    #[test]
+    fn mask_npy_preamble_matches_numpy_layout() {
+        for (h, w) in [(1u32, 1u32), (7, 5), (1000, 3), (123456, 99999)] {
+            let bytes = encode_mask_npy(h, w, &[]);
+            let hlen = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+            assert_eq!(bytes.len(), 10 + hlen);
+            assert_eq!(bytes.len(), 128, "shape ({h}, {w})");
+            assert_eq!(bytes[bytes.len() - 1], b'\n');
+        }
+    }
+
+    /// Bytes of `MaskToolsWidget.save(.., "tif")` for a 3x5 mask (silx).
+    #[test]
+    fn mask_tiff_is_byte_identical_to_silx() {
+        let m = [0u8, 1, 2, 3, 255, 4, 0, 0, 7, 8, 1, 1, 1, 0, 0];
+        let bytes = encode_mask_tiff(3, 5, &m).unwrap();
+        let want: &[u8] = &[
+            0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0x0a, 0, 0, 1, 4, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1, 1, 4,
+            0, 1, 0, 0, 0, 3, 0, 0, 0, 2, 1, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0,
+            1, 0, 0, 0, 6, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0x11, 1, 4, 0, 1, 0, 0, 0, 0x86, 0, 0,
+            0, 0x16, 1, 4, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0x17, 1, 4, 0, 1, 0, 0, 0, 0x0f, 0, 0, 0,
+            0x31, 1, 2, 0, 4, 0, 0, 0, b's', b'i', b'l', b'x', 0x53, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0,
+            0, 0, 0, 0, 0,
+        ];
+        assert_eq!(&bytes[..want.len()], want);
+        assert_eq!(&bytes[want.len()..], &m);
+        assert_eq!(decode_mask_tiff(&bytes).unwrap(), (3, 5, m.to_vec()));
+    }
+
     #[test]
     fn mask_npy_header_is_valid_v1_format() {
         let data = vec![7u8; 4];
@@ -1597,17 +2118,17 @@ mod tests {
     }
 
     #[test]
-    fn mask_npy_rejects_bad_magic_and_non_uint8() {
+    fn mask_npy_rejects_bad_magic_and_non_numeric() {
         // Bad magic.
         let err = decode_mask_npy(b"not-a-npy-file-at-all").unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
-        // Valid framing but a float64 dtype is rejected.
+        // Valid framing but a string dtype is rejected.
         let mut bytes = encode_mask_npy(1, 1, &[0]);
         let header_len = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
         let header = std::str::from_utf8(&bytes[10..10 + header_len])
             .unwrap()
-            .replace("|u1", "<f8");
+            .replace("|u1", "<U1");
         bytes.splice(10..10 + header_len, header.bytes());
         let err = decode_mask_npy(&bytes).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -1665,6 +2186,23 @@ mod tests {
         assert!(header.trim_end().ends_with('}'));
         // The raw C-order body follows the aligned header exactly.
         assert_eq!(&bytes[body_start..], data.as_slice());
+    }
+
+    /// Header bytes fabio's `EdfImage.write` produces for the same mask with
+    /// silx's `header={"program_name": "silx-mask", "masked_value": "nonzero"}`.
+    #[test]
+    fn mask_edf_header_matches_fabio_with_silx_extras() {
+        let bytes = encode_mask_edf(12, 345, &vec![0u8; 12 * 345]);
+        let head = &bytes[..bytes.len() - 12 * 345];
+        let text = std::str::from_utf8(head).unwrap();
+        let expect = "{\nEDF_DataBlockID = 0.Image.Psd ;\nEDF_BinarySize = 4140 ;\n\
+            EDF_HeaderSize =   512 ;\nByteOrder = LowByteFirst ;\n\
+            DataType = UnsignedByte ;\nDim_1 = 345 ;\nDim_2 = 12 ;\nImage = 0 ;\n\
+            HeaderID = EH:000000:000000:000000 ;\nSize = 4140 ;\n\
+            program_name = silx-mask ;\nmasked_value = nonzero ;\n";
+        assert!(text.starts_with(expect), "{text}");
+        assert_eq!(head.len(), 512);
+        assert!(text[expect.len()..].trim_start_matches(' ') == "}\n");
     }
 
     #[test]
@@ -1919,22 +2457,13 @@ mod tests {
         u16::from_le_bytes([v[0], v[1]])
     }
 
-    /// Read a RATIONAL (num/den) given the byte stream and its out-of-line
-    /// offset (stored in the IFD value field).
-    fn read_rational(bytes: &[u8], off: u32) -> (u32, u32) {
-        let o = off as usize;
-        let num = u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
-        let den = u32::from_le_bytes([bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7]]);
-        (num, den)
-    }
-
     #[test]
     fn encode_tiff_header_tags_and_pixels_round_trip() {
         // 2×2 RGBA image, distinct pixels.
         let rgba = [
             10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
         ];
-        let tiff = encode_tiff(&rgba, 2, 2, 96);
+        let tiff = encode_tiff(&rgba, 2, 2);
         let (w, h, tags, pixels) = parse_tiff(&tiff);
 
         assert_eq!((w, h), (2, 2));
@@ -1962,26 +2491,40 @@ mod tests {
     }
 
     #[test]
-    fn encode_tiff_resolution_tags_reflect_dpi() {
-        let rgba = [1, 2, 3, 255];
-        let tiff = encode_tiff(&rgba, 1, 1, 300);
-        let (_, _, tags, _) = parse_tiff(&tiff);
-
-        // ResolutionUnit = 2 (inch).
-        assert_eq!(le_short(&tags[&296].2), 2, "ResolutionUnit = inch");
-        // XResolution / YResolution are RATIONAL = 300/1.
-        let xres = read_rational(&tiff, le_u32(&tags[&282].2));
-        let yres = read_rational(&tiff, le_u32(&tags[&283].2));
-        assert_eq!(xres, (300, 1), "XResolution = 300 dpi");
-        assert_eq!(yres, (300, 1), "YResolution = 300 dpi");
+    fn encode_tiff_writes_the_fabio_description_software_and_sample_format() {
+        // silx `saveImageToFile`: TiffIO(...).writeImage(data, info={"Title":
+        // "OpenGL Plot Snapshot"}) -> ImageDescription "Title=...\n" (270),
+        // Software "PyMca.TiffIO" (305), SampleFormat = 1 (339); no DateTime
+        // (306: `date` is None).
+        let tiff = encode_tiff(&[1, 2, 3, 255], 1, 1);
+        let (_, _, tags, pixels) = parse_tiff(&tiff);
+        let ascii = |tag: u16| {
+            let (typ, count, val) = tags[&tag];
+            assert_eq!(typ, 2, "tag {tag} is ASCII");
+            let off = le_u32(&val) as usize;
+            tiff[off..off + count as usize].to_vec()
+        };
+        assert_eq!(ascii(270), b"Title=OpenGL Plot Snapshot\n");
+        assert_eq!(ascii(305), b"PyMca.TiffIO");
+        assert_eq!(le_short(&tags[&339].2), 1, "SampleFormat = unsigned int");
+        assert!(!tags.contains_key(&306));
+        assert_eq!(pixels, [1, 2, 3]);
     }
 
     #[test]
-    fn encode_tiff_clamps_zero_dpi_to_one() {
-        // dpi = 0 would write a 0/1 rational; clamp to 1 so the tag is valid.
-        let rgba = [1, 2, 3, 255];
-        let tiff = encode_tiff(&rgba, 1, 1, 0);
+    fn encode_tiff_writes_no_resolution_tags() {
+        // fabio `TiffIO.writeImage` (silx saveImageToFile) emits no
+        // XResolution, YResolution or ResolutionUnit.
+        let tiff = encode_tiff(&[1, 2, 3, 255], 1, 1);
         let (_, _, tags, _) = parse_tiff(&tiff);
-        assert_eq!(read_rational(&tiff, le_u32(&tags[&282].2)), (1, 1));
+        for tag in [282u16, 283, 296] {
+            assert!(!tags.contains_key(&tag), "tag {tag} must be absent");
+        }
+    }
+
+    #[test]
+    fn encode_png_writes_no_physical_size_chunk() {
+        let png = encode_png(&[1, 2, 3, 255], 1, 1).expect("encode");
+        assert!(!png.windows(4).any(|w| w == b"pHYs"));
     }
 }

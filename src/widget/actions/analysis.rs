@@ -16,8 +16,6 @@
 //!   silx `PixelIntensitiesHistoAction` / `HistogramWidget` compute for an
 //!   image (unweighted counts, `last_bin_closed=True`, finite range).
 
-use medians::Medianf64;
-
 /// Window-median selection matching silx's C++ `median<T>()`.
 ///
 /// silx fills a window with the valid (non-NaN) values, then returns
@@ -32,18 +30,9 @@ use medians::Medianf64;
 fn silx_window_median(values: &mut [f64]) -> f64 {
     let n = values.len();
     debug_assert!(n > 0, "silx_window_median requires a non-empty window");
-    if n & 1 == 1 {
-        // Odd window, NaN-free here: medians' medf_unchecked returns sorted[n/2],
-        // exactly the silx selection.
-        (&*values).medf_unchecked()
-    } else {
-        // Even window (NaNs reduced an odd kernel to an even valid count): silx
-        // takes the higher of the two central values, i.e. sorted[n/2]. medians'
-        // even path averages the two centrals, so select sorted[n/2] directly.
-        let pivot = n / 2;
-        values.select_nth_unstable_by(pivot, |a, b| a.total_cmp(b));
-        values[pivot]
-    }
+    let pivot = n / 2;
+    values.select_nth_unstable_by(pivot, |a, b| a.total_cmp(b));
+    values[pivot]
 }
 
 /// Clamp `index` into `[0, length - 1]` (silx C++ `NEAREST` edge mode: the
@@ -67,7 +56,8 @@ fn nearest_index(index: isize, length: usize) -> usize {
 ///
 /// - `data` is row-major, `width * height` long.
 /// - `kernel_h`, `kernel_w` are the kernel height (rows / y) and width
-///   (cols / x); both must be odd and >= 1 (silx asserts `(k - 1) % 2 == 0`).
+///   (cols / x); both must be >= 1. An even `k` filters like `k - 1`: silx's
+///   odd-kernel `assert` is compiled out and its half-width is `(k - 1) / 2`.
 /// - Edge windows clamp out-of-range indices to the nearest valid pixel
 ///   (`NEAREST`).
 /// - NaN values inside a window are ignored; if a window is entirely NaN the
@@ -80,7 +70,7 @@ fn nearest_index(index: isize, length: usize) -> usize {
 /// # Panics
 ///
 /// Panics if `data.len() != width * height`, or if `kernel_h` / `kernel_w` is
-/// zero or even (mirroring silx's odd-kernel assertion).
+/// zero.
 pub fn median_filter_2d(
     data: &[f64],
     width: usize,
@@ -100,10 +90,6 @@ pub fn median_filter_2d(
         kernel_h >= 1 && kernel_w >= 1,
         "median_filter_2d: kernel dimensions must be >= 1"
     );
-    assert!(
-        kernel_h % 2 == 1 && kernel_w % 2 == 1,
-        "median_filter_2d: kernel dimensions must be odd (silx odd-kernel assertion)"
-    );
 
     let mut output = vec![0.0_f64; data.len()];
     if width == 0 || height == 0 {
@@ -114,6 +100,7 @@ pub fn median_filter_2d(
     let half_x = (kernel_w - 1) / 2;
     // Reused per-pixel scratch buffer (silx allocates kernel_h*kernel_w then
     // tracks the count of valid values pushed).
+    let (kernel_h, kernel_w) = (2 * half_y + 1, 2 * half_x + 1);
     let mut window: Vec<f64> = Vec::with_capacity(kernel_h * kernel_w);
 
     for y in 0..height {
@@ -202,6 +189,9 @@ pub struct PixelHistogram {
     pub edges: Vec<f64>,
     /// Per-bin pixel counts, `n_bins` entries (unweighted).
     pub counts: Vec<u64>,
+    /// Per-bin sum of pixel values, `n_bins` entries (silx `weighted_histo`,
+    /// the "Count * Value" view of the "Use weights" checkbox).
+    pub weighted: Vec<f64>,
     /// Finite minimum pixel value (histogram range lower bound).
     pub min: f64,
     /// Finite maximum pixel value (histogram range upper bound).
@@ -244,27 +234,50 @@ pub struct PixelHistogram {
 /// Returns `None` when there is no finite pixel (silx `HistogramWidget.reset`
 /// on all-not-finite data).
 pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Option<PixelHistogram> {
+    pixel_intensity_histogram_in_range(pixels, n_bins, None)
+}
+
+/// Finite `(min, max)` of `pixels` (silx `min_max(finite=True)`), `None`
+/// when no pixel is finite.
+pub fn finite_min_max(pixels: &[f64]) -> Option<(f64, f64)> {
+    let mut range: Option<(f64, f64)> = None;
+    for &v in pixels.iter().filter(|v| v.is_finite()) {
+        let (lo, hi) = range.get_or_insert((v, v));
+        *lo = lo.min(v);
+        *hi = hi.max(v);
+    }
+    range
+}
+
+/// silx `HistogramWidget._updateFromItem`'s slider range: a degenerate
+/// `min == max` range is enlarged (`(-0.01, 0.01)` for 0, else `v * 0.99` and
+/// `v * 1.01` sorted).
+pub fn histogram_range(min: f64, max: f64) -> (f64, f64) {
+    if min != max {
+        (min, max)
+    } else if min == 0.0 {
+        (-0.01, 0.01)
+    } else {
+        let (a, b) = (min * 0.99, min * 1.01);
+        if a <= b { (a, b) } else { (b, a) }
+    }
+}
+
+/// [`pixel_intensity_histogram`] over `range` instead of the finite
+/// `(min, max)` (silx `Histogramnd(histo_range=rangeSlider.getValues())`);
+/// pixels outside it are not counted, the statistics still cover all pixels.
+pub fn pixel_intensity_histogram_in_range(
+    pixels: &[f64],
+    n_bins: Option<usize>,
+    range: Option<(f64, f64)>,
+) -> Option<PixelHistogram> {
     // Finite pass: range bounds + reset gate only. silx takes the range from
     // `min_max(finite=True)` and resets when no pixel is finite
     // (histogram.py:246-249).
-    let mut finite_count: usize = 0;
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for &v in pixels {
-        if v.is_finite() {
-            finite_count += 1;
-            if v < min {
-                min = v;
-            }
-            if v > max {
-                max = v;
-            }
-        }
-    }
-    if finite_count == 0 {
+    let Some((min, max)) = finite_min_max(pixels) else {
         // All-not-finite data: silx resets (no histogram).
         return None;
-    }
+    };
 
     // Stats pass: silx computes mean/std/sum with `numpy.nanmean`/`nanstd`/
     // `nansum` (histogram.py:296-298), which skip NaN but PROPAGATE +/-inf —
@@ -298,41 +311,35 @@ pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Optio
     let guessed = (pixels.len() as f64).sqrt().floor() as usize;
     let nbins = n_bins.unwrap_or_else(|| guessed.min(1024)).max(2);
 
-    // Histogram range: enlarge a degenerate (min == max) range as silx does.
-    let (g_min, g_max) = if min == max {
-        if min == 0.0 {
-            (-0.01, 0.01)
-        } else {
-            let a = min * 0.99;
-            let b = min * 1.01;
-            if a <= b { (a, b) } else { (b, a) }
-        }
-    } else {
-        (min, max)
-    };
-    let range = g_max - g_min;
+    // Histogram range: the slider's, else the finite range enlarged if
+    // degenerate.
+    let (g_min, g_max) = range.unwrap_or_else(|| histogram_range(min, max));
+    let span = g_max - g_min;
 
     // Bin edges: silx Histogramnd builds edge[k] = g_min + k*(range/n_bins) for
     // k in 0..n_bins, and sets the final edge exactly to g_max.
     let mut edges = Vec::with_capacity(nbins + 1);
     for k in 0..nbins {
-        edges.push(g_min + k as f64 * (range / nbins as f64));
+        edges.push(g_min + k as f64 * (span / nbins as f64));
     }
     edges.push(g_max);
 
     // Counts: silx Histogramnd binning with last_bin_closed = True.
     let mut counts = vec![0_u64; nbins];
+    let mut weighted = vec![0.0_f64; nbins];
     for &v in pixels {
         if !v.is_finite() {
             continue; // NaN/inf excluded from counts.
         }
+        // silx histograms `astype(numpy.float32)` data against the f64 range.
+        let v = v as f32 as f64;
         if v < g_min {
             continue; // Below range: discarded.
         }
         let bin = if v < g_max {
             // floor((v - g_min) * n_bins / range), truncating a non-negative
             // value exactly like silx's (long) cast.
-            (((v - g_min) * nbins as f64) / range) as usize
+            (((v - g_min) * nbins as f64) / span) as usize
         } else if v == g_max {
             // last_bin_closed: the max value lands in the last bin.
             nbins - 1
@@ -344,11 +351,13 @@ pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Optio
         // n_bins, but clamp defensively to the last bin).
         let bin = bin.min(nbins - 1);
         counts[bin] += 1;
+        weighted[bin] += v;
     }
 
     Some(PixelHistogram {
         edges,
         counts,
+        weighted,
         min,
         max,
         mean,
@@ -377,6 +386,268 @@ mod tests {
         let out = median_filter_2d(&data, 3, 3, 3, 3, false);
         // Center window is all nine pixels: eight 1.0 and one 100.0 -> median 1.0.
         assert_eq!(out[4], 1.0, "salt spike at center should be removed");
+    }
+
+    /// Expected values generated with silx 3.2 `medfilt2d(data, (kh, kw), conditional)`
+    /// on a 7x5 image holding NaNs (also in the corner and in adjacent pixels).
+    #[test]
+    fn median_filter_2d_matches_silx_medfilt2d() {
+        let data: [f64; 35] = [
+            f64::NAN,
+            -26.0,
+            4.0,
+            -6.0,
+            -5.0,
+            -2.0,
+            -20.0,
+            -2.0,
+            -9.0,
+            f64::NAN,
+            2.0,
+            -4.0,
+            -3.0,
+            -7.0,
+            -11.0,
+            -4.0,
+            -4.0,
+            -2.0,
+            10.0,
+            -2.0,
+            0.0,
+            15.0,
+            5.0,
+            -5.0,
+            f64::NAN,
+            f64::NAN,
+            19.0,
+            -3.0,
+            -2.0,
+            10.0,
+            -9.0,
+            -3.0,
+            9.0,
+            6.0,
+            1.0,
+        ];
+        let cases: [(usize, usize, bool, [f64; 35]); 8] = [
+            (
+                3,
+                3,
+                false,
+                [
+                    -9.0, -2.0, -6.0, -4.0, -4.0, -5.0, -7.0, -9.0, -4.0, -4.0, -2.0, -2.0, -3.0,
+                    -3.0, -2.0, -4.0, -4.0, -2.0, -2.0, -2.0, -3.0, -2.0, -4.0, -3.0, -3.0, 6.0,
+                    6.0, 0.0, 5.0, -2.0, -3.0, -3.0, 6.0, 6.0, 1.0,
+                ],
+            ),
+            (
+                3,
+                3,
+                true,
+                [
+                    f64::NAN,
+                    -2.0,
+                    -6.0,
+                    -4.0,
+                    -5.0,
+                    -5.0,
+                    -7.0,
+                    -9.0,
+                    -9.0,
+                    f64::NAN,
+                    2.0,
+                    -4.0,
+                    -3.0,
+                    -7.0,
+                    -2.0,
+                    -4.0,
+                    -4.0,
+                    -2.0,
+                    10.0,
+                    -2.0,
+                    0.0,
+                    -2.0,
+                    5.0,
+                    -5.0,
+                    f64::NAN,
+                    f64::NAN,
+                    6.0,
+                    0.0,
+                    5.0,
+                    10.0,
+                    -3.0,
+                    -3.0,
+                    9.0,
+                    6.0,
+                    1.0,
+                ],
+            ),
+            (
+                5,
+                1,
+                false,
+                [
+                    -2.0, -26.0, 4.0, -6.0, -5.0, -2.0, -20.0, -2.0, -9.0, 4.0, -2.0, -4.0, -2.0,
+                    -7.0, -2.0, -4.0, -4.0, -2.0, 9.0, -2.0, -3.0, -2.0, 5.0, -5.0, -2.0, 9.0, 6.0,
+                    0.0, -2.0, 10.0, -9.0, -3.0, 9.0, 6.0, 1.0,
+                ],
+            ),
+            (
+                5,
+                1,
+                true,
+                [
+                    f64::NAN,
+                    -26.0,
+                    4.0,
+                    -6.0,
+                    -5.0,
+                    -2.0,
+                    -20.0,
+                    -2.0,
+                    -9.0,
+                    f64::NAN,
+                    -2.0,
+                    -4.0,
+                    -2.0,
+                    -7.0,
+                    -2.0,
+                    -4.0,
+                    -4.0,
+                    -2.0,
+                    9.0,
+                    -2.0,
+                    0.0,
+                    -2.0,
+                    5.0,
+                    -5.0,
+                    f64::NAN,
+                    f64::NAN,
+                    6.0,
+                    -3.0,
+                    -2.0,
+                    10.0,
+                    -9.0,
+                    -3.0,
+                    9.0,
+                    6.0,
+                    1.0,
+                ],
+            ),
+            (
+                1,
+                3,
+                false,
+                [
+                    -26.0, 4.0, -6.0, -5.0, -5.0, -5.0, -20.0, -2.0, -2.0, 2.0, 2.0, -3.0, -4.0,
+                    -7.0, -11.0, -4.0, -4.0, -2.0, -2.0, 0.0, 0.0, 15.0, 5.0, 5.0, -5.0, 19.0,
+                    19.0, -3.0, -2.0, -2.0, -3.0, -3.0, 6.0, 6.0, 1.0,
+                ],
+            ),
+            (
+                1,
+                3,
+                true,
+                [
+                    f64::NAN,
+                    4.0,
+                    -6.0,
+                    -5.0,
+                    -5.0,
+                    -5.0,
+                    -20.0,
+                    -2.0,
+                    -2.0,
+                    f64::NAN,
+                    2.0,
+                    -3.0,
+                    -4.0,
+                    -7.0,
+                    -11.0,
+                    -4.0,
+                    -4.0,
+                    -2.0,
+                    -2.0,
+                    0.0,
+                    0.0,
+                    15.0,
+                    5.0,
+                    5.0,
+                    f64::NAN,
+                    f64::NAN,
+                    19.0,
+                    -3.0,
+                    -2.0,
+                    -2.0,
+                    -3.0,
+                    -3.0,
+                    6.0,
+                    6.0,
+                    1.0,
+                ],
+            ),
+            (
+                5,
+                5,
+                false,
+                [
+                    -4.0, -4.0, -5.0, -4.0, -3.0, -5.0, -5.0, -2.0, -4.0, -4.0, -3.0, -3.0, -3.0,
+                    -3.0, -2.0, -2.0, -3.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0,
+                    0.0, 1.0, -2.0, -2.0, -2.0, 5.0, 0.0, 1.0, 1.0,
+                ],
+            ),
+            (
+                5,
+                5,
+                true,
+                [
+                    f64::NAN,
+                    -4.0,
+                    4.0,
+                    -6.0,
+                    -5.0,
+                    -2.0,
+                    -5.0,
+                    -2.0,
+                    -9.0,
+                    f64::NAN,
+                    2.0,
+                    -4.0,
+                    -3.0,
+                    -7.0,
+                    -11.0,
+                    -4.0,
+                    -4.0,
+                    -2.0,
+                    10.0,
+                    -2.0,
+                    0.0,
+                    -2.0,
+                    5.0,
+                    -5.0,
+                    f64::NAN,
+                    f64::NAN,
+                    0.0,
+                    -3.0,
+                    -2.0,
+                    10.0,
+                    -9.0,
+                    -3.0,
+                    9.0,
+                    6.0,
+                    1.0,
+                ],
+            ),
+        ];
+        for (kh, kw, conditional, expected) in cases {
+            let out = median_filter_2d(&data, 7, 5, kh, kw, conditional);
+            for (i, (a, b)) in out.iter().zip(expected.iter()).enumerate() {
+                assert!(
+                    a == b || (a.is_nan() && b.is_nan()),
+                    "kernel ({kh},{kw}) conditional {conditional} pixel {i}: {a} != {b}"
+                );
+            }
+        }
     }
 
     /// Interior median of a known 3x3 window with distinct values.
@@ -450,6 +721,43 @@ mod tests {
         assert_eq!(out[2], 4.0);
     }
 
+    /// silx `medfilt2d` with an even kernel dimension windows `2 * ((k - 1) / 2) + 1`
+    /// pixels (values from silx 2.x on the same 4x5 image).
+    #[test]
+    fn median_filter_2d_even_kernel_matches_silx() {
+        let a: Vec<f64> = (0..4)
+            .flat_map(|i| (0..5).map(move |j| ((i * 7 + j * 13) % 11) as f64))
+            .collect();
+        let rows = |v: [[f64; 5]; 4]| v.iter().flatten().copied().collect::<Vec<_>>();
+        assert_eq!(
+            median_filter_2d(&a, 5, 4, 4, 4, false),
+            rows([
+                [2., 2., 4., 4., 6.],
+                [3., 4., 5., 4., 4.],
+                [7., 5., 5., 4., 4.],
+                [5., 3., 5., 5., 7.]
+            ])
+        );
+        assert_eq!(
+            median_filter_2d(&a, 5, 4, 2, 3, false),
+            rows([
+                [0., 2., 4., 6., 8.],
+                [7., 7., 2., 2., 4.],
+                [3., 5., 7., 7., 0.],
+                [10., 3., 3., 5., 7.]
+            ])
+        );
+        assert_eq!(
+            median_filter_2d(&a, 5, 4, 4, 1, false),
+            rows([
+                [0., 2., 4., 6., 8.],
+                [3., 5., 4., 6., 4.],
+                [7., 5., 3., 5., 4.],
+                [10., 1., 3., 5., 7.]
+            ])
+        );
+    }
+
     /// NaN in the window is ignored; an even valid count takes the higher of the
     /// two central values (silx "highest of the 2 central").
     #[test]
@@ -509,6 +817,26 @@ mod tests {
     }
 
     // ---- pixel_intensity_histogram ----
+
+    /// silx bins `array.ravel().astype(numpy.float32)`, so the weighted sums
+    /// accumulate the float32 value of each pixel.
+    #[test]
+    fn histogram_bins_and_weights_use_float32_pixels() {
+        let pixels = [0.0, 0.1, 1.0];
+        let h = pixel_intensity_histogram(&pixels, Some(2)).expect("finite pixels");
+        assert_eq!(h.weighted[0], 0.1_f32 as f64);
+    }
+
+    /// silx passes the slider values as `histo_range`: pixels outside are not
+    /// counted while the statistics cover every pixel.
+    #[test]
+    fn histogram_in_range_drops_outside_pixels_but_keeps_statistics() {
+        let pixels: Vec<f64> = (0..=10).map(f64::from).collect();
+        let h = pixel_intensity_histogram_in_range(&pixels, Some(2), Some((2.0, 6.0))).unwrap();
+        assert_eq!((h.edges[0], h.edges[2]), (2.0, 6.0));
+        assert_eq!(h.counts, vec![2, 3]);
+        assert_eq!((h.min, h.max, h.sum), (0.0, 10.0, 55.0));
+    }
 
     /// The default bin formula: 100 finite pixels -> floor(sqrt(100)) = 10 bins.
     #[test]
@@ -619,6 +947,14 @@ mod tests {
         assert!((h.edges[0] - (-0.01)).abs() < 1e-12);
         assert!((h.edges.last().unwrap() - 0.01).abs() < 1e-12);
         assert_eq!(h.counts.iter().sum::<u64>(), 4);
+    }
+
+    /// silx `Histogramnd(weights=data)`: each bin also sums its pixel values.
+    #[test]
+    fn histogram_weighted_sums_values_per_bin() {
+        let h = pixel_intensity_histogram(&[0.0, 1.0, 1.0, 4.0], Some(2)).unwrap();
+        assert_eq!(h.counts, vec![3, 1]);
+        assert_eq!(h.weighted, vec![2.0, 4.0]);
     }
 
     /// All-not-finite data returns None (silx HistogramWidget.reset).

@@ -1,26 +1,20 @@
 //! Mask Tools Example.
 //!
-//! Demonstrates the low-level [`MaskToolsWidget`] driving an interactive mask
-//! over a bare [`Plot2D`]: pencil / eraser brushes and rectangle / polygon /
-//! ellipse shape tools, each with a live cursor preview, shown as a colored
-//! overlay (silx `MaskToolsWidget`). While a tool is active the plot is put in
-//! [`PlotInteractionMode::MaskDraw`] so the primary drag paints the mask instead
-//! of panning / zooming; with no tool selected the plot zooms normally.
-//!
-//! `MaskToolsWidget::handle_draw` drives the active tool and paints its preview;
-//! `apply` uploads the resulting overlay to the plot.
+//! `Plot2D` owns the mask editor (silx `MaskToolsWidget`): its toolbar's mask
+//! button opens the tool window (pencil, rectangle / polygon /
+//! ellipse, threshold), and the plot draws the overlay and routes the primary
+//! drag to the active tool.
 //!
 //! Run with: `cargo run --example high_level_mask_tools`
 
 use eframe::egui;
-use rsplot::{Colormap, MaskTool, MaskToolsWidget, Plot2D, PlotInteractionMode};
+use rsplot::{Colormap, MaskTool, Plot2D};
 
 const WIDTH: u32 = 128;
 const HEIGHT: u32 = 96;
 
 struct MaskToolsApp {
     image_plot: Plot2D,
-    mask_tools: MaskToolsWidget,
 }
 
 impl MaskToolsApp {
@@ -40,46 +34,18 @@ impl MaskToolsApp {
             .try_add_default_image(WIDTH, HEIGHT, &pixels)
             .expect("image dimensions match");
 
-        let mut mask_tools = MaskToolsWidget::new(WIDTH, HEIGHT);
-        // Start on the pencil so the demo is usable on launch (the toolbar
-        // switches to the eraser / rectangle / polygon / ellipse tools).
-        mask_tools.active_tool = MaskTool::Pencil;
+        // Start on the pencil so the demo is usable on launch.
+        image_plot.mask_mut().active_tool = MaskTool::Pencil;
+        image_plot.set_mask_tools_open(true);
 
-        Self {
-            image_plot,
-            mask_tools,
-        }
+        Self { image_plot }
     }
 }
 
 impl eframe::App for MaskToolsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.vertical(|ui| {
-            // Tool selector + level / color / brush / undo controls.
-            self.mask_tools.show_toolbar(ui);
-
-            ui.separator();
-
-            // Reserve the primary drag for drawing while a tool is active (silx
-            // mask-draw mode); otherwise leave the plot in its normal zoom mode.
-            // Set before `show` so this frame's drag is already handled in the
-            // right mode.
-            let want = if self.mask_tools.active_tool != MaskTool::None {
-                PlotInteractionMode::MaskDraw
-            } else {
-                PlotInteractionMode::Zoom
-            };
-            if self.image_plot.interaction_mode() != want {
-                self.image_plot.set_interaction_mode(want);
-            }
-
-            let plot_resp = self.image_plot.show(ui);
-
-            // Drive the active tool (pencil / eraser / rectangle / polygon /
-            // ellipse) and paint its live cursor preview, then upload the
-            // resulting overlay.
-            self.mask_tools.handle_draw(ui, &plot_resp);
-            self.mask_tools.apply(&mut self.image_plot);
+            self.image_plot.show_with_toolbar(ui);
         });
     }
 }
@@ -103,6 +69,10 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(MaskToolsApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(MaskToolsApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

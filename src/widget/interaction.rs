@@ -11,9 +11,12 @@
 
 use egui::{Pos2, Rect, Vec2};
 
-use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
-use crate::core::roi::{HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode};
-use crate::core::transform::{Scale, Transform};
+use crate::core::marker::{Marker, MarkerKind, picks_point};
+use crate::core::plot::EnabledAxes;
+use crate::core::roi::{
+    ArcGeometry, HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode, arc_is_closed,
+};
+use crate::core::transform::{Axis, Scale, Transform};
 // The float32-safe window and the silx `checkAxisLimits` repair live in the
 // core transform module (they are shared by the core reset-zoom refit and the
 // widget gesture commits); re-exported here for the existing gesture-side API.
@@ -25,111 +28,88 @@ pub use crate::core::transform::{
 pub type Limits = (f64, f64, f64, f64);
 
 /// Translate a single axis range by a screen-space drag of `delta_px` pixels
-/// across an axis of `extent_px` pixels, mirroring silx `Pan.drag`
-/// (`PlotInteraction.py`). For a [`Scale::Log10`] axis the shift is applied in
-/// log10 space; for [`Scale::Linear`] it is a plain offset.
+/// across an axis of `extent_px` pixels, in the axis scale space, mirroring silx
+/// `Pan._axisDrag` (`PlotInteraction.py:262-280`): the drag is a delta in
+/// scaled space, subtracted from the scaled limits and reverted.
 ///
 /// `delta_px` is the pixel delta that should be *subtracted* from the range (the
-/// data point under the pointer follows the cursor). Returns the new
-/// `(min, max)`; on a log axis with a non-positive `min` or an out-of-range
-/// result the original range is kept (silx reverts in those cases).
+/// data point under the pointer follows the cursor). If either new bound leaves
+/// the scale's safe range (or is NaN) the original range is kept, as in silx.
 fn pan_axis(min: f64, max: f64, delta_px: f64, extent_px: f64, scale: Scale) -> (f64, f64) {
-    match scale {
-        Scale::Log10 if min > 0.0 && max > 0.0 => {
-            let log_min = min.log10();
-            let log_max = max.log10();
-            // Per-pixel log10 delta across the axis (the data-to-pixel mapping is
-            // linear in log space), matching silx `dx = log10(xData) - log10(lastX)`.
-            let d_log = delta_px * (log_max - log_min) / extent_px;
-            let new_min = 10f64.powf(log_min - d_log);
-            let new_max = 10f64.powf(log_max - d_log);
-            // silx keeps the axis only while both bounds stay in positive float32.
-            if new_min < FLOAT32_MINPOS || new_max > FLOAT32_SAFE_MAX {
-                (min, max)
-            } else {
-                (new_min, new_max)
-            }
-        }
-        _ => {
-            let offset = delta_px * (max - min) / extent_px;
-            let new_min = min - offset;
-            let new_max = max - offset;
-            if new_min < FLOAT32_SAFE_MIN || new_max > FLOAT32_SAFE_MAX {
-                (min, max)
-            } else {
-                (new_min, new_max)
-            }
-        }
+    let (s_min, s_max) = (scale.apply(min), scale.apply(max));
+    // The data-to-pixel mapping is linear in scaled space, so the scaled delta
+    // is the pixel fraction of the scaled span.
+    let delta = delta_px * (s_max - s_min) / extent_px;
+    let new_min = scale.revert(s_min - delta);
+    let new_max = scale.revert(s_max - delta);
+    if scale.in_safe_range(new_min) && scale.in_safe_range(new_max) {
+        (new_min, new_max)
+    } else {
+        (min, max)
     }
 }
 
 /// Translate `limits` by a screen-space drag delta (pixels) so the data point
 /// under the pointer stays under the pointer (the content follows the cursor),
-/// mirroring silx `Pan.drag` (`PlotInteraction.py`).
+/// mirroring silx `Pan.drag` (`PlotInteraction.py:262-300`), which reads both
+/// pointer positions through the axes.
 ///
-/// Screen `+x` is right and `+y` is down; the Y axis is flipped (data `y_max` at
-/// the top), so a downward drag increases the data Y limits. `x_scale` /
-/// `y_scale` select linear vs. log10 translation per axis.
-pub fn pan(limits: Limits, area: Rect, delta_px: Vec2, x_scale: Scale, y_scale: Scale) -> Limits {
+/// `transform` supplies the area and each axis' scale and direction; the ranges
+/// moved are those in `limits`.
+pub fn pan(limits: Limits, transform: &Transform, delta_px: Vec2) -> Limits {
     let (x_min, x_max, y_min, y_max) = limits;
-    let w = area.width().max(1.0) as f64;
-    let h = area.height().max(1.0) as f64;
-    // X: a rightward drag (+delta_px.x) shifts the view left.
-    let (new_x_min, new_x_max) = pan_axis(x_min, x_max, delta_px.x as f64, w, x_scale);
-    // Y is flipped: a downward drag (+delta_px.y) shifts the view up, so the
-    // subtracted pixel delta is negated relative to the X convention.
-    let (new_y_min, new_y_max) = pan_axis(y_min, y_max, -(delta_px.y as f64), h, y_scale);
+    let x = transform.x;
+    let w = transform.area.width().max(1.0) as f64;
+    let (new_x_min, new_x_max) = pan_axis(x_min, x_max, data_ward(delta_px.x, x), w, x.scale);
+    let (new_y_min, new_y_max) = pan_y_axis(y_min, y_max, transform, delta_px.y);
     (new_x_min, new_x_max, new_y_min, new_y_max)
 }
 
-/// Scale a 1D range about an invariant `center` by `scale`, mirroring silx
-/// `scale1DRange` (`_utils/panzoom.py`). `scale < 1` zooms out (widens the
-/// span); `scale > 1` zooms in. On a log axis the operation is performed in
-/// log10 space and the result is clipped to the positive float32 range; on a
-/// linear axis it is clipped to the float32 range. A degenerate (`min == max`)
-/// range is returned unchanged.
+/// A screen delta along `axis` (right or up positive) counted toward the axis'
+/// increasing data values.
+fn data_ward(delta_px: f32, axis: Axis) -> f64 {
+    let delta = f64::from(delta_px);
+    if axis.inverted { -delta } else { delta }
+}
+
+/// [`pan_axis`] for a Y range; screen `+y` is down.
+fn pan_y_axis(min: f64, max: f64, transform: &Transform, delta_px: f32) -> (f64, f64) {
+    let h = transform.area.height().max(1.0) as f64;
+    let delta = data_ward(-delta_px, transform.y);
+    pan_axis(min, max, delta, h, transform.y.scale)
+}
+
+/// Scale a 1D range about an invariant `center` by `zoom`, in the axis scale
+/// space, mirroring silx `scale1DRange` (`_utils/panzoom.py:75-115`). `zoom > 1`
+/// zooms in (the scaled span is divided by it). Bounds that are not valid on the
+/// scale (a non-positive log bound, say) are replaced by `FLOAT32_MINPOS`, the
+/// result is clipped to the scale's safe range, and a non-finite result falls
+/// back to the scaled bounds, as silx does.
 ///
-/// Note silx's `scale` is the multiplicative *zoom factor* (`range / scale`),
-/// the reciprocal of the per-axis shrink ratio used by [`zoom_about`].
-fn scale1d_range(min: f64, max: f64, center: f64, scale: f64, is_log: bool) -> (f64, f64) {
-    let (mut min, mut center, mut max) = (min, center, max);
-    if is_log {
-        // Min and center can be <= 0 when autoscale is off and the axis switched
-        // to log; silx substitutes FLOAT32_MINPOS in that case.
-        min = if min > 0.0 {
-            min.log10()
+/// Note silx's `zoom` is the multiplicative *zoom factor*, the reciprocal of
+/// the per-axis shrink ratio used by [`zoom_about`].
+pub fn scale_1d_range(scale: Scale, min: f64, max: f64, center: f64, zoom: f64) -> (f64, f64) {
+    let to_scaled = |v: f64| {
+        if scale.is_valid(v) {
+            scale.apply(v)
         } else {
             FLOAT32_MINPOS
-        };
-        center = if center > 0.0 {
-            center.log10()
-        } else {
-            FLOAT32_MINPOS
-        };
-        max = if max > 0.0 {
-            max.log10()
-        } else {
-            FLOAT32_MINPOS
-        };
+        }
+    };
+    let (s_min, s_center, s_max) = (to_scaled(min), to_scaled(center), to_scaled(max));
+    if s_min == s_max {
+        return (s_min, s_max);
     }
 
-    if min == max {
-        return (min, max);
-    }
-
-    let offset = (center - min) / (max - min);
-    let range = (max - min) / scale;
-    let mut new_min = center - offset * range;
-    let mut new_max = center + (1.0 - offset) * range;
-
-    if is_log {
-        new_min = 10f64.powf(new_min).clamp(FLOAT32_MINPOS, FLOAT32_SAFE_MAX);
-        new_max = 10f64.powf(new_max).clamp(FLOAT32_MINPOS, FLOAT32_SAFE_MAX);
+    let offset = (s_center - s_min) / (s_max - s_min);
+    let range = (s_max - s_min) / zoom;
+    let new_min = scale.clip_to_safe(scale.revert(s_center - offset * range));
+    let new_max = scale.clip_to_safe(scale.revert(s_center + (1.0 - offset) * range));
+    if new_min.is_finite() && new_max.is_finite() {
+        (new_min, new_max)
     } else {
-        new_min = new_min.clamp(FLOAT32_SAFE_MIN, FLOAT32_SAFE_MAX);
-        new_max = new_max.clamp(FLOAT32_SAFE_MIN, FLOAT32_SAFE_MAX);
+        (s_min, s_max)
     }
-    (new_min, new_max)
 }
 
 /// Scale `limits` about a fixed data point `(cx, cy)`, mirroring silx
@@ -150,10 +130,8 @@ pub fn zoom_about(
     let (x_min, x_max, y_min, y_max) = limits;
     // silx `scale` is the reciprocal of our span-shrink `factor`.
     let silx_scale = 1.0 / factor;
-    let (new_x_min, new_x_max) =
-        scale1d_range(x_min, x_max, cx, silx_scale, x_scale == Scale::Log10);
-    let (new_y_min, new_y_max) =
-        scale1d_range(y_min, y_max, cy, silx_scale, y_scale == Scale::Log10);
+    let (new_x_min, new_x_max) = scale_1d_range(x_scale, x_min, x_max, cx, silx_scale);
+    let (new_y_min, new_y_max) = scale_1d_range(y_scale, y_min, y_max, cy, silx_scale);
     (new_x_min, new_x_max, new_y_min, new_y_max)
 }
 
@@ -162,7 +140,7 @@ pub fn zoom_about(
 /// the axes silx moves together (`Pan.drag` and `applyZoomToPlot` update x, y,
 /// and y2 in the same call, `PlotInteraction.py:260-335`,
 /// `_utils/panzoom.py:132-176`).
-pub type ViewLimits = (Limits, Option<(f64, f64)>);
+pub type ViewLimits = (Limits, (f64, f64));
 
 /// Translate the whole view — left axes *and* the right (y2) axis — by a
 /// screen-space drag delta, mirroring silx `Pan.drag`
@@ -170,24 +148,12 @@ pub type ViewLimits = (Limits, Option<(f64, f64)>);
 /// right-axis pixel mapping (`pixelToData(x, y, axis="right")`) and shifts
 /// `y2Min/y2Max` in the same gesture.
 ///
-/// The y2 shift applies the same pixel delta across the same axis extent; for
-/// the linear right axis this is exactly silx's `dy2 = y2Data - lastY2`. The
-/// left-Y `y_scale` drives the log math for y2 as well, matching silx (the
-/// right axis shares the left axis' scale there) and the existing arrow-pan /
-/// toolbar-zoom precedent (`plot_widget::arrow_pan`,
-/// `actions::control::apply_zoom`).
-pub fn pan_view(
-    view: ViewLimits,
-    area: Rect,
-    delta_px: Vec2,
-    x_scale: Scale,
-    y_scale: Scale,
-) -> ViewLimits {
+/// The y2 shift applies the same pixel delta across the same axis extent, with
+/// the left axis' scale and direction, which the right axis shares.
+pub fn pan_view(view: ViewLimits, transform: &Transform, delta_px: Vec2) -> ViewLimits {
     let (limits, y2) = view;
-    let next = pan(limits, area, delta_px, x_scale, y_scale);
-    let h = area.height().max(1.0) as f64;
-    // Same flipped-Y convention as `pan`: a downward drag shifts the view up.
-    let next_y2 = y2.map(|(lo, hi)| pan_axis(lo, hi, -(delta_px.y as f64), h, y_scale));
+    let next = pan(limits, transform, delta_px);
+    let next_y2 = pan_y_axis(y2.0, y2.1, transform, delta_px.y);
     (next, next_y2)
 }
 
@@ -197,80 +163,58 @@ pub fn pan_view(
 /// centre pixel mapped through the *right-axis* transform (silx
 /// `plot.pixelToData(cx, cy, axis="right")`). The left-Y `y_scale` drives the
 /// y2 log flag exactly as silx passes `plot.getYAxis()._isLogarithmic()` for
-/// the right axis too. A `None` `cy2` (no right-axis transform this frame)
-/// leaves y2 unchanged.
+/// the right axis too.
 ///
-/// `enabled = (x, y)` mirrors silx's `EnabledAxes` gating inside
+/// `enabled` mirrors silx's `EnabledAxes` gating inside
 /// `applyZoomToPlot` (`if enabled.xaxis: ...`): a disabled axis keeps its
-/// current range. The plot model tracks no separate y2 zoom flag (recorded
-/// scope decision on `Plot::zoom_y_enabled`), so silx's `y2axis` flag folds
-/// into the `y` flag here. `centre` is the left-axes data centre `(cx, cy)`.
+/// current range, with `y2` gated by its own flag. `centre` is the left-axes
+/// data centre `(cx, cy)`.
 pub fn zoom_view_about(
     view: ViewLimits,
     factor: f64,
     centre: (f64, f64),
-    cy2: Option<f64>,
+    cy2: f64,
     x_scale: Scale,
     y_scale: Scale,
-    enabled: (bool, bool),
+    enabled: EnabledAxes,
 ) -> ViewLimits {
     let ((x_min, x_max, y_min, y_max), y2) = view;
     let (cx, cy) = centre;
-    let (x_enabled, y_enabled) = enabled;
     // silx `scale` is the reciprocal of our span-shrink `factor` (see
     // [`zoom_about`]).
     let silx_scale = 1.0 / factor;
-    let (nx0, nx1) = if x_enabled {
-        scale1d_range(x_min, x_max, cx, silx_scale, x_scale == Scale::Log10)
+    let (nx0, nx1) = if enabled.x {
+        scale_1d_range(x_scale, x_min, x_max, cx, silx_scale)
     } else {
         (x_min, x_max)
     };
-    let (ny0, ny1) = if y_enabled {
-        scale1d_range(y_min, y_max, cy, silx_scale, y_scale == Scale::Log10)
+    let (ny0, ny1) = if enabled.y {
+        scale_1d_range(y_scale, y_min, y_max, cy, silx_scale)
     } else {
         (y_min, y_max)
     };
-    let next_y2 = match (y2, cy2) {
-        (Some((lo, hi)), Some(c)) if y_enabled => Some(scale1d_range(
-            lo,
-            hi,
-            c,
-            silx_scale,
-            y_scale == Scale::Log10,
-        )),
-        (y2, _) => y2,
+    let next_y2 = if enabled.y2 {
+        scale_1d_range(y_scale, y2.0, y2.1, cy2, silx_scale)
+    } else {
+        y2
     };
     ((nx0, nx1, ny0, ny1), next_y2)
 }
 
-/// Pan a single axis range by `pan_factor` (a signed proportion of the range),
-/// mirroring silx `applyPan` (`_utils/panzoom.py`). This is the arrow-key /
-/// programmatic pan path (distinct from the mouse-drag [`pan`]). For a log axis
-/// with a positive `min` the offset is applied in log10 space; otherwise it is a
-/// linear offset. Out-of-range results are discarded (the original range is
-/// kept), matching silx.
-pub fn apply_pan(min: f64, max: f64, pan_factor: f64, is_log10: bool) -> (f64, f64) {
-    if is_log10 && min > 0.0 {
-        // Negative range with log scale can happen via other backends; skip it.
-        let log_min = min.log10();
-        let log_max = max.log10();
-        let log_offset = pan_factor * (log_max - log_min);
-        let new_min = 10f64.powf(log_min + log_offset);
-        let new_max = 10f64.powf(log_max + log_offset);
-        if new_min > 0.0 && new_max.is_finite() {
-            (new_min, new_max)
-        } else {
-            (min, max)
-        }
+/// Pan a single axis range by `pan_factor` (a signed proportion of the scaled
+/// range), mirroring silx `applyPan` (`_utils/panzoom.py`). This is the arrow-key
+/// / programmatic pan path (distinct from the mouse-drag [`pan`]): the offset is
+/// applied in the axis scale space; a result invalid on the scale keeps the
+/// original range, and a valid one is clipped to the safe range.
+pub fn apply_pan(scale: Scale, min: f64, max: f64, pan_factor: f64) -> (f64, f64) {
+    let (s_min, s_max) = (scale.apply(min), scale.apply(max));
+    let offset = pan_factor * (s_max - s_min);
+    let new_min = scale.revert(s_min + offset);
+    let new_max = scale.revert(s_max + offset);
+    if scale.is_valid(new_min) && scale.is_valid(new_max) {
+        (scale.clip_to_safe(new_min), scale.clip_to_safe(new_max))
     } else {
-        let offset = pan_factor * (max - min);
-        let new_min = min + offset;
-        let new_max = max + offset;
-        if new_min > f64::NEG_INFINITY && new_max < f64::INFINITY {
-            (new_min, new_max)
-        } else {
-            (min, max)
-        }
+        (min, max)
     }
 }
 
@@ -287,6 +231,63 @@ pub enum PanDirection {
 /// Limits covering the data-space box defined by two corners, in any order.
 pub fn box_zoom(ax: f64, ay: f64, bx: f64, by: f64) -> Limits {
     (ax.min(bx), ax.max(bx), ay.min(by), ay.max(by))
+}
+
+/// Widen a box-zoom pixel selection to the plot's pixel aspect `w / h`, about
+/// its centre, as silx `Zoom._getAxesExtent` does under keep-aspect: the
+/// shorter side grows, nothing shrinks. A zero-extent side is left alone.
+pub fn extend_box_to_aspect(start: Pos2, end: Pos2, w: f32, h: f32) -> (Pos2, Pos2) {
+    if w == 0.0 || h == 0.0 {
+        return (start, end);
+    }
+    let ratio = w / h;
+    let (xe, ye) = ((end.x - start.x).abs(), (end.y - start.y).abs());
+    if xe == 0.0 || ye == 0.0 {
+        return (start, end);
+    }
+    let rect = Rect::from_two_pos(start, end);
+    let c = rect.center();
+    if xe / ye > ratio {
+        let half = 0.5 * xe / ratio;
+        (Pos2::new(start.x, c.y - half), Pos2::new(end.x, c.y + half))
+    } else {
+        let half = 0.5 * ye * ratio;
+        (Pos2::new(c.x - half, start.y), Pos2::new(c.x + half, end.y))
+    }
+}
+
+/// The left-axes area silx's `Zoom.drag` outlines as "zoomedArea" beside the
+/// raw rubber band (`_getAxesExtent`, PlotInteraction.py:339-398): a disabled
+/// axis spans the whole `plot` area, and keep-aspect widens the box to the
+/// plot's aspect instead (the flags are ignored then). `y2_visible` is whether
+/// the right axis is shown.
+pub fn zoomed_area(
+    start: Pos2,
+    end: Pos2,
+    plot: Rect,
+    keep_aspect: bool,
+    axes: EnabledAxes,
+    y2_visible: bool,
+) -> Rect {
+    if keep_aspect {
+        let (a, b) = extend_box_to_aspect(start, end, plot.width(), plot.height());
+        return Rect::from_two_pos(a, b);
+    }
+    // The area is drawn on the left axis, so a visible right axis that is
+    // disabled disables the area's Y too (`areaZoomEnabledAxes`).
+    let (x_enabled, y_enabled) = (axes.x, axes.y && (!y2_visible || axes.y2));
+    let raw = Rect::from_two_pos(start, end);
+    let x = if x_enabled {
+        raw.x_range()
+    } else {
+        plot.x_range()
+    };
+    let y = if y_enabled {
+        raw.y_range()
+    } else {
+        plot.y_range()
+    };
+    Rect::from_x_y_ranges(x, y)
 }
 
 /// Constrain a box-zoom result to the axes enabled for zoom (silx
@@ -322,8 +323,8 @@ pub fn constrain_zoom_axes(
 /// how many frames it spans (`egui/src/input_state/wheel_state.rs`).
 const WHEEL_NOTCH_POINTS: f64 = 40.0;
 
-/// Which axes a wheel zoom moves, as `(x, y)` — `y` also governs y2, exactly as
-/// silx's `EnabledAxes(…, yaxis=shiftPressed, y2axis=shiftPressed)` does.
+/// Which axes a wheel zoom moves — Shift enables both Y axes, as silx's
+/// `EnabledAxes(…, yaxis=shiftPressed, y2axis=shiftPressed)` does.
 ///
 /// silx `_onWheel` (`PlotInteraction.py:1905-1917`): keep-aspect zooms every
 /// axis and ignores both the flags and the modifiers. Otherwise Shift or Alt
@@ -332,22 +333,21 @@ const WHEEL_NOTCH_POINTS: f64 = 40.0;
 /// labels advertise the chords ("X axis (Alt+Wheel)", "Y left axis
 /// (Shift+Wheel)", `tools/menus.py:55-57`).
 ///
-/// `(false, false)` means the wheel does not zoom at all (silx
+/// A disabled result means the wheel does not zoom at all (silx
 /// `enabledAxes.isDisabled()`).
 #[must_use]
 pub fn wheel_enabled_axes(
     keep_aspect: bool,
     shift: bool,
     alt: bool,
-    zoom_x: bool,
-    zoom_y: bool,
-) -> (bool, bool) {
+    flags: EnabledAxes,
+) -> EnabledAxes {
     if keep_aspect {
-        (true, true)
+        EnabledAxes::default()
     } else if shift || alt {
-        (alt, shift)
+        EnabledAxes::new(alt, shift, shift)
     } else {
-        (zoom_x, zoom_y)
+        flags
     }
 }
 
@@ -356,7 +356,7 @@ pub fn wheel_enabled_axes(
 ///
 /// Calibrated to silx `_onWheel` (`PlotInteraction.py:1912-1913`), where one
 /// wheel step is exactly ×1.1: the exponent is `ln(1.1) / 40.0` per point, so
-/// a full notch (40.0 points, [`WHEEL_NOTCH_POINTS`]) gives a span factor of
+/// a full notch (40.0 points, `WHEEL_NOTCH_POINTS`) gives a span factor of
 /// exactly `1/1.1` and N notches compose to `1.1^N` — the exponential form
 /// keeps the calibration exact even when egui's smoothing splits a notch
 /// across frames, and lets smooth trackpad deltas zoom continuously at the
@@ -421,21 +421,53 @@ pub enum DrawMode {
     FreeHand,
     /// Single-click point capture (silx `_plotShape = "point"`, used by
     /// `PointROI`/`CrossROI` whose `setFirstShapePoints` takes `points[0]`,
-    /// `items/roi.py:89`/`:176`). One press captures the data position and
-    /// finishes the draw immediately — no drag/release is needed.
+    /// `items/roi.py:89`/`:176`). The press it is fed finishes the draw; the
+    /// plot widgets feed it one only for a click (silx `mouseClicked`,
+    /// `tools/roi.py:481-485`), never for a drag.
     Point,
 }
 
+impl DrawMode {
+    /// Which pointer events silx hands the shape.
+    pub(crate) fn feed(self) -> DrawFeed {
+        match self {
+            Self::Rectangle
+            | Self::Ellipse
+            | Self::Line
+            | Self::HLine
+            | Self::VLine
+            | Self::Polygon => DrawFeed::Raw,
+            Self::FreeHand => DrawFeed::ClickOrDrag,
+            Self::Point => DrawFeed::Click,
+        }
+    }
+}
+
+/// The pointer events a [`DrawMode`] is fed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawFeed {
+    /// Every press, move and release (silx `Select2Points`, `Select1Point`,
+    /// `SelectPolygon`).
+    Raw,
+    /// What `ClickOrDrag` reports (silx `SelectFreeLine`).
+    ClickOrDrag,
+    /// A click and nothing else (silx point ROI creation).
+    Click,
+}
+
 /// A pointer sample fed to [`DrawState`]: the data-space position plus the
-/// pixel-space position. The pixel position is needed for the polygon's
-/// snap-to-first-point pixel threshold (silx `SelectPolygon`); the data position
-/// is what the produced shape stores.
+/// pixel-space position, in the view of the event. The produced shape stores the
+/// data position; the polygon's pixel thresholds (silx `SelectPolygon`) compare
+/// it with its vertices projected through that same view.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrawInput {
     /// Data-space `(x, y)` under the cursor.
     pub data: (f64, f64),
     /// Pixel-space `(x, y)` of the cursor.
     pub pixel: (f32, f32),
+    view: Transform,
+    /// Device pixels per pixel of the screen the event came from.
+    pixel_ratio: f32,
 }
 
 impl DrawInput {
@@ -445,7 +477,23 @@ impl DrawInput {
         Self {
             data: transform.pixel_to_data(pixel),
             pixel: (pixel.x, pixel.y),
+            view: *transform,
+            pixel_ratio: 1.0,
         }
+    }
+
+    /// The same sample on a screen of `ratio` device pixels per pixel (silx
+    /// `devicePixelRatio`, 1 unless set), which widens the polygon's vertex
+    /// spacing.
+    pub fn with_pixel_ratio(mut self, ratio: f32) -> Self {
+        self.pixel_ratio = ratio;
+        self
+    }
+
+    /// Where this event's view shows the data point `data`.
+    fn pixel_of(&self, data: (f64, f64)) -> (f32, f32) {
+        let pixel = self.view.data_to_pixel(data.0, data.1);
+        (pixel.x, pixel.y)
     }
 }
 
@@ -473,8 +521,7 @@ pub enum DrawParams {
     },
     /// Line segment between two endpoints (silx `SelectLine`).
     Line { start: (f64, f64), end: (f64, f64) },
-    /// Horizontal line at data `y` (silx `SelectHLine` captures the row; the
-    /// widget extends it across the plot bounds for display).
+    /// Horizontal line at data `y` (silx `SelectHLine`).
     HLine { y: f64 },
     /// Vertical line at data `x` (silx `SelectVLine`).
     VLine { x: f64 },
@@ -499,15 +546,27 @@ pub enum DrawEvent {
     InProgress {
         mode: DrawMode,
         points: Vec<(f64, f64)>,
+        /// The points a ROI is built from (silx `xdata` / `ydata` of the
+        /// `drawingProgress` event, fed to `setFirstShapePoints`): the two
+        /// anchors of a two-point shape (an ellipse's are its centre and the
+        /// corner of its semi-axes box), the single captured point of a line,
+        /// every polygon vertex including the one tracking the cursor.
+        shape: Vec<(f64, f64)>,
     },
     /// The draw completed (silx `"drawingFinished"`), carrying the resolved
     /// [`DrawParams`].
     Finished { mode: DrawMode, params: DrawParams },
 }
 
-/// Default polygon close / first-point snap threshold in pixels, mirroring silx
-/// `SelectPolygon.DRAG_THRESHOLD_DIST` (`PlotInteraction.py:488`).
-pub const DRAW_CLOSE_THRESHOLD_PX: f32 = 4.0;
+/// Default polygon close / first-point snap threshold in pixels: silx tests the
+/// first-point marker with `insideMarker`, i.e. `BackendOpenGL._PICK_OFFSET`.
+pub const DRAW_CLOSE_THRESHOLD_PX: f32 = 3.0;
+
+/// A release closer than this (times the pixel ratio) on both axes to the
+/// previous vertex replaces it instead of appending: silx
+/// `SelectPolygon.getDragThreshold` (appended when `dx >= threshold or
+/// dy >= threshold`).
+const DRAW_VERTEX_APPEND_THRESHOLD_PX: f32 = 4.0;
 
 /// Number of preview vertices silx samples for the ellipse/circle rubber band
 /// (`PlotInteraction.py:729`).
@@ -519,21 +578,38 @@ const ELLIPSE_PREVIEW_POINTS: usize = 27;
 enum Phase {
     /// No active draw.
     Idle,
-    /// A two-point draw in progress: `start` captured, dragging to the end.
-    TwoPoint { start: DrawInput },
+    /// A two-point draw in progress: `start` captured. `current` is `Some` in
+    /// silx's `Select` state (reached by a move or by the first release); only a
+    /// release there finishes the shape, so two clicks also draw it.
+    TwoPoint {
+        start: DrawInput,
+        current: Option<DrawInput>,
+    },
     /// A one-point draw in progress (hline/vline): tracking the current point.
-    OnePoint,
+    OnePoint { current: DrawInput },
     /// A polygon in progress: `first` is the anchor (for the close test) and
     /// `points` is the committed vertex ring whose last entry tracks the cursor.
-    /// Each vertex keeps its pixel position so the close / near-previous tests
-    /// run in pixel space exactly as silx does.
+    /// Vertices are data-space; the close / near-previous tests project them
+    /// into the view of the event that runs them.
     Polygon {
-        first: DrawInput,
-        points: Vec<DrawInput>,
+        first: (f64, f64),
+        points: Vec<(f64, f64)>,
+        /// Whether the ring is drawn: a refused validation clears it until the
+        /// next move or release.
+        shown: bool,
     },
-    /// A freehand draw in progress: accumulated data-space vertices.
-    FreeHand { points: Vec<(f64, f64)> },
+    /// A freehand draw in progress: accumulated data-space vertices, and
+    /// whether the drag has begun (silx `ClickOrDrag` `beginDrag` was sent).
+    FreeHand {
+        points: Vec<(f64, f64)>,
+        /// Pixel position of the press (the `ClickOrDrag` threshold origin).
+        press_px: (f32, f32),
+        dragging: bool,
+    },
 }
+
+/// silx `ClickOrDrag.DRAG_THRESHOLD_SQUARE_DIST` (`Interaction.py:228`).
+const CLICK_OR_DRAG_THRESHOLD_SQUARE_DIST: f32 = 5.0 * 5.0;
 
 /// A pure draw-mode state machine over data-space coordinates, mirroring silx's
 /// `Select*` / `DrawFreeHand` interactions (`PlotInteraction.py:485-1110`).
@@ -548,6 +624,8 @@ pub struct DrawState {
     mode: DrawMode,
     phase: Phase,
     close_threshold_px: f32,
+    /// Events a call produced before the one it returned, oldest first.
+    preceding: Vec<DrawEvent>,
 }
 
 impl DrawState {
@@ -557,7 +635,16 @@ impl DrawState {
             mode,
             phase: Phase::Idle,
             close_threshold_px: DRAW_CLOSE_THRESHOLD_PX,
+            preceding: Vec::new(),
         }
+    }
+
+    /// The events the last press / move / release produced *before* the one it
+    /// returned, oldest first (empty for almost every call). silx notifies
+    /// twice when a freehand drag starts: `beginDrag` at the press point, then
+    /// `drag` at the cursor.
+    pub fn take_preceding(&mut self) -> Vec<DrawEvent> {
+        std::mem::take(&mut self.preceding)
     }
 
     /// Override the polygon close / first-point snap threshold (pixels).
@@ -584,13 +671,17 @@ impl DrawState {
     }
 
     /// The current preview vertices (data space) for overlay drawing, or `None`
-    /// when idle. Mirrors the rubber-band silx keeps via `setSelectionArea`.
+    /// while there is no rubber band: idle, or a two-point draw that has seen
+    /// only its press. Mirrors the area silx keeps via `setSelectionArea`.
     pub fn preview(&self) -> Option<Vec<(f64, f64)>> {
         match &self.phase {
             Phase::Idle => None,
-            Phase::TwoPoint { .. } | Phase::OnePoint => None,
-            Phase::Polygon { points, .. } => Some(points.iter().map(|p| p.data).collect()),
-            Phase::FreeHand { points } => Some(points.clone()),
+            Phase::TwoPoint { start, current } => {
+                current.map(|cur| self.two_point_preview(start.data, cur.data))
+            }
+            Phase::OnePoint { current } => Some(self.one_point_preview(*current)),
+            Phase::Polygon { points, shown, .. } => shown.then(|| points.clone()),
+            Phase::FreeHand { points, .. } => Some(points.clone()),
         }
     }
 
@@ -599,13 +690,19 @@ impl DrawState {
     /// polygon on the first press and is a no-op on later presses (vertices are
     /// added on release, mirroring silx `SelectPolygon`).
     pub fn on_press(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => {
-                self.phase = Phase::TwoPoint { start: input };
+                if matches!(self.phase, Phase::Idle) {
+                    self.phase = Phase::TwoPoint {
+                        start: input,
+                        current: None,
+                    };
+                }
                 None
             }
             DrawMode::HLine | DrawMode::VLine => {
-                self.phase = Phase::OnePoint;
+                self.phase = Phase::OnePoint { current: input };
                 Some(self.one_point_progress(input))
             }
             DrawMode::Polygon => {
@@ -613,20 +710,22 @@ impl DrawState {
                     // First press anchors the polygon (silx enterState seeds
                     // points with [firstPos, firstPos]).
                     self.phase = Phase::Polygon {
-                        first: input,
-                        points: vec![input, input],
+                        first: input.data,
+                        points: vec![input.data, input.data],
+                        shown: true,
                     };
-                    Some(self.polygon_progress())
-                } else {
-                    None
                 }
+                None
             }
             DrawMode::FreeHand => {
-                // silx SelectFreeLine seeds the first vertex on press (beginDrag).
+                // silx SelectFreeLine notifies only once a drag or the final
+                // event arrives, never for the press itself.
                 self.phase = Phase::FreeHand {
                     points: vec![input.data],
+                    press_px: input.pixel,
+                    dragging: false,
                 };
-                Some(self.freehand_progress())
+                None
             }
             DrawMode::Point => {
                 // silx `_plotShape = "point"`: a single click finishes at once.
@@ -646,28 +745,42 @@ impl DrawState {
     /// Handle a pointer *move*. Emits an `InProgress` preview while a draw is
     /// active, or `None` when idle.
     pub fn on_move(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
-            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &self.phase {
-                Phase::TwoPoint { start } => Some(self.two_point_progress(*start, input)),
+            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
+                Phase::TwoPoint { start, current } => {
+                    *current = Some(input);
+                    let start = *start;
+                    Some(self.two_point_progress(start, input))
+                }
                 _ => None,
             },
-            DrawMode::HLine | DrawMode::VLine => match self.phase {
-                Phase::OnePoint => Some(self.one_point_progress(input)),
+            DrawMode::HLine | DrawMode::VLine => match &mut self.phase {
+                Phase::OnePoint { current } => {
+                    *current = input;
+                    Some(self.one_point_progress(input))
+                }
                 _ => None,
             },
             DrawMode::Polygon => {
-                if let Phase::Polygon { first, points } = &mut self.phase {
+                if let Phase::Polygon {
+                    first,
+                    points,
+                    shown,
+                } = &mut self.phase
+                {
+                    *shown = true;
                     // Snap the tracked last vertex to the first point when the
                     // cursor is within the close threshold (silx onMove,
                     // PlotInteraction.py:593-604).
                     let snapped = if Self::within_threshold(
-                        first.pixel,
+                        input.pixel_of(*first),
                         input.pixel,
                         self.close_threshold_px,
                     ) {
                         *first
                     } else {
-                        input
+                        input.data
                     };
                     if let Some(last) = points.last_mut() {
                         *last = snapped;
@@ -678,16 +791,45 @@ impl DrawState {
                 }
             }
             DrawMode::FreeHand => {
-                if let Phase::FreeHand { points } = &mut self.phase {
-                    // Accumulate, skipping a repeated identical point (silx
-                    // SelectFreeLine._processEvent isNewPoint check).
-                    if points.last() != Some(&input.data) {
-                        points.push(input.data);
+                let Phase::FreeHand {
+                    points,
+                    press_px,
+                    dragging,
+                } = &mut self.phase
+                else {
+                    return None;
+                };
+                // silx ClickOrDrag: nothing until the cursor is
+                // `DRAG_THRESHOLD_SQUARE_DIST` (5 px) from the press, then
+                // `beginDrag` at the press point and `drag` at the cursor; each
+                // only when the point is new (`SelectFreeLine._processEvent`).
+                if !*dragging {
+                    let dx = input.pixel.0 - press_px.0;
+                    let dy = input.pixel.1 - press_px.1;
+                    if dx * dx + dy * dy < CLICK_OR_DRAG_THRESHOLD_SQUARE_DIST {
+                        return None;
                     }
-                    Some(self.freehand_progress())
-                } else {
-                    None
                 }
+                let began = !std::mem::replace(dragging, true);
+                let new_point = points.last() != Some(&input.data);
+                if new_point {
+                    points.push(input.data);
+                }
+                let mut events = Vec::new();
+                if began {
+                    let first = DrawEvent::InProgress {
+                        mode: DrawMode::FreeHand,
+                        shape: vec![points[0]],
+                        points: vec![points[0]],
+                    };
+                    events.push(first);
+                }
+                if new_point {
+                    events.push(self.freehand_progress());
+                }
+                let last = events.pop();
+                self.preceding = events;
+                last
             }
             // Point finishes on press; a move is a no-op.
             DrawMode::Point => None,
@@ -699,18 +841,24 @@ impl DrawState {
     /// near the first point with more than two vertices), mirroring silx
     /// `SelectPolygon.onRelease`.
     pub fn on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
-            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => {
-                match std::mem::replace(&mut self.phase, Phase::Idle) {
-                    Phase::TwoPoint { start } => Some(self.two_point_finished(start, input)),
-                    other => {
-                        self.phase = other;
-                        None
-                    }
+            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
+                Phase::TwoPoint { start, current } if current.is_none() => {
+                    // silx Start.onRelease -> Select.enterState -> select().
+                    *current = Some(input);
+                    let start = *start;
+                    Some(self.two_point_progress(start, input))
                 }
-            }
+                Phase::TwoPoint { start, .. } => {
+                    let start = *start;
+                    self.phase = Phase::Idle;
+                    Some(self.two_point_finished(start, input))
+                }
+                _ => None,
+            },
             DrawMode::HLine | DrawMode::VLine => {
-                if matches!(self.phase, Phase::OnePoint) {
+                if matches!(self.phase, Phase::OnePoint { .. }) {
                     self.phase = Phase::Idle;
                     Some(self.one_point_finished(input))
                 } else {
@@ -719,7 +867,15 @@ impl DrawState {
             }
             DrawMode::Polygon => self.polygon_on_release(input),
             DrawMode::FreeHand => {
-                if let Phase::FreeHand { points } = &mut self.phase {
+                if let Phase::FreeHand {
+                    points, dragging, ..
+                } = &mut self.phase
+                {
+                    if !*dragging {
+                        // A click records only the release point (silx
+                        // `SelectFreeLine.click`).
+                        points.clear();
+                    }
                     if points.last() != Some(&input.data) {
                         points.push(input.data);
                     }
@@ -750,14 +906,19 @@ impl DrawState {
     /// `ClosePolygonInteractionAction`. Returns the `Finished` event when a real
     /// polygon is in progress (the seeded pair plus at least one appended
     /// vertex, the same `len > 2` gate as the snap-close path), leaving the state
-    /// idle; returns `None` and leaves the state untouched otherwise (not in
-    /// polygon mode, idle, or too few vertices to close).
+    /// idle. With too few vertices to close it returns `None` and clears the
+    /// preview, the polygon staying in progress (silx `cancel`); outside a
+    /// polygon in progress it does nothing.
     pub fn validate(&mut self) -> Option<DrawEvent> {
         if self.mode != DrawMode::Polygon {
             return None;
         }
-        match &self.phase {
+        match &mut self.phase {
             Phase::Polygon { points, .. } if points.len() > 2 => Some(self.close_polygon()),
+            Phase::Polygon { shown, .. } => {
+                *shown = false;
+                None
+            }
             _ => None,
         }
     }
@@ -771,9 +932,17 @@ impl DrawState {
     }
 
     fn two_point_progress(&self, start: DrawInput, cur: DrawInput) -> DrawEvent {
+        let shape = match self.mode {
+            DrawMode::Ellipse => {
+                let (a, b) = ellipse_semi_axes(start.data, cur.data);
+                vec![start.data, (start.data.0 + a, start.data.1 + b)]
+            }
+            _ => vec![start.data, cur.data],
+        };
         DrawEvent::InProgress {
             mode: self.mode,
             points: self.two_point_preview(start.data, cur.data),
+            shape,
         }
     }
 
@@ -828,10 +997,22 @@ impl DrawState {
     fn one_point_progress(&self, input: DrawInput) -> DrawEvent {
         DrawEvent::InProgress {
             mode: self.mode,
-            // The pure machine has no plot bounds; the preview point is just the
-            // captured coordinate. The widget extends it across the data area.
-            points: vec![input.data],
+            points: self.one_point_preview(input),
+            shape: vec![input.data],
         }
+    }
+
+    /// silx `SelectHLine._hLine` / `SelectVLine._vLine`: the line through the
+    /// pointer, from one edge of the data area to the other.
+    fn one_point_preview(&self, input: DrawInput) -> Vec<(f64, f64)> {
+        let area = input.view.area;
+        let (x, y) = input.pixel;
+        let ends = match self.mode {
+            DrawMode::HLine => [Pos2::new(area.left(), y), Pos2::new(area.right(), y)],
+            DrawMode::VLine => [Pos2::new(x, area.top()), Pos2::new(x, area.bottom())],
+            _ => unreachable!("one_point_preview only for hline/vline"),
+        };
+        ends.map(|p| input.view.pixel_to_data(p)).to_vec()
     }
 
     fn one_point_finished(&self, input: DrawInput) -> DrawEvent {
@@ -848,24 +1029,25 @@ impl DrawState {
 
     fn polygon_progress(&self) -> DrawEvent {
         let points = match &self.phase {
-            Phase::Polygon { points, .. } => points.iter().map(|p| p.data).collect(),
+            Phase::Polygon { points, .. } => points.clone(),
             _ => Vec::new(),
         };
         DrawEvent::InProgress {
             mode: DrawMode::Polygon,
+            shape: points.clone(),
             points,
         }
     }
 
     fn polygon_on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
-        let Phase::Polygon { first, points } = &mut self.phase else {
+        let Phase::Polygon { first, points, .. } = &mut self.phase else {
             return None;
         };
         // Close when there is a real polygon (silx requires len > 2, i.e. the
         // seeded pair plus at least one appended vertex) and the release is near
         // the first point (PlotInteraction.py:565).
         let close = points.len() > 2
-            && Self::within_threshold(first.pixel, input.pixel, self.close_threshold_px);
+            && Self::within_threshold(input.pixel_of(*first), input.pixel, self.close_threshold_px);
         if close {
             return Some(self.close_polygon());
         }
@@ -873,28 +1055,39 @@ impl DrawState {
         // Compare the release pixel to the *previous* committed vertex's pixel
         // (points[-2]); append only if it is far enough, else replace the tracked
         // last vertex (silx PlotInteraction.py:581-588).
-        let prev = points.get(points.len().wrapping_sub(2)).map(|p| p.pixel);
+        // silx notifies (updateSelectionArea) before it touches the points.
+        let progress = self.polygon_progress();
+        let Phase::Polygon { points, shown, .. } = &mut self.phase else {
+            unreachable!("checked above")
+        };
+        *shown = true;
+        let prev = points
+            .get(points.len().wrapping_sub(2))
+            .map(|&p| input.pixel_of(p));
+        let threshold = DRAW_VERTEX_APPEND_THRESHOLD_PX * input.pixel_ratio;
         let near_prev = prev
-            .map(|pp| Self::within_threshold(pp, input.pixel, self.close_threshold_px))
+            .map(|pp| {
+                (pp.0 - input.pixel.0).abs() < threshold && (pp.1 - input.pixel.1).abs() < threshold
+            })
             .unwrap_or(false);
         if let Some(last) = points.last_mut() {
-            *last = input;
+            *last = input.data;
         }
         if !near_prev {
-            points.push(input);
+            points.push(input.data);
         }
-        Some(self.polygon_progress())
+        Some(progress)
     }
 
     fn close_polygon(&mut self) -> DrawEvent {
         let vertices = match &mut self.phase {
             Phase::Polygon { points, .. } => {
-                let mut v: Vec<(f64, f64)> = points.iter().map(|p| p.data).collect();
-                // The tracked last vertex is the cursor; drop it so only the
-                // committed ring remains (silx sets points[-1] = points[0] then
-                // emits; we drop the cursor tail and keep the open ring without a
-                // duplicated first vertex).
-                v.pop();
+                // silx `closePolygon`: the tracked cursor tail becomes the
+                // first point.
+                let mut v = points.clone();
+                if let Some(last) = v.last_mut() {
+                    *last = points[0];
+                }
                 v
             }
             _ => Vec::new(),
@@ -908,11 +1101,12 @@ impl DrawState {
 
     fn freehand_progress(&self) -> DrawEvent {
         let points = match &self.phase {
-            Phase::FreeHand { points } => points.clone(),
+            Phase::FreeHand { points, .. } => points.clone(),
             _ => Vec::new(),
         };
         DrawEvent::InProgress {
             mode: DrawMode::FreeHand,
+            shape: points.clone(),
             points,
         }
     }
@@ -948,11 +1142,10 @@ pub struct SelectionStyle {
 
 impl Default for SelectionStyle {
     fn default() -> Self {
-        // silx default selection color is a translucent black; the widget can
-        // override per draw session.
+        // silx `setInteractiveMode(color="black")`: opaque.
         Self {
             fill: FillMode::Hatch,
-            color: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+            color: egui::Color32::BLACK,
         }
     }
 }
@@ -964,56 +1157,42 @@ impl SelectionStyle {
     }
 }
 
-/// Diagonal (45°) hatch line endpoints covering `rect`, spaced `spacing` pixels
-/// apart, mirroring the visual of silx's `fill="hatch"`
-/// (`PlotInteraction.py:98-141`). Each returned pair `(a, b)` is a line segment
-/// (in `rect`'s coordinate space) clipped to the rectangle. Pure so the line
-/// layout is unit-testable without a painter. A non-positive `spacing` or
-/// degenerate `rect` yields no lines.
-pub fn hatch_lines(rect: Rect, spacing: f32) -> Vec<(Pos2, Pos2)> {
-    if spacing <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+/// Hatch segments filling `polygon` (even-odd), `step` apart along x + y: the
+/// "/" diagonals silx's hatch shader keeps (`mod(gl_FragCoord.x -
+/// gl_FragCoord.y, step) == 0`, `FilledShape2D._HATCH_STEP`, with y up).
+/// Lines sit at `phase` plus multiples of `step` along x + y, so the pattern
+/// is fixed by the caller's frame, not by the polygon. A non-positive `step` or
+/// fewer than three vertices yield no segments.
+pub fn hatch_segments(polygon: &[Pos2], step: f32, phase: f32) -> Vec<(Pos2, Pos2)> {
+    if step <= 0.0 || polygon.len() < 3 {
         return Vec::new();
     }
-    let mut lines = Vec::new();
-    // Lines of slope +1 (going down-right): x - y = c. c ranges so the line
-    // crosses the rect. For a line x = y + c, it intersects the rect when
-    // c ∈ [left - bottom, right - top].
-    let (left, right, top, bottom) = (rect.left(), rect.right(), rect.top(), rect.bottom());
-    // Start c at the first multiple of spacing at or below the min, so the
-    // pattern is stable regardless of rect offset.
-    let c_min = left - bottom;
-    let c_max = right - top;
-    let mut c = (c_min / spacing).floor() * spacing;
-    while c <= c_max {
-        // Clip the infinite line x = y + c to the rect, collecting entry/exit.
-        let mut pts: Vec<Pos2> = Vec::new();
-        // Intersection with the four edges; keep those within the rect.
-        // Top edge y = top: x = top + c.
-        let xt = top + c;
-        if xt >= left && xt <= right {
-            pts.push(egui::pos2(xt, top));
+    let sums = polygon.iter().map(|p| p.x + p.y - phase);
+    let lo = sums.clone().fold(f32::INFINITY, f32::min);
+    let hi = sums.fold(f32::NEG_INFINITY, f32::max);
+    let mut segments = Vec::new();
+    let mut k = (lo / step).ceil();
+    while k * step <= hi {
+        let c = k * step + phase;
+        let mut xs: Vec<f32> = Vec::new();
+        for (i, a) in polygon.iter().enumerate() {
+            let b = polygon[(i + 1) % polygon.len()];
+            let (sa, sb) = (a.x + a.y - c, b.x + b.y - c);
+            // Half-open crossing rule: a vertex on the line counts once.
+            if (sa < 0.0) != (sb < 0.0) {
+                xs.push(a.x + (b.x - a.x) * sa / (sa - sb));
+            }
         }
-        // Bottom edge y = bottom: x = bottom + c.
-        let xb = bottom + c;
-        if xb >= left && xb <= right {
-            pts.push(egui::pos2(xb, bottom));
+        xs.sort_by(f32::total_cmp);
+        for pair in xs.as_chunks::<2>().0 {
+            segments.push((
+                Pos2::new(pair[0], c - pair[0]),
+                Pos2::new(pair[1], c - pair[1]),
+            ));
         }
-        // Left edge x = left: y = left - c.
-        let yl = left - c;
-        if yl >= top && yl <= bottom {
-            pts.push(egui::pos2(left, yl));
-        }
-        // Right edge x = right: y = right - c.
-        let yr = right - c;
-        if yr >= top && yr <= bottom {
-            pts.push(egui::pos2(right, yr));
-        }
-        if pts.len() >= 2 {
-            lines.push((pts[0], pts[1]));
-        }
-        c += spacing;
+        k += 1.0;
     }
-    lines
+    segments
 }
 
 /// Semi-axes `(a, b)` of the ellipse centered at `center` passing through
@@ -1074,6 +1253,9 @@ pub enum CursorShape {
     SizeNesw,
     /// Move in both axes (silx `CURSOR_SIZE_ALL`, Qt `SizeAllCursor`).
     SizeAll,
+    /// Pointing hand over a selectable item that cannot be dragged (silx
+    /// `CURSOR_POINTING`, Qt `PointingHandCursor`).
+    Pointing,
     /// The default arrow cursor (silx `CURSOR_DEFAULT`, Qt `ArrowCursor`).
     #[default]
     Default,
@@ -1091,6 +1273,7 @@ impl CursorShape {
             CursorShape::SizeNwse => egui::CursorIcon::ResizeNwSe,
             CursorShape::SizeNesw => egui::CursorIcon::ResizeNeSw,
             CursorShape::SizeAll => egui::CursorIcon::Move,
+            CursorShape::Pointing => egui::CursorIcon::PointingHand,
             CursorShape::Default => egui::CursorIcon::Default,
         }
     }
@@ -1120,8 +1303,8 @@ impl CursorShape {
 pub fn cursor_for_edge(edge: RoiEdge, t: &Transform) -> CursorShape {
     let flip = t.x.inverted ^ t.y.inverted;
     match edge {
-        RoiEdge::Left | RoiEdge::Right => CursorShape::SizeHor,
-        RoiEdge::Top | RoiEdge::Bottom => CursorShape::SizeVer,
+        RoiEdge::Left | RoiEdge::Right | RoiEdge::XCenter => CursorShape::SizeHor,
+        RoiEdge::Top | RoiEdge::Bottom | RoiEdge::YCenter => CursorShape::SizeVer,
         RoiEdge::TopLeft | RoiEdge::BottomRight => {
             if flip {
                 CursorShape::SizeNesw
@@ -1148,30 +1331,17 @@ pub fn cursor_for_grab(edge: Option<RoiEdge>, t: &Transform) -> CursorShape {
     edge.map(|e| cursor_for_edge(e, t)).unwrap_or_default()
 }
 
-/// Cursor shape for a draggable marker, reflecting its drag degrees of freedom,
-/// mirroring silx's per-marker size cursor (`PlotInteraction.py`
-/// `_handleMarkerCursor`, `CURSOR_SIZE_*`):
-///
-/// - [`MarkerKind::VLine`] moves only in X → [`CursorShape::SizeHor`].
-/// - [`MarkerKind::HLine`] moves only in Y → [`CursorShape::SizeVer`].
-/// - [`MarkerKind::Point`] with [`MarkerConstraint::None`] moves freely →
-///   [`CursorShape::SizeAll`]; with [`MarkerConstraint::Horizontal`] (pins X,
-///   leaves Y free) it moves only in Y → [`CursorShape::SizeVer`]; with
-///   [`MarkerConstraint::Vertical`] (pins Y, leaves X free) only in X →
-///   [`CursorShape::SizeHor`].
+/// Cursor shape for a draggable marker, mirroring silx `_setCursorForMarker`
+/// (`PlotInteraction.py:1165-1184`): a vertical line shows
+/// [`CursorShape::SizeHor`], a horizontal line [`CursorShape::SizeVer`], any
+/// point [`CursorShape::SizeAll`] (its drag constraint is not consulted).
 ///
 /// Pure, so the mapping is unit-testable without a `Ui`.
 pub fn marker_cursor(marker: &Marker) -> CursorShape {
     match marker.kind {
         MarkerKind::VLine { .. } => CursorShape::SizeHor,
         MarkerKind::HLine { .. } => CursorShape::SizeVer,
-        MarkerKind::Point { .. } => match marker.constraint {
-            MarkerConstraint::None => CursorShape::SizeAll,
-            // Horizontal pins X, leaving Y free: vertical motion only.
-            MarkerConstraint::Horizontal => CursorShape::SizeVer,
-            // Vertical pins Y, leaving X free: horizontal motion only.
-            MarkerConstraint::Vertical => CursorShape::SizeHor,
-        },
+        MarkerKind::Point { .. } => CursorShape::SizeAll,
     }
 }
 
@@ -1187,6 +1357,57 @@ pub fn marker_at(markers: &[Marker], transform: &Transform, cursor: Pos2) -> Opt
         .rev()
         .find(|(_, m)| m.is_draggable && m.pick(transform, cursor))
         .map(|(i, _)| i)
+}
+
+/// A pointer hit among the markers and the ROIs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverlayHit {
+    /// A marker, by index in the marker list.
+    Marker(usize),
+    /// A handle of the ROI at this index.
+    Roi(usize, RoiGrab),
+}
+
+/// The topmost marker or ROI handle under `cursor` among those the two
+/// conditions accept. silx ROI handles are markers, so both compete by
+/// stacking order, a marker winning a tie. A right-axis marker is placed by
+/// `right`, everything else by `left`. ROI bodies, which silx cannot pick,
+/// are not looked at: [`roi_grab_at`] finds one when this finds nothing.
+#[must_use]
+pub fn handle_at(
+    markers: &[Marker],
+    rois: &[ManagedRoi],
+    left: &Transform,
+    right: &Transform,
+    cursor: Pos2,
+    marker: impl Fn(&Marker) -> bool,
+    roi: impl Fn(&ManagedRoi) -> bool,
+) -> Option<OverlayHit> {
+    let marker = markers
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            let t = if m.y_axis == crate::YAxis::Right {
+                right
+            } else {
+                left
+            };
+            marker(m) && m.pick(t, cursor)
+        })
+        .max_by(|a, b| a.1.seq.cmp_stack(b.1.seq));
+    let handle = rois
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.visible && roi(r) && shows_handles(r))
+        .filter_map(|(i, r)| Some((i, r.seq, roi_handle_grab(r, left, cursor)?)))
+        .max_by(|a, b| a.1.cmp_stack(b.1));
+    match (marker, handle) {
+        (Some((_, m)), Some((i, seq, grab))) if seq.cmp_stack(m.seq).is_gt() => {
+            Some(OverlayHit::Roi(i, grab))
+        }
+        (Some((i, _)), _) => Some(OverlayHit::Marker(i)),
+        (None, handle) => handle.map(|(i, _, grab)| OverlayHit::Roi(i, grab)),
+    }
 }
 
 // On-plot ROI creation ########################################################
@@ -1258,23 +1479,20 @@ impl RoiDrawKind {
 /// `_plotShape` (`items/roi.py`, `items/_arc_roi.py:253`, `items/_band_roi.py:169`).
 ///
 /// silx uses the 2-point `"line"` drag for `Line`/`Circle`/`Arc`/`Band` and for
-/// `HorizontalRangeROI`, computing the final geometry from the two points in
+/// `HorizontalRangeROI` and `EllipseROI`, computing the final geometry from the two points in
 /// `setFirstShapePoints`. `Point`/`Cross` use `"point"` (a single click). `Rect`
-/// uses `"rectangle"`. For `Ellipse` this port arms the silx `SelectEllipse`
-/// 2-point interaction (press = center, drag = perimeter point) so an
-/// axis-aligned ellipse is produced directly; silx's `EllipseROI._plotShape` is
-/// `"line"` with an oriented circle default (`items/roi.py:888`/`:953`), which
-/// our axis-aligned `Roi::Ellipse` does not model.
+/// uses `"rectangle"`. `EllipseROI._plotShape` is `"line"` too
+/// (`items/roi.py:888`): the drag is the ray of an oriented circle.
 pub fn roi_draw_mode(kind: RoiDrawKind) -> DrawMode {
     match kind {
         RoiDrawKind::Rect => DrawMode::Rectangle,
-        RoiDrawKind::Ellipse => DrawMode::Ellipse,
         RoiDrawKind::Polygon => DrawMode::Polygon,
         RoiDrawKind::Point | RoiDrawKind::Cross => DrawMode::Point,
         RoiDrawKind::HLine => DrawMode::HLine,
         RoiDrawKind::VLine => DrawMode::VLine,
         RoiDrawKind::Line
         | RoiDrawKind::Circle
+        | RoiDrawKind::Ellipse
         | RoiDrawKind::HRange
         | RoiDrawKind::VRange
         | RoiDrawKind::Arc
@@ -1289,9 +1507,9 @@ pub fn roi_draw_mode(kind: RoiDrawKind) -> DrawMode {
 /// was speculative; the real bindings are validate-on-Enter and undo-last-ROI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoiKeyAction {
-    /// Return/Enter: finish/validate the in-progress drawing (silx `quit()` in
-    /// `ENTER` / `AUTO_ENTER` validation mode; rsplot uses it to close a
-    /// polygon at its committed vertices, the `validate` path).
+    /// Return/Enter: end the ROI session, abandoning the draw in progress
+    /// (silx `quit()`, bound only in the `ENTER` / `AUTO_ENTER` validation
+    /// modes).
     Validate,
     /// Delete / Backspace / Ctrl+Z: remove the most recently added ROI (silx
     /// `removeRoi(rois[-1])`).
@@ -1325,8 +1543,8 @@ pub fn roi_key_action(key: egui::Key, command: bool) -> Option<RoiKeyAction> {
 ///   `items/roi.py:89`/`:176`).
 /// - `Circle` <- `Line`: `center = start`, `radius = |end - start|`
 ///   (silx `CircleROI._setRay`, `items/roi.py:782`).
-/// - `Ellipse` <- `Ellipse{center, semi_axes}`: `radii = semi_axes` (the silx
-///   `SelectEllipse` interaction; see [`roi_draw_mode`]).
+/// - `Ellipse` <- `Line`: a circle of radius `|end - start|` whose orientation
+///   is the angle of that ray (silx `EllipseROI._setRay`, `items/roi.py:954`).
 /// - `HRange` <- `Line`: `y = (min, max)` of the two endpoint Ys (the band over
 ///   a Y range; silx `HorizontalRangeROI.setFirstShapePoints` is the X analogue,
 ///   `items/roi.py:1420`).
@@ -1339,7 +1557,8 @@ pub fn roi_key_action(key: egui::Key, command: bool) -> Option<RoiKeyAction> {
 ///   `width = 0.1 * |end - begin|` (silx `BandGeometry.create` default width,
 ///   `items/_band_roi.py:64-66`).
 pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
-    match (kind, params) {
+    let two = |start: &(f64, f64), end: &(f64, f64)| [*start, *end];
+    let points: Vec<(f64, f64)> = match (kind, params) {
         (
             RoiDrawKind::Rect,
             DrawParams::Rectangle {
@@ -1348,63 +1567,165 @@ pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
                 width,
                 height,
             },
-        ) => Some(Roi::Rect {
-            x: (*x, x + width),
-            y: (*y, y + height),
-        }),
-        (RoiDrawKind::Line, DrawParams::Line { start, end }) => Some(Roi::Line {
-            start: *start,
-            end: *end,
-        }),
-        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => Some(Roi::Polygon {
-            vertices: vertices.clone(),
-        }),
-        (RoiDrawKind::Point, DrawParams::Point { x, y }) => Some(Roi::Point { x: *x, y: *y }),
-        (RoiDrawKind::Cross, DrawParams::Point { x, y }) => Some(Roi::Cross { center: (*x, *y) }),
-        (RoiDrawKind::Ellipse, DrawParams::Ellipse { center, semi_axes }) => Some(Roi::Ellipse {
-            center: *center,
-            radii: *semi_axes,
-            // silx's `SelectEllipse` interaction produces an axis-aligned ellipse;
-            // rotation comes later from dragging an axis handle off-axis.
-            orientation: 0.0,
-        }),
-        // Circle: center = first point, radius = distance to the second
-        // (silx CircleROI._setRay, items/roi.py:782).
-        (RoiDrawKind::Circle, DrawParams::Line { start, end }) => {
-            let r = (end.0 - start.0).hypot(end.1 - start.1);
-            Some(Roi::Circle {
-                center: *start,
-                radius: r,
-            })
+        ) => vec![(*x, *y), (x + width, y + height)],
+        (
+            RoiDrawKind::Line
+            | RoiDrawKind::Circle
+            | RoiDrawKind::Ellipse
+            | RoiDrawKind::HRange
+            | RoiDrawKind::VRange
+            | RoiDrawKind::Arc
+            | RoiDrawKind::Band,
+            DrawParams::Line { start, end },
+        ) => two(start, end).to_vec(),
+        // silx `drawingFinished` for a polygon: `setFirstShapePoints(points[:-1])`.
+        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => {
+            vertices[..vertices.len().saturating_sub(1)].to_vec()
         }
-        // HRange: a Y band, bounded by the two endpoints' Ys (ordered).
-        (RoiDrawKind::HRange, DrawParams::Line { start, end }) => Some(Roi::HRange {
-            y: (start.1.min(end.1), start.1.max(end.1)),
-        }),
-        // VRange: an X band, bounded by the two endpoints' Xs (ordered).
-        (RoiDrawKind::VRange, DrawParams::Line { start, end }) => Some(Roi::VRange {
-            x: (start.0.min(end.0), start.0.max(end.0)),
-        }),
-        // HLine/VLine: a single full-span line at the captured position (silx
-        // `Horizontal/VerticalLineROI.setFirstShapePoints`, `items/roi.py:402`/`:473`).
-        (RoiDrawKind::HLine, DrawParams::HLine { y }) => Some(Roi::HLine { y: *y }),
-        (RoiDrawKind::VLine, DrawParams::VLine { x }) => Some(Roi::VLine { x: *x }),
-        // Arc: the faithful silx default arc from the 2 diameter points.
-        (RoiDrawKind::Arc, DrawParams::Line { start, end }) => {
-            Some(arc_from_two_points(*start, *end))
-        }
-        // Band: begin/end from the 2 points, default width = 0.1 * length.
-        (RoiDrawKind::Band, DrawParams::Line { start, end }) => {
-            let width = 0.1 * (end.0 - start.0).hypot(end.1 - start.1);
-            Some(Roi::Band {
-                begin: *start,
-                end: *end,
-                width: width.max(0.0),
-            })
-        }
+        (RoiDrawKind::Point | RoiDrawKind::Cross, DrawParams::Point { x, y }) => vec![(*x, *y)],
+        (RoiDrawKind::HLine, DrawParams::HLine { y }) => vec![(0.0, *y)],
+        (RoiDrawKind::VLine, DrawParams::VLine { x }) => vec![(*x, 0.0)],
         // Any other (kind, params) pair cannot be produced by roi_draw_mode.
-        _ => None,
+        _ => return None,
+    };
+    roi_from_first_shape(kind, &points)
+}
+
+/// A new ROI of `kind` placed by `points` (silx `roiClass()` followed by
+/// `setFirstShapePoints(points)`); `None` when `points` does not suit the kind.
+pub fn roi_from_first_shape(kind: RoiDrawKind, points: &[(f64, f64)]) -> Option<Roi> {
+    let mut roi = roi_template(kind);
+    set_first_shape_points(&mut roi, points).then_some(roi)
+}
+
+/// An empty ROI of `kind`, the target of [`set_first_shape_points`].
+fn roi_template(kind: RoiDrawKind) -> Roi {
+    match kind {
+        RoiDrawKind::Rect => Roi::Rect {
+            x: (0.0, 0.0),
+            y: (0.0, 0.0),
+        },
+        RoiDrawKind::Line => Roi::Line {
+            start: (0.0, 0.0),
+            end: (0.0, 0.0),
+        },
+        RoiDrawKind::Polygon => Roi::Polygon { vertices: vec![] },
+        RoiDrawKind::Point => Roi::Point { x: 0.0, y: 0.0 },
+        RoiDrawKind::Cross => Roi::Cross { center: (0.0, 0.0) },
+        RoiDrawKind::Circle => Roi::Circle {
+            center: (0.0, 0.0),
+            radius: 0.0,
+        },
+        RoiDrawKind::Ellipse => Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (0.0, 0.0),
+            orientation: 0.0,
+        },
+        RoiDrawKind::HRange => Roi::HRange { y: (0.0, 0.0) },
+        RoiDrawKind::VRange => Roi::VRange { x: (0.0, 0.0) },
+        RoiDrawKind::HLine => Roi::HLine { y: 0.0 },
+        RoiDrawKind::VLine => Roi::VLine { x: 0.0 },
+        RoiDrawKind::Arc => arc_from_two_points((0.0, 0.0), (0.0, 0.0)),
+        RoiDrawKind::Band => Roi::Band {
+            begin: (0.0, 0.0),
+            end: (0.0, 0.0),
+            width: 0.0,
+        },
     }
+}
+
+/// Initialize `roi` from the points of its first interaction (silx
+/// `RegionOfInterest.setFirstShapePoints`, per class in `items/roi.py`,
+/// `items/_arc_roi.py`, `items/_band_roi.py`): the owner of how each kind turns
+/// a click or drag into geometry, so a live draw and a finished draw agree.
+/// Returns `false`, leaving `roi` unchanged, when `points` has the wrong
+/// length for the kind (silx asserts two points for the two-point kinds, one
+/// or more for the single-position ones).
+///
+/// - `Rect`: bounds of the two points (`_setBound`).
+/// - `Line`, `Band`: the two endpoints (`setEndPoints`); a band takes the
+///   default width, a tenth of its length.
+/// - `Polygon`: every point (`setPoints`).
+/// - `Point`, `Cross`: the first point.
+/// - `Circle`: centre the first point, radius the distance to the second
+///   (`_setRay`).
+/// - `Ellipse`: centre the first point, radii both the distance to the second,
+///   orientation the angle of that ray in [0, 2π[ (`_setRay`).
+/// - `HRange`, `VRange`: the ordered Ys / Xs of the two points.
+/// - `HLine`, `VLine`: the first point's Y / X.
+/// - `Arc`: the default arc through the two diameter points
+///   ([`arc_from_two_points`]).
+pub fn set_first_shape_points(roi: &mut Roi, points: &[(f64, f64)]) -> bool {
+    let two = match points {
+        [a, b] => Some((*a, *b)),
+        _ => None,
+    };
+    let first = points.first().copied();
+    match roi {
+        Roi::Rect { x, y } => {
+            let Some((a, b)) = two else { return false };
+            *x = (a.0.min(b.0), a.0.max(b.0));
+            *y = (a.1.min(b.1), a.1.max(b.1));
+        }
+        Roi::Line { start, end } => {
+            let Some((a, b)) = two else { return false };
+            (*start, *end) = (a, b);
+        }
+        Roi::Polygon { vertices } => *vertices = points.to_vec(),
+        Roi::Point { x, y } => {
+            let Some(p) = first else { return false };
+            (*x, *y) = p;
+        }
+        Roi::Cross { center } => {
+            let Some(p) = first else { return false };
+            *center = p;
+        }
+        Roi::Circle { center, radius } => {
+            let Some((a, b)) = two else { return false };
+            *center = a;
+            *radius = (b.0 - a.0).hypot(b.1 - a.1);
+        }
+        Roi::Ellipse {
+            center,
+            radii,
+            orientation,
+        } => {
+            let Some((a, b)) = two else { return false };
+            *center = a;
+            let r = (b.0 - a.0).hypot(b.1 - a.1);
+            *radii = (r, r);
+            *orientation = (b.1 - a.1)
+                .atan2(b.0 - a.0)
+                .rem_euclid(std::f64::consts::TAU);
+        }
+        Roi::HRange { y } => {
+            let Some((a, b)) = two else { return false };
+            *y = (a.1.min(b.1), a.1.max(b.1));
+        }
+        Roi::VRange { x } => {
+            let Some((a, b)) = two else { return false };
+            *x = (a.0.min(b.0), a.0.max(b.0));
+        }
+        Roi::HLine { y } => {
+            let Some(p) = first else { return false };
+            *y = p.1;
+        }
+        Roi::VLine { x } => {
+            let Some(p) = first else { return false };
+            *x = p.0;
+        }
+        Roi::Arc(_) => {
+            let Some((a, b)) = two else { return false };
+            *roi = arc_from_two_points(a, b);
+        }
+        Roi::Band { begin, end, width } => {
+            let Some((a, b)) = two else { return false };
+            *begin = a;
+            *end = b;
+            *width = 0.1 * (b.0 - a.0).hypot(b.1 - a.1);
+        }
+    }
+    true
 }
 
 /// The faithful silx `ArcROI` default geometry from two diameter points,
@@ -1454,11 +1775,8 @@ pub fn arc_from_two_points(point0: (f64, f64), point1: (f64, f64)) -> Roi {
 /// - `start ≈ end` (silx `numpy.allclose`) → a closed circle through
 ///   `start`/`mid` (silx `_ArcGeometry.createCircle`): center at the
 ///   `start`–`mid` midpoint, swept the full `2π` from `start`'s angle.
-/// - `start`, `mid`, `end` collinear (`|cross| < 1e-5`) → silx builds a
-///   center-less "rect" intermediate, which rsplot's [`Roi::Arc`] (always
-///   centered) cannot represent; this falls back to a degenerate zero-radius arc
-///   at the `start`–`end` midpoint. The transient rect editing shape is not
-///   modeled (deviation noted on the roadmap row).
+/// - `start`, `mid`, `end` collinear (`|cross| < 1e-5`) → the straight,
+///   center-less [`ArcGeometry::Rect`].
 /// - otherwise → the circumscribed circle through the three points
 ///   (`circle_through`, silx `_circleEquation`) with the sweep direction
 ///   disambiguated from the mid angle (silx `:652-660`).
@@ -1477,25 +1795,19 @@ pub fn arc_from_three_points(
         let center = ((start.0 + mid.0) * 0.5, (start.1 + mid.1) * 0.5);
         let radius = (start.0 - center.0).hypot(start.1 - center.1);
         let start_angle = angle(start, center);
-        return Roi::Arc {
+        return Roi::Arc(ArcGeometry::Circle {
             center,
             radius,
             weight,
             start_angle,
             end_angle: start_angle + two_pi,
-        };
+        });
     }
 
-    // Collinear: silx makes a center-less rect; not representable by Roi::Arc.
+    // Collinear: a straight band (silx `_ArcGeometry.createRect`).
     let cross = (mid.0 - start.0) * (end.1 - start.1) - (mid.1 - start.1) * (end.0 - start.0);
     if cross.abs() < 1e-5 {
-        return Roi::Arc {
-            center: ((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5),
-            radius: 0.0,
-            weight: 0.0,
-            start_angle: 0.0,
-            end_angle: 0.0,
-        };
+        return Roi::Arc(ArcGeometry::Rect { start, end, weight });
     }
 
     // Circle through (start, mid, end) — silx _circleEquation.
@@ -1515,13 +1827,13 @@ pub fn arc_from_three_points(
         end_angle -= two_pi;
     }
 
-    Roi::Arc {
+    Roi::Arc(ArcGeometry::Circle {
         center,
         radius,
         weight,
         start_angle,
         end_angle,
-    }
+    })
 }
 
 /// The three ThreePointMode control points of an arc, in `(start, mid, end)`
@@ -1541,42 +1853,74 @@ pub enum ArcControlPoint {
     End,
 }
 
-/// The three ThreePointMode control points `(start, mid, end)` of a polar
-/// [`Roi::Arc`], on its central radius (silx derives these in `_updateHandles` /
+/// The three ThreePointMode control points `(start, mid, end)` of a
+/// [`Roi::Arc`], on its central radius or straight middle line (silx derives these in `_updateHandles` /
 /// `_updateMidHandle`, `items/_arc_roi.py:390-410`): the start/end handles sit at
 /// the sweep endpoints and the mid handle on the angular bisector. Returns
 /// `None` for a non-arc.
 pub fn arc_control_points(arc: &Roi) -> Option<ArcControlPoints> {
-    let Roi::Arc {
-        center,
-        radius,
-        start_angle,
-        end_angle,
-        ..
-    } = arc
-    else {
-        return None;
-    };
-    let (cx, cy) = *center;
-    let at = |a: f64| (cx + radius * a.cos(), cy + radius * a.sin());
-    let mid_angle = (*start_angle + *end_angle) * 0.5;
-    Some((at(*start_angle), at(mid_angle), at(*end_angle)))
+    match arc {
+        Roi::Arc(ArcGeometry::Circle {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+            ..
+        }) => {
+            let (cx, cy) = *center;
+            let at = |a: f64| (cx + radius * a.cos(), cy + radius * a.sin());
+            let mid_angle = (*start_angle + *end_angle) * 0.5;
+            Some((at(*start_angle), at(mid_angle), at(*end_angle)))
+        }
+        Roi::Arc(ArcGeometry::Rect { start, end, .. }) => {
+            let mid = ((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5);
+            Some((*start, mid, *end))
+        }
+        _ => None,
+    }
 }
 
 /// Reshape an arc in silx ThreePointMode by dragging one of its three control
 /// points to `to`, recomputing the circumcircle through the new triple (silx
 /// `ArcROI.handleDragUpdated` ThreePointMode branch → `_updateGeometry` via
-/// `_createGeometryFromControlPoints`). Unlike PolarMode editing
+/// `_createGeometryFromControlPoints`); a collinear triple makes the straight
+/// band. Unlike PolarMode editing
 /// ([`Roi::move_edge`](crate::core::roi::Roi::move_edge), which fixes the
 /// center), moving a control point re-fits both the center/radius and the sweep
-/// angles. The band thickness (`weight`) is preserved directly, so it survives
-/// even when a prior drag drove the reported inner radius to 0 (R2-15). Returns
-/// the input unchanged for a non-arc.
+/// angles; the mid point of a closed arc only sets the radius about its center
+/// (silx `_ArcGeometry.withRadius`). The band thickness (`weight`) is preserved
+/// directly, so it survives even when a prior drag drove the reported inner
+/// radius to 0 (R2-15). Returns the input unchanged for a non-arc.
 pub fn arc_three_point_drag(arc: &Roi, point: ArcControlPoint, to: (f64, f64)) -> Roi {
-    let (Some((start, mid, end)), Roi::Arc { weight, .. }) = (arc_control_points(arc), arc) else {
+    match arc_control_points(arc) {
+        Some(points) => arc_refit(arc, points, point, to),
+        None => arc.clone(),
+    }
+}
+
+/// [`arc_three_point_drag`] with the two points that stay put taken from
+/// `points` rather than from `arc`'s current shape.
+fn arc_refit(arc: &Roi, points: ArcControlPoints, point: ArcControlPoint, to: (f64, f64)) -> Roi {
+    let Roi::Arc(geometry) = arc else {
         return arc.clone();
     };
-    let weight = *weight;
+    let (start, mid, end) = points;
+    let weight = match *geometry {
+        ArcGeometry::Circle {
+            weight,
+            start_angle,
+            end_angle,
+            ..
+        } => {
+            if point == ArcControlPoint::Mid && arc_is_closed(start_angle, end_angle) {
+                let mut resized = arc.clone();
+                resized.move_edge(RoiEdge::Vertex(ARC_POLAR_MID), to);
+                return resized;
+            }
+            weight
+        }
+        ArcGeometry::Rect { weight, .. } => weight,
+    };
     let (start, mid, end) = match point {
         ArcControlPoint::Start => (to, mid, end),
         ArcControlPoint::Mid => (start, to, end),
@@ -1603,62 +1947,220 @@ fn arc_control_point_for(index: usize) -> ArcControlPoint {
 /// the circumcircle) instead of the polar [`Roi::move_edge`].
 #[must_use]
 pub fn arc_is_three_point(managed: &ManagedRoi) -> bool {
-    matches!(managed.roi, Roi::Arc { .. })
+    matches!(managed.roi, Roi::Arc(_))
         && managed.interaction_mode() == Some(RoiInteractionMode::ArcThreePoint)
 }
 
-/// The three ThreePointMode handles of an arc as [`RoiHandle`]s (data-space
-/// vertex handles at the `start`/`mid`/`end` control points, in that order), for
-/// drawing and hit-testing. `None` for a non-arc.
+/// The ThreePointMode handles of an arc as [`RoiHandle`]s, for drawing and
+/// hit-testing (silx `ArcROI._interactiveModeUpdated`): the vertex handles
+/// `start`, `mid`, `end` and weight, whose order is the [`RoiEdge::Vertex`]
+/// index of a grab, then the translate handle at the center. `None` for a
+/// non-arc.
 #[must_use]
-pub fn arc_three_point_handles(arc: &Roi) -> Option<[RoiHandle; 3]> {
+pub fn arc_three_point_handles(arc: &Roi) -> Option<[RoiHandle; 5]> {
     let (start, mid, end) = arc_control_points(arc)?;
-    let h = |p: (f64, f64)| RoiHandle {
+    let polar = arc.handles();
+    let (weight, translate) = (polar[ARC_POLAR_WEIGHT], *polar.last()?);
+    let h = |p: (f64, f64), kind| RoiHandle {
         pos: [p.0, p.1],
-        kind: HandleKind::Vertex,
+        kind,
     };
-    Some([h(start), h(mid), h(end)])
+    Some([
+        h(start, HandleKind::Vertex),
+        h(mid, HandleKind::Vertex),
+        h(end, HandleKind::Vertex),
+        weight,
+        translate,
+    ])
 }
 
-/// Index of the ThreePointMode control-point handle within `grab_px` of
-/// `cursor` (screen pixels), as a [`RoiEdge::Vertex`] (`0=start, 1=mid, 2=end`),
-/// or `None`. The closest handle within range wins, mirroring
+/// The start handle's [`RoiEdge::Vertex`] index in the polar layout.
+const ARC_POLAR_START: usize = 2;
+
+/// The end handle's [`RoiEdge::Vertex`] index in the polar layout.
+const ARC_POLAR_END: usize = 3;
+
+/// The mid handle's [`RoiEdge::Vertex`] index in the polar layout.
+const ARC_POLAR_MID: usize = 0;
+
+/// The weight handle's [`RoiEdge::Vertex`] index (and place in [`Roi::handles`])
+/// in the polar layout.
+const ARC_POLAR_WEIGHT: usize = 1;
+
+/// The weight handle's [`RoiEdge::Vertex`] index in ThreePointMode.
+const ARC_THREE_POINT_WEIGHT: usize = 3;
+
+/// The handles `managed` shows, where it shows them: the one source for both
+/// drawing and picking. A ThreePointMode arc lists
+/// [`arc_three_point_handles`], with the curve handles where a drag holds them;
+/// every other ROI [`ManagedRoi::handles`].
+pub(crate) fn shown_handles(managed: &ManagedRoi) -> Vec<RoiHandle> {
+    if arc_is_three_point(managed)
+        && let Some(mut handles) = arc_three_point_handles(&managed.roi)
+    {
+        if let Some(held) = managed.held_arc_curve() {
+            for (handle, (x, y)) in handles.iter_mut().zip(held) {
+                handle.pos = [x, y];
+            }
+        }
+        return handles.to_vec();
+    }
+    managed.handles()
+}
+
+/// Index of the ThreePointMode vertex handle picked at `cursor` (screen
+/// pixels), as a [`RoiEdge::Vertex`] (`0=start, 1=mid, 2=end, 3=weight`), or
+/// `None`. The closest handle within range wins, mirroring
 /// [`Roi::edge_at`]'s nearest-handle rule. Pure (geometry only).
 #[must_use]
-pub fn arc_three_point_grab(
-    arc: &Roi,
-    transform: &Transform,
-    cursor: Pos2,
-    grab_px: f32,
-) -> Option<RoiEdge> {
-    let handles = arc_three_point_handles(arc)?;
+pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> Option<RoiEdge> {
+    nearest_vertex(&arc_three_point_handles(arc)?, transform, cursor)
+}
+
+/// The vertex handle of `handles` closest to `cursor` among those in pick range.
+fn nearest_vertex(handles: &[RoiHandle], transform: &Transform, cursor: Pos2) -> Option<RoiEdge> {
+    if !transform.area.contains(cursor) {
+        return None;
+    }
     let mut best: Option<(usize, f32)> = None;
-    for (i, handle) in handles.iter().enumerate() {
+    let vertices = handles.iter().filter(|h| h.kind == HandleKind::Vertex);
+    for (i, handle) in vertices.enumerate() {
         let p = transform.data_to_pixel(handle.pos[0], handle.pos[1]);
         let dist = cursor.distance(p);
-        if dist <= grab_px && best.is_none_or(|(_, d)| dist < d) {
+        if picks_point(cursor, p) && best.is_none_or(|(_, d)| dist < d) {
             best = Some((i, dist));
         }
     }
     best.map(|(i, _)| RoiEdge::Vertex(i))
 }
 
+/// Whether two data points are close enough on screen for an arc's ends to join
+/// (silx `ArcROI._isCloseInPixel`).
+fn closes_arc(transform: &Transform, a: (f64, f64), b: (f64, f64)) -> bool {
+    let gap = transform.data_to_pixel(a.0, a.1) - transform.data_to_pixel(b.0, b.1);
+    gap.x.abs() + gap.y.abs() < 15.0
+}
+
+/// Join a PolarMode arc whose swept end `edge` came back to the other one (silx
+/// `ArcROI._updateCloseInAngle`).
+fn close_polar_arc(roi: &mut Roi, transform: &Transform, edge: RoiEdge) {
+    let Some((start, _, end)) = arc_control_points(roi) else {
+        return;
+    };
+    let Roi::Arc(ArcGeometry::Circle {
+        start_angle,
+        end_angle,
+        ..
+    }) = roi
+    else {
+        return;
+    };
+    let (pi, sweep) = (std::f64::consts::PI, *end_angle - *start_angle);
+    if !(pi < sweep.abs() && sweep.abs() < 3.0 * pi && closes_arc(transform, start, end)) {
+        return;
+    }
+    let turn = std::f64::consts::TAU.copysign(sweep);
+    match edge {
+        RoiEdge::Vertex(ARC_POLAR_START) => *start_angle = *end_angle - turn,
+        RoiEdge::Vertex(ARC_POLAR_END) => *end_angle = *start_angle + turn,
+        _ => {}
+    }
+}
+
+/// `point` turned about `fixed` to the nearest multiple of 45°, keeping its
+/// distance (silx `BandROI.__snap`).
+fn snap_to_45_degrees(point: (f64, f64), fixed: (f64, f64)) -> (f64, f64) {
+    let (dx, dy) = (point.0 - fixed.0, point.1 - fixed.1);
+    let step = std::f64::consts::FRAC_PI_4;
+    let (sin, cos) = (step * (dy.atan2(dx) / step).round_ties_even()).sin_cos();
+    let length = dx.hypot(dy);
+    (fixed.0 + length * cos, fixed.1 + length * sin)
+}
+
 /// Apply a handle drag to a managed ROI, mode-gated (silx
 /// `HandleBasedROI.handleDragUpdated` dispatched by `InteractionModeMixIn`): a
 /// ThreePointMode Arc ([`arc_is_three_point`]) reshapes via
 /// [`arc_three_point_drag`] — the grabbed `Vertex(i)` is control point
-/// start/mid/end — re-fitting the circumcircle; every other ROI and mode (Arc
-/// PolarMode, Band, Rect, …) applies the polar/default [`Roi::move_edge`]. This
+/// start/mid/end — re-fitting the circumcircle through it and the other two of
+/// `press`, the [`arc_control_points`] when the drag began (silx
+/// `updateCurveHandles=False`), and sets its thickness from the
+/// weight handle as PolarMode does; every other ROI and mode (Arc
+/// PolarMode, Band, Rect, …) goes through [`ManagedRoi::drag_edge`] (polar/default
+/// [`Roi::move_edge`], or the Arc translation-mode move). This
 /// is the single owner of "how a grabbed handle edits the shape", so the live
 /// drag path never has to branch on the mode itself.
-pub fn roi_apply_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge, to: (f64, f64)) {
+/// With `shift` held, a Band end snaps to 45° about the other end.
+pub fn roi_apply_edge_drag(
+    managed: &mut ManagedRoi,
+    press: Option<ArcControlPoints>,
+    transform: &Transform,
+    edge: RoiEdge,
+    to: (f64, f64),
+    shift: bool,
+) {
+    let to = match managed.roi {
+        Roi::Band { begin, end, .. } if shift => match edge {
+            RoiEdge::Vertex(0) => snap_to_45_degrees(to, end),
+            RoiEdge::Vertex(1) => snap_to_45_degrees(to, begin),
+            _ => to,
+        },
+        _ => to,
+    };
+    managed.hold_center();
+    managed.hold_end_symbols();
     if arc_is_three_point(managed) {
-        if let RoiEdge::Vertex(i) = edge {
-            managed.roi = arc_three_point_drag(&managed.roi, arc_control_point_for(i), to);
+        match edge {
+            RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) => {
+                managed.drag_edge(RoiEdge::Vertex(ARC_POLAR_WEIGHT), to);
+            }
+            RoiEdge::Vertex(i) => {
+                if let Some(points) = press {
+                    let point = arc_control_point_for(i);
+                    let (start, mid, end) = points;
+                    // The dragged handle stays at the pointer, the others where
+                    // the drag found them, except when `withRadius` moves all.
+                    let resizes = point == ArcControlPoint::Mid && managed.roi.is_closed_arc();
+                    let mut held = [start, mid, end];
+                    if let Some(dragged) = held.get_mut(i) {
+                        *dragged = to;
+                    }
+                    managed.hold_arc_curve((!resizes).then_some(held));
+                    let to = match point {
+                        ArcControlPoint::Start if closes_arc(transform, to, end) => end,
+                        ArcControlPoint::End if closes_arc(transform, start, to) => start,
+                        _ => to,
+                    };
+                    managed.roi = arc_refit(&managed.roi, points, point, to);
+                }
+            }
+            _ => {}
         }
     } else {
-        managed.roi.move_edge(edge, to);
+        managed.drag_edge(edge, to);
+        if managed.interaction_mode() == Some(RoiInteractionMode::ArcPolar) {
+            close_polar_arc(&mut managed.roi, transform, edge);
+        }
     }
+}
+
+/// End a handle drag (silx `ArcROI.handleDragFinished`): a ThreePointMode
+/// start/mid/end drag that left half the weight at or beyond the radius settles
+/// on their average, with an inner radius of 0 (silx `_normalizeGeometry`).
+/// Returns whether the shape changed.
+pub fn roi_finish_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge) -> bool {
+    managed.release_handles();
+    if !arc_is_three_point(managed) || edge == RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) {
+        return false;
+    }
+    let Roi::Arc(ArcGeometry::Circle { radius, weight, .. }) = &mut managed.roi else {
+        return false;
+    };
+    if *weight * 0.5 < *radius {
+        return false;
+    }
+    *radius = (*weight * 0.5 + *radius) * 0.5;
+    *weight = *radius * 2.0;
+    true
 }
 
 /// Center and radius of the circle through three points, porting silx
@@ -1705,47 +2207,74 @@ pub enum RoiGrab {
     /// A specific draggable edge/vertex handle was grabbed.
     Edge(RoiEdge),
     /// The ROI body (no handle under the cursor, but inside the shape) was
-    /// grabbed for a whole-ROI translate.
+    /// grabbed for a whole-ROI translate. The ranges have no body.
     Translate,
 }
 
 /// Classify what an on-plot primary-drag grabs at `cursor` (screen pixels) over
 /// `rois`, mirroring silx's per-ROI hit priority: a handle wins over the body.
-/// Iterates topmost-first (last drawn = highest z); for each ROI returns
-/// [`RoiGrab::Edge`] when an edge handle is within `grab_px` of the cursor, else
-/// [`RoiGrab::Translate`] when the cursor's data position is inside the shape.
+/// Iterates topmost-first (last drawn = highest z) over the ROIs `condition`
+/// accepts (silx `PlotWidget._pickTopMost`); for each ROI returns
+/// [`RoiGrab::Edge`] when [`ManagedRoi::edge_at`] picks an edge handle, else
+/// [`RoiGrab::Translate`] on its translate handle (silx `addTranslateHandle`)
+/// or when the cursor's data position is inside the shape (ranges excepted:
+/// silx draws them as lines only).
 /// Returns the `(index, grab)` of the first ROI that matches, or `None`. Pure,
 /// so the priority is unit-testable without a `Ui`.
 pub fn roi_grab_at(
     rois: &[ManagedRoi],
     transform: &Transform,
     cursor: Pos2,
-    grab_px: f32,
+    condition: impl Fn(&ManagedRoi) -> bool,
 ) -> Option<(usize, RoiGrab)> {
     let data = transform.pixel_to_data(cursor);
     for (i, managed) in rois.iter().enumerate().rev() {
         // silx setVisible(False) hides the ROI's plot items and their handles
         // (_roi_base.py:479-489, handle visibility at :824) — a hidden ROI is
         // neither grabbable nor translatable.
-        if !managed.visible {
+        if !managed.visible || !condition(managed) {
             continue;
         }
-        let roi = &managed.roi;
-        // ThreePointMode Arc: only the three control-point handles are grabbable
-        // (not the polar handles). PolarMode and every other ROI use `edge_at`.
-        let edge = if arc_is_three_point(managed) {
-            arc_three_point_grab(roi, transform, cursor, grab_px)
-        } else {
-            roi.edge_at(transform, cursor, grab_px)
-        };
-        if let Some(edge) = edge {
-            return Some((i, RoiGrab::Edge(edge)));
+        if let Some(grab) = roi_handle_grab(managed, transform, cursor) {
+            return Some((i, grab));
         }
-        if roi.contains(data) {
+        let roi = &managed.roi;
+        if !matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) && roi.contains(data) {
             return Some((i, RoiGrab::Translate));
         }
     }
     None
+}
+
+/// silx hides the handles of a non-editable shape; the markers a point, cross
+/// or range ROI is drawn with stay.
+fn shows_handles(managed: &ManagedRoi) -> bool {
+    managed.editable
+        || matches!(
+            managed.roi,
+            Roi::Point { .. } | Roi::Cross { .. } | Roi::HRange { .. } | Roi::VRange { .. }
+        )
+}
+
+/// What the handles of one ROI offer at `cursor`.
+fn roi_handle_grab(managed: &ManagedRoi, transform: &Transform, cursor: Pos2) -> Option<RoiGrab> {
+    // ThreePointMode Arc: only the three control-point handles are grabbable
+    // (not the polar handles). PolarMode and every other ROI use `edge_at`.
+    let handles = shown_handles(managed);
+    let edge = if arc_is_three_point(managed) {
+        nearest_vertex(&handles, transform, cursor)
+    } else {
+        managed.edge_at(transform, cursor)
+    };
+    if let Some(edge) = edge {
+        return Some(RoiGrab::Edge(edge));
+    }
+    let on_translate_handle = transform.area.contains(cursor)
+        && handles.iter().any(|h| {
+            h.kind == HandleKind::Translate
+                && picks_point(cursor, transform.data_to_pixel(h.pos[0], h.pos[1]))
+        });
+    on_translate_handle.then_some(RoiGrab::Translate)
 }
 
 /// Which mouse button a [`PlotPointerEvent`] carries, mirroring silx's
@@ -1758,13 +2287,168 @@ pub enum MouseButton {
 }
 
 impl MouseButton {
-    /// Map an egui [`egui::PointerButton`] to the silx button identity. egui's
-    /// extra buttons collapse to the nearest silx button (silx has only three).
-    pub fn from_egui(button: egui::PointerButton) -> Self {
+    /// Map an egui [`egui::PointerButton`] to the silx button identity, `None`
+    /// for the buttons silx ignores (`BackendOpenGL._MOUSE_BTNS`).
+    pub fn from_egui(button: egui::PointerButton) -> Option<Self> {
         match button {
-            egui::PointerButton::Primary => MouseButton::Left,
-            egui::PointerButton::Middle => MouseButton::Middle,
-            _ => MouseButton::Right,
+            egui::PointerButton::Primary => Some(MouseButton::Left),
+            egui::PointerButton::Secondary => Some(MouseButton::Right),
+            egui::PointerButton::Middle => Some(MouseButton::Middle),
+            egui::PointerButton::Extra1 | egui::PointerButton::Extra2 => None,
+        }
+    }
+}
+
+/// silx `ClickOrDrag.DRAG_THRESHOLD_SQUARE_DIST` (`Interaction.py:228`): a press
+/// becomes a drag once the pointer is 5 px away from it, and a click is lost.
+pub const DRAG_THRESHOLD_SQUARE_DIST: f32 = 5.0 * 5.0;
+
+/// One step of silx's `ClickOrDrag` machine (`Interaction.py:218-290`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GestureEvent {
+    /// A press and release without a drag, on a click button.
+    Click { button: MouseButton, pos: Pos2 },
+    /// The drag begins, at the press position.
+    BeginDrag { button: MouseButton, init: Pos2 },
+    /// The pointer is at `pos` during a drag.
+    Drag { button: MouseButton, pos: Pos2 },
+    /// The button was released during a drag.
+    EndDrag {
+        button: MouseButton,
+        init: Pos2,
+        end: Pos2,
+    },
+}
+
+/// silx `ClickOrDrag`: left and right click, left/middle/right drag. (silx's
+/// pan/zoom tools use left+middle for drag; the right button also drags in
+/// rsplot, to pan.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClickOrDrag {
+    state: ClickOrDragState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum ClickOrDragState {
+    #[default]
+    Idle,
+    /// Pressed, not yet [`DRAG_THRESHOLD_SQUARE_DIST`] away from `init`.
+    Pressed {
+        button: MouseButton,
+        init: Pos2,
+    },
+    Dragging {
+        button: MouseButton,
+        init: Pos2,
+    },
+}
+
+impl ClickOrDrag {
+    /// The button of the gesture in progress, if any.
+    pub fn active_button(&self) -> Option<MouseButton> {
+        match self.state {
+            ClickOrDragState::Idle => None,
+            ClickOrDragState::Pressed { button, .. }
+            | ClickOrDragState::Dragging { button, .. } => Some(button),
+        }
+    }
+
+    /// Whether a drag (past the threshold) is in progress.
+    pub fn is_dragging(&self) -> bool {
+        matches!(self.state, ClickOrDragState::Dragging { .. })
+    }
+
+    /// A button went down at `pos`; ignored while another gesture is active.
+    pub fn press(&mut self, pos: Pos2, button: MouseButton) {
+        if self.state == ClickOrDragState::Idle {
+            self.state = ClickOrDragState::Pressed { button, init: pos };
+        }
+    }
+
+    /// The pointer moved to `pos`.
+    pub fn move_to(&mut self, pos: Pos2, out: &mut Vec<GestureEvent>) {
+        match self.state {
+            ClickOrDragState::Pressed { button, init }
+                if (pos - init).length_sq() >= DRAG_THRESHOLD_SQUARE_DIST =>
+            {
+                self.state = ClickOrDragState::Dragging { button, init };
+                out.push(GestureEvent::BeginDrag { button, init });
+                out.push(GestureEvent::Drag { button, pos });
+            }
+            ClickOrDragState::Dragging { button, .. } => {
+                out.push(GestureEvent::Drag { button, pos });
+            }
+            _ => {}
+        }
+    }
+
+    /// `button` went up at `pos`.
+    pub fn release(&mut self, pos: Pos2, button: MouseButton, out: &mut Vec<GestureEvent>) {
+        match self.state {
+            ClickOrDragState::Pressed { button: b, .. } if b == button => {
+                if button != MouseButton::Middle {
+                    out.push(GestureEvent::Click { button, pos });
+                }
+                self.state = ClickOrDragState::Idle;
+            }
+            ClickOrDragState::Dragging { button: b, init } if b == button => {
+                out.push(GestureEvent::EndDrag {
+                    button,
+                    init,
+                    end: pos,
+                });
+                self.state = ClickOrDragState::Idle;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// silx `_PlotInteractionWithClickEvents._DOUBLE_CLICK_TIMEOUT` (seconds).
+pub const DOUBLE_CLICK_TIMEOUT: f64 = 0.4;
+
+/// What a left click amounts to once the previous click is taken into account.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LeftClick {
+    /// A plain `mouseClicked`.
+    Single,
+    /// A `mouseDoubleClicked`, at the position of the *first* click.
+    Double { pixel: Pos2, data: (f64, f64) },
+}
+
+/// The last left click that was not on an item, silx `_lastClick`
+/// (`PlotInteraction.py:198-242`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LastClick(Option<(f64, Pos2, (f64, f64))>);
+
+impl LastClick {
+    /// Classify a left click at `now` seconds on `pixel` / `data`. A click on an
+    /// item is handled by the item and never takes part in a double click, as in
+    /// silx where `ItemsInteraction.click` only forwards the clicks that picked
+    /// nothing to the pan/zoom click handler. A second click within
+    /// [`DOUBLE_CLICK_TIMEOUT`] of the first is a double click reported at the
+    /// first click's position, and clears the memory.
+    pub fn left_click(
+        &mut self,
+        now: f64,
+        pixel: Pos2,
+        data: (f64, f64),
+        over_item: bool,
+    ) -> LeftClick {
+        if over_item {
+            return LeftClick::Single;
+        }
+        match self.0.take() {
+            Some((time, first_pixel, first_data)) if now - time <= DOUBLE_CLICK_TIMEOUT => {
+                LeftClick::Double {
+                    pixel: first_pixel,
+                    data: first_data,
+                }
+            }
+            _ => {
+                self.0 = Some((now, pixel, data));
+                LeftClick::Single
+            }
         }
     }
 }
@@ -1806,11 +2490,11 @@ pub enum PlotPointerEvent {
         pixel: (f32, f32),
     },
     /// The display limits changed (silx `"limitsChanged"`), carrying the new
-    /// left-X, left-Y, and (optional) right-Y2 ranges as `(min, max)` tuples.
+    /// left-X, left-Y and right-Y2 ranges as `(min, max)` tuples.
     LimitsChanged {
         x: (f64, f64),
         y: (f64, f64),
-        y2: Option<(f64, f64)>,
+        y2: (f64, f64),
     },
 }
 
@@ -1849,7 +2533,7 @@ impl PlotPointerEvent {
 
     /// Build a [`PlotPointerEvent::LimitsChanged`] (silx
     /// `prepareLimitsChangedSignal`).
-    pub fn limits_changed(x: (f64, f64), y: (f64, f64), y2: Option<(f64, f64)>) -> Self {
+    pub fn limits_changed(x: (f64, f64), y: (f64, f64), y2: (f64, f64)) -> Self {
         PlotPointerEvent::LimitsChanged { x, y, y2 }
     }
 }
@@ -1890,8 +2574,9 @@ pub fn nearest_point(
 
 /// Image pixel `(col, row)` under `cursor` (screen pixels), or `None` if the
 /// cursor maps outside the image. `origin` is the data coordinate of pixel
-/// `(0, 0)`'s lower-left corner and `scale` is data units per pixel (matching
-/// [`crate::ImageData`]); row 0 is at the bottom.
+/// `(0, 0)`'s outer corner and `scale` is data units per pixel (matching
+/// [`crate::ImageData`]); a negative scale flips that axis, as silx
+/// `GLPlotImage.pick` allows.
 pub fn image_index(
     transform: &Transform,
     origin: (f64, f64),
@@ -1899,16 +2584,11 @@ pub fn image_index(
     dims: (u32, u32),
     cursor: Pos2,
 ) -> Option<(u32, u32)> {
-    if scale.0 <= 0.0 || scale.1 <= 0.0 {
-        return None;
-    }
     let (x, y) = transform.pixel_to_data(cursor);
-    if !x.is_finite() || !y.is_finite() {
-        return None;
-    }
     let col = ((x - origin.0) / scale.0).floor();
     let row = ((y - origin.1) / scale.1).floor();
-    if col < 0.0 || row < 0.0 {
+    // NaN fails here; the infinite index of a zero scale fails the bounds check.
+    if !(col >= 0.0 && row >= 0.0) {
         return None;
     }
     // Saturating f64->u32 cast handles huge values; the bounds check rejects them.
@@ -1923,6 +2603,12 @@ mod tests {
 
     fn area_100() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0))
+    }
+
+    /// A non-inverted transform over [`area_100`]; panning ignores its ranges.
+    fn pan_transform(x_scale: Scale, y_scale: Scale) -> Transform {
+        let axis = |scale| Axis::displayed(1.0, 10.0, scale, false);
+        Transform::with_axes(axis(x_scale), axis(y_scale), area_100())
     }
 
     fn close(a: Limits, b: Limits) -> bool {
@@ -1955,26 +2641,16 @@ mod tests {
     #[test]
     fn pan_right_shifts_view_left() {
         // Drag 10px right (10% of width, span 10) -> x limits shift -1.
-        let out = pan(
-            (0.0, 10.0, 0.0, 10.0),
-            area_100(),
-            vec2(10.0, 0.0),
-            Scale::Linear,
-            Scale::Linear,
-        );
+        let t = pan_transform(Scale::Linear, Scale::Linear);
+        let out = pan((0.0, 10.0, 0.0, 10.0), &t, vec2(10.0, 0.0));
         assert!(close(out, (-1.0, 9.0, 0.0, 10.0)), "{out:?}");
     }
 
     #[test]
     fn pan_down_increases_y_limits() {
         // Y is flipped: dragging down raises the data Y window.
-        let out = pan(
-            (0.0, 10.0, 0.0, 10.0),
-            area_100(),
-            vec2(0.0, 10.0),
-            Scale::Linear,
-            Scale::Linear,
-        );
+        let t = pan_transform(Scale::Linear, Scale::Linear);
+        let out = pan((0.0, 10.0, 0.0, 10.0), &t, vec2(0.0, 10.0));
         assert!(close(out, (0.0, 10.0, 1.0, 11.0)), "{out:?}");
     }
 
@@ -1982,15 +2658,9 @@ mod tests {
     fn pan_log_round_trips_in_log_space() {
         // Boundary: a +d drag then a -d drag on a log axis returns to the start.
         let limits = (1.0, 100.0, 1.0, 100.0);
-        let area = area_100();
-        let forward = pan(limits, area, vec2(20.0, 13.0), Scale::Log10, Scale::Log10);
-        let back = pan(
-            forward,
-            area,
-            vec2(-20.0, -13.0),
-            Scale::Log10,
-            Scale::Log10,
-        );
+        let t = pan_transform(Scale::Log10, Scale::Log10);
+        let forward = pan(limits, &t, vec2(20.0, 13.0));
+        let back = pan(forward, &t, vec2(-20.0, -13.0));
         assert!(close(back, limits), "{back:?}");
         // The intermediate state must have moved (otherwise the round-trip is trivial).
         assert!(!close(forward, limits), "{forward:?}");
@@ -2001,13 +2671,8 @@ mod tests {
         // A drag of half the width on a log decade [1, 100] shifts both bounds by
         // half a log decade in log10 space (the span is 2 decades over 100px, so
         // 50px == 1 decade).
-        let out = pan(
-            (1.0, 100.0, 1.0, 100.0),
-            area_100(),
-            vec2(50.0, 0.0),
-            Scale::Log10,
-            Scale::Linear,
-        );
+        let t = pan_transform(Scale::Log10, Scale::Linear);
+        let out = pan((1.0, 100.0, 1.0, 100.0), &t, vec2(50.0, 0.0));
         // X limits shift left by one decade: 1 -> 0.1, 100 -> 10.
         assert!((out.0 - 0.1).abs() <= 1e-9, "{out:?}");
         assert!((out.1 - 10.0).abs() <= 1e-9, "{out:?}");
@@ -2073,32 +2738,16 @@ mod tests {
         // range. Drag 10px down on a 100px-high area: left y [0,10] shifts +1,
         // y2 [0,100] shifts +10 (both by 10% of their span).
         let (out, y2) = pan_view(
-            ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0))),
-            area_100(),
+            ((0.0, 10.0, 0.0, 10.0), (0.0, 100.0)),
+            &pan_transform(Scale::Linear, Scale::Linear),
             vec2(0.0, 10.0),
-            Scale::Linear,
-            Scale::Linear,
         );
         assert!(close(out, (0.0, 10.0, 1.0, 11.0)), "{out:?}");
-        let (lo, hi) = y2.expect("y2 present");
+        let (lo, hi) = y2;
         assert!(
             (lo - 10.0).abs() <= 1e-9 && (hi - 110.0).abs() <= 1e-9,
             "{lo} {hi}"
         );
-    }
-
-    #[test]
-    fn pan_view_without_y2_axis_stays_none() {
-        // No right axis: the view pans exactly like `pan` and y2 stays absent.
-        let (out, y2) = pan_view(
-            ((0.0, 10.0, 0.0, 10.0), None),
-            area_100(),
-            vec2(10.0, 0.0),
-            Scale::Linear,
-            Scale::Linear,
-        );
-        assert!(close(out, (-1.0, 9.0, 0.0, 10.0)), "{out:?}");
-        assert_eq!(y2, None);
     }
 
     #[test]
@@ -2108,16 +2757,16 @@ mod tests {
         // about the middle of both axes: left y [0,10] -> [2.5,7.5], y2
         // [0,100] about 50 -> [25,75].
         let (out, y2) = zoom_view_about(
-            ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0))),
+            ((0.0, 10.0, 0.0, 10.0), (0.0, 100.0)),
             0.5,
             (5.0, 5.0),
-            Some(50.0),
+            50.0,
             Scale::Linear,
             Scale::Linear,
-            (true, true),
+            EnabledAxes::default(),
         );
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
-        let (lo, hi) = y2.expect("y2 present");
+        let (lo, hi) = y2;
         assert!(
             (lo - 25.0).abs() <= 1e-9 && (hi - 75.0).abs() <= 1e-9,
             "{lo} {hi}"
@@ -2126,34 +2775,29 @@ mod tests {
 
     #[test]
     fn zoom_view_about_disabled_axis_keeps_its_range() {
-        // silx `applyZoomToPlot` skips a disabled axis (`if enabled.xaxis:`,
-        // _utils/panzoom.py:150-166); the y2 axis follows the Y flag (silx's
-        // separate y2axis flag folds into it, see `Plot::zoom_y_enabled`).
-        let view = ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0)));
-        // X disabled: X kept, Y and y2 scaled.
-        let (out, y2) = zoom_view_about(
-            view,
-            0.5,
-            (5.0, 5.0),
-            Some(50.0),
-            Scale::Linear,
-            Scale::Linear,
-            (false, true),
-        );
+        // silx `applyZoomToPlot` skips each disabled axis independently
+        // (`if enabled.xaxis:` / `yaxis` / `y2axis`, _utils/panzoom.py:150-166).
+        let view = ((0.0, 10.0, 0.0, 10.0), (0.0, 100.0));
+        let zoom = |enabled| {
+            zoom_view_about(
+                view,
+                0.5,
+                (5.0, 5.0),
+                50.0,
+                Scale::Linear,
+                Scale::Linear,
+                enabled,
+            )
+        };
+        let (out, y2) = zoom(EnabledAxes::new(false, true, true));
         assert!(close(out, (0.0, 10.0, 2.5, 7.5)), "{out:?}");
-        assert_eq!(y2, Some((25.0, 75.0)));
-        // Y disabled: Y and y2 kept, X scaled.
-        let (out, y2) = zoom_view_about(
-            view,
-            0.5,
-            (5.0, 5.0),
-            Some(50.0),
-            Scale::Linear,
-            Scale::Linear,
-            (true, false),
-        );
+        assert_eq!(y2, (25.0, 75.0));
+        let (out, y2) = zoom(EnabledAxes::new(true, false, true));
         assert!(close(out, (2.5, 7.5, 0.0, 10.0)), "{out:?}");
-        assert_eq!(y2, Some((0.0, 100.0)));
+        assert_eq!(y2, (25.0, 75.0), "left Y off leaves y2 zooming");
+        let (out, y2) = zoom(EnabledAxes::new(true, true, false));
+        assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
+        assert_eq!(y2, (0.0, 100.0), "y2 off keeps y2 only");
     }
 
     #[test]
@@ -2163,40 +2807,147 @@ mod tests {
         let y2_before = (0.0, 100.0);
         let cy2 = 80.0;
         let (_, y2) = zoom_view_about(
-            ((0.0, 10.0, 0.0, 10.0), Some(y2_before)),
+            ((0.0, 10.0, 0.0, 10.0), y2_before),
             0.3,
             (5.0, 5.0),
-            Some(cy2),
+            cy2,
             Scale::Linear,
             Scale::Linear,
-            (true, true),
+            EnabledAxes::default(),
         );
-        let (lo, hi) = y2.expect("y2 present");
+        let (lo, hi) = y2;
         let frac_before = (cy2 - y2_before.0) / (y2_before.1 - y2_before.0);
         let frac_after = (cy2 - lo) / (hi - lo);
         assert!((frac_before - frac_after).abs() <= 1e-9, "{lo} {hi}");
     }
 
+    fn run_gesture(steps: &[(&str, Pos2, MouseButton)]) -> Vec<GestureEvent> {
+        let mut machine = ClickOrDrag::default();
+        let mut out = Vec::new();
+        for &(what, pos, button) in steps {
+            match what {
+                "press" => machine.press(pos, button),
+                "move" => machine.move_to(pos, &mut out),
+                _ => machine.release(pos, button, &mut out),
+            }
+        }
+        out
+    }
+
     #[test]
-    fn zoom_view_about_without_centre_leaves_y2_unchanged() {
-        // No right-axis transform this frame (`cy2 == None`): y2 unchanged.
-        let (out, y2) = zoom_view_about(
-            ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0))),
-            0.5,
-            (5.0, 5.0),
-            None,
-            Scale::Linear,
-            Scale::Linear,
-            (true, true),
+    fn drag_begins_at_5_px_not_before() {
+        use MouseButton::Left;
+        let (a, near, far) = (pos2(10.0, 10.0), pos2(14.0, 10.0), pos2(15.0, 10.0));
+        // 4 px: still a click on release.
+        assert_eq!(
+            run_gesture(&[("press", a, Left), ("move", near, Left), ("up", near, Left)]),
+            [GestureEvent::Click {
+                button: Left,
+                pos: near
+            }]
         );
-        assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
-        assert_eq!(y2, Some((0.0, 100.0)));
+        // 5 px (square distance 25): the drag begins at the press position and
+        // the first drag step is at the current one; no click follows.
+        assert_eq!(
+            run_gesture(&[("press", a, Left), ("move", far, Left), ("up", far, Left)]),
+            [
+                GestureEvent::BeginDrag {
+                    button: Left,
+                    init: a
+                },
+                GestureEvent::Drag {
+                    button: Left,
+                    pos: far
+                },
+                GestureEvent::EndDrag {
+                    button: Left,
+                    init: a,
+                    end: far
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn click_is_left_or_right_only() {
+        use MouseButton::{Left, Middle, Right};
+        let a = pos2(1.0, 1.0);
+        for (button, clicks) in [(Left, true), (Right, true), (Middle, false)] {
+            let out = run_gesture(&[("press", a, button), ("up", a, button)]);
+            assert_eq!(!out.is_empty(), clicks, "{button:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_button_is_ignored_while_one_is_active() {
+        use MouseButton::{Left, Right};
+        let a = pos2(1.0, 1.0);
+        let out = run_gesture(&[
+            ("press", a, Left),
+            ("press", a, Right),
+            ("up", a, Right),
+            ("up", a, Left),
+        ]);
+        assert_eq!(
+            out,
+            [GestureEvent::Click {
+                button: Left,
+                pos: a
+            }]
+        );
+    }
+
+    #[test]
+    fn double_click_window_is_0_4_s_and_reports_the_first_click() {
+        let (a, b) = (pos2(10.0, 20.0), pos2(12.0, 22.0));
+        let mut last = LastClick::default();
+        assert_eq!(
+            last.left_click(1.0, a, (1.0, 2.0), false),
+            LeftClick::Single
+        );
+        // 0.35 s later: inside silx's 0.4 s window, reported at the first click.
+        assert_eq!(
+            last.left_click(1.35, b, (1.2, 2.2), false),
+            LeftClick::Double {
+                pixel: a,
+                data: (1.0, 2.0)
+            }
+        );
+        // The double click cleared the memory: the next click starts over.
+        assert_eq!(
+            last.left_click(1.4, b, (1.2, 2.2), false),
+            LeftClick::Single
+        );
+        // 0.5 s after that one is outside the window.
+        assert_eq!(
+            last.left_click(1.9, b, (1.2, 2.2), false),
+            LeftClick::Single
+        );
+    }
+
+    #[test]
+    fn click_on_an_item_never_makes_a_double_click() {
+        let a = pos2(10.0, 20.0);
+        let mut last = LastClick::default();
+        assert_eq!(
+            last.left_click(1.0, a, (0.0, 0.0), false),
+            LeftClick::Single
+        );
+        // The item click neither pairs with the first nor replaces it.
+        assert_eq!(last.left_click(1.1, a, (0.0, 0.0), true), LeftClick::Single);
+        assert_eq!(
+            last.left_click(1.2, a, (0.0, 0.0), false),
+            LeftClick::Double {
+                pixel: a,
+                data: (0.0, 0.0)
+            }
+        );
     }
 
     #[test]
     fn apply_pan_linear_offsets_by_fraction() {
         // Linear: pan 10% of the [0, 10] span to the right.
-        let (lo, hi) = apply_pan(0.0, 10.0, 0.1, false);
+        let (lo, hi) = apply_pan(Scale::Linear, 0.0, 10.0, 0.1);
         assert!(
             (lo - 1.0).abs() <= 1e-12 && (hi - 11.0).abs() <= 1e-12,
             "{lo} {hi}"
@@ -2206,8 +2957,8 @@ mod tests {
     #[test]
     fn apply_pan_log_round_trips() {
         // Boundary: log pan +f then -f returns to the start in log space.
-        let (lo, hi) = apply_pan(1.0, 100.0, 0.25, true);
-        let (lo2, hi2) = apply_pan(lo, hi, -0.25, true);
+        let (lo, hi) = apply_pan(Scale::Log10, 1.0, 100.0, 0.25);
+        let (lo2, hi2) = apply_pan(Scale::Log10, lo, hi, -0.25);
         assert!(
             (lo2 - 1.0).abs() <= 1e-9 && (hi2 - 100.0).abs() <= 1e-9,
             "{lo2} {hi2}"
@@ -2218,14 +2969,31 @@ mod tests {
     }
 
     #[test]
-    fn apply_pan_log_nonpositive_min_falls_back_to_linear() {
-        // Boundary: a non-positive min on a log axis takes silx's linear branch.
-        let (lo, hi) = apply_pan(-1.0, 10.0, 0.1, true);
-        // Linear offset: 0.1 * (10 - -1) = 1.1.
-        assert!(
-            (lo - 0.1).abs() <= 1e-12 && (hi - 11.1).abs() <= 1e-12,
-            "{lo} {hi}"
-        );
+    fn apply_pan_log_nonpositive_min_keeps_range() {
+        // silx `applyPan`: a result invalid on the scale keeps the old range.
+        assert_eq!(apply_pan(Scale::Log10, -1.0, 10.0, 0.1), (-1.0, 10.0));
+    }
+
+    #[test]
+    fn apply_pan_asinh_offsets_in_asinh_space() {
+        // Expected values from silx `applyPan("asinh", ...)`.
+        let (lo, hi) = apply_pan(Scale::Asinh, -100.0, 100.0, 0.1);
+        assert!((lo - -34.65072192827356).abs() < 1e-9, "{lo}");
+        assert!((hi - 288.5477707810609).abs() < 1e-9, "{hi}");
+        let (lo, hi) = apply_pan(Scale::Asinh, 1.0, 50.0, -0.25);
+        assert!((lo - -0.04962089948562443).abs() < 1e-9, "{lo}");
+        assert!((hi - 19.697764252240137).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
+    fn drag_pan_asinh_moves_in_asinh_space() {
+        // silx `Pan._axisDrag`: dragging 10 px right of a 100 px axis spanning
+        // [-100, 100] (asinh) subtracts the scaled delta; reference computed with
+        // silx `axis_scale.apply/revert`.
+        let t = pan_transform(Scale::Asinh, Scale::Linear);
+        let (x0, x1, _, _) = pan((-100.0, 100.0, 0.0, 1.0), &t, Vec2::new(10.0, 0.0));
+        assert!((x0 - -288.54777078).abs() < 1e-6, "{x0}");
+        assert!((x1 - 34.65072193).abs() < 1e-6, "{x1}");
     }
 
     #[test]
@@ -2264,45 +3032,63 @@ mod tests {
     /// user gesture.
     #[test]
     fn wheel_enabled_axes_follows_silx_modifier_override() {
+        let none = EnabledAxes::new(false, false, false);
+        let all = EnabledAxes::default();
         // Keep-aspect wins over every flag and every modifier.
-        assert_eq!(
-            wheel_enabled_axes(true, false, false, false, false),
-            (true, true)
-        );
-        assert_eq!(
-            wheel_enabled_axes(true, true, false, false, false),
-            (true, true)
-        );
+        assert_eq!(wheel_enabled_axes(true, false, false, none), all);
+        assert_eq!(wheel_enabled_axes(true, true, false, none), all);
 
         // No modifier: the per-axis zoom flags apply verbatim.
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, true, true),
-            (true, true)
-        );
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, true, false),
-            (true, false)
-        );
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, false, false),
-            (false, false),
-            "both disabled: the wheel does not zoom"
-        );
+        assert_eq!(wheel_enabled_axes(false, false, false, all), all);
+        let flags = EnabledAxes::new(true, false, true);
+        assert_eq!(wheel_enabled_axes(false, false, false, flags), flags);
+        assert!(wheel_enabled_axes(false, false, false, none).is_disabled());
 
-        // Alt zooms X only, Shift zooms Y (and Y2) only — overriding the flags,
-        // so a disabled axis still zooms when its chord is held.
+        // Alt zooms X only, Shift zooms Y and Y2 only, overriding the flags.
         assert_eq!(
-            wheel_enabled_axes(false, false, true, false, true),
-            (true, false)
+            wheel_enabled_axes(false, false, true, EnabledAxes::new(false, true, true)),
+            EnabledAxes::new(true, false, false)
         );
         assert_eq!(
-            wheel_enabled_axes(false, true, false, true, false),
-            (false, true)
+            wheel_enabled_axes(false, true, false, EnabledAxes::new(true, false, false)),
+            EnabledAxes::new(false, true, true)
         );
-        // Both chords together zoom both axes.
+        // Both chords together zoom every axis.
+        assert_eq!(wheel_enabled_axes(false, true, true, none), all);
+    }
+
+    #[test]
+    fn zoomed_area_follows_silx_area_zoom_enabled_axes() {
+        let plot = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 50.0));
+        let (a, b) = (Pos2::new(20.0, 10.0), Pos2::new(40.0, 30.0));
+        let raw = Rect::from_two_pos(a, b);
+        let area = |axes, y2_visible| zoomed_area(a, b, plot, false, axes, y2_visible);
+        assert_eq!(area(EnabledAxes::default(), true), raw);
+        // X off spans the plot width.
+        let x_off = EnabledAxes::new(false, true, true);
         assert_eq!(
-            wheel_enabled_axes(false, true, true, false, false),
-            (true, true)
+            area(x_off, false),
+            Rect::from_x_y_ranges(plot.x_range(), raw.y_range())
+        );
+        // Right axis shown and off: the left-axis area is full height.
+        let y2_off = EnabledAxes::new(true, true, false);
+        assert_eq!(
+            area(y2_off, true),
+            Rect::from_x_y_ranges(raw.x_range(), plot.y_range())
+        );
+        // Right axis hidden: its flag does not matter.
+        assert_eq!(area(y2_off, false), raw);
+        // Left Y off is full height whatever the right axis does.
+        let y_off = EnabledAxes::new(true, false, true);
+        assert_eq!(
+            area(y_off, false),
+            Rect::from_x_y_ranges(raw.x_range(), plot.y_range())
+        );
+        // Keep-aspect ignores the flags and widens to the plot ratio (2:1).
+        let kept = zoomed_area(a, b, plot, true, x_off, true);
+        assert!(
+            (kept.width() / kept.height() - 2.0).abs() < 1e-5,
+            "{kept:?}"
         );
     }
 
@@ -2354,8 +3140,45 @@ mod tests {
         Transform::new(0.0, 10.0, 0.0, 10.0, area_100())
     }
 
+    /// An event whose view shows `(x, y)` at pixel `(10x, 10y)`; polygon tests
+    /// pass a `pixel` that agrees with it.
     fn di(data: (f64, f64), pixel: (f32, f32)) -> DrawInput {
-        DrawInput { data, pixel }
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+        let mut view = Transform::new(0.0, 100.0, 0.0, 100.0, area);
+        view.y.inverted = true;
+        DrawInput {
+            data,
+            pixel,
+            view,
+            pixel_ratio: 1.0,
+        }
+    }
+
+    #[test]
+    fn two_point_shapes_finish_on_the_second_click_not_the_first() {
+        // silx Select2Points: a press+release with no move leaves the Start state
+        // for Select without finishing; the next release ends the shape.
+        for mode in [DrawMode::Rectangle, DrawMode::Line, DrawMode::Ellipse] {
+            let mut s = DrawState::new(mode);
+            let a = di((2.0, 2.0), (20.0, 80.0));
+            let b = di((6.0, 7.0), (60.0, 30.0));
+            assert!(s.on_press(a).is_none());
+            assert!(
+                !matches!(s.on_release(a), Some(DrawEvent::Finished { .. })),
+                "{mode:?}: first click must not finish"
+            );
+            assert!(s.is_active(), "{mode:?}: still drawing after one click");
+            assert!(
+                s.on_move(b).is_some(),
+                "{mode:?}: preview follows the cursor"
+            );
+            assert!(s.on_press(b).is_none(), "{mode:?}: second press is ignored");
+            assert!(
+                matches!(s.on_release(b), Some(DrawEvent::Finished { .. })),
+                "{mode:?}: second click finishes"
+            );
+            assert!(!s.is_active());
+        }
     }
 
     #[test]
@@ -2398,6 +3221,7 @@ mod tests {
     fn line_two_point_endpoints() {
         let mut s = DrawState::new(DrawMode::Line);
         s.on_press(di((1.0, 2.0), (10.0, 20.0)));
+        s.on_move(di((3.0, 4.0), (30.0, 40.0)));
         let fin = s
             .on_release(di((3.0, 4.0), (30.0, 40.0)))
             .expect("finished");
@@ -2438,6 +3262,7 @@ mod tests {
         // Through the state machine the finished event carries center + semi-axes.
         let mut s = DrawState::new(DrawMode::Ellipse);
         s.on_press(di(center, (10.0, 20.0)));
+        s.on_move(di(point, (40.0, 60.0)));
         let fin = s.on_release(di(point, (40.0, 60.0))).expect("finished");
         match fin {
             DrawEvent::Finished {
@@ -2512,16 +3337,19 @@ mod tests {
         s.on_release(di((10.0, 0.0), (100.0, 0.0)));
         s.on_release(di((10.0, 10.0), (100.0, 100.0)));
         // Move the cursor near the first point (within 4px) -> snaps to first.
-        s.on_move(di((0.05, 0.05), (2.0, 3.0)));
+        s.on_move(di((0.2, 0.3), (2.0, 3.0)));
         // Release near the first point with >2 points -> closes.
-        let fin = s.on_release(di((0.05, 0.05), (2.0, 3.0))).expect("closed");
+        let fin = s.on_release(di((0.2, 0.3), (2.0, 3.0))).expect("closed");
         match fin {
             DrawEvent::Finished {
                 mode: DrawMode::Polygon,
                 params: DrawParams::Polygon { vertices },
             } => {
-                // Open ring: the three distinct corners, first not duplicated.
-                assert_eq!(vertices, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+                // silx `closePolygon`: the cursor tail becomes the first point.
+                assert_eq!(
+                    vertices,
+                    vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)]
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -2545,8 +3373,11 @@ mod tests {
                 mode: DrawMode::Polygon,
                 params: DrawParams::Polygon { vertices },
             } => {
-                // The committed ring (cursor tail dropped), like the snap-close path.
-                assert_eq!(vertices, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+                // Same closed ring as the snap-close path.
+                assert_eq!(
+                    vertices,
+                    vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)]
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -2573,6 +3404,43 @@ mod tests {
     }
 
     #[test]
+    fn validate_without_a_real_polygon_clears_the_preview_until_the_next_event() {
+        // silx `SelectPolygon.validate` -> `cancel` -> `clearItems`; the state
+        // keeps its points, which the next move draws again.
+        let mut s = DrawState::new(DrawMode::Polygon);
+        s.on_press(di((0.0, 0.0), (0.0, 0.0)));
+        assert!(s.validate().is_none());
+        assert!(s.is_active());
+        assert!(s.preview().is_none());
+        s.on_move(di((10.0, 0.0), (100.0, 0.0)));
+        assert_eq!(s.preview(), Some(vec![(0.0, 0.0), (10.0, 0.0)]));
+        // A release redraws it too.
+        assert!(s.validate().is_none());
+        s.on_release(di((10.0, 0.0), (100.0, 0.0)));
+        assert_eq!(s.preview().map(|p| p.len()), Some(3));
+    }
+
+    #[test]
+    fn polygon_vertices_are_picked_where_the_current_view_shows_them() {
+        // silx tests the first-point marker and `dataToPixel(points[-2])` in the
+        // view of the event, so a zoom mid-polygon moves both targets.
+        let before = Transform::new(0.0, 100.0, 0.0, 100.0, area_100());
+        let after = Transform::new(0.0, 50.0, 0.0, 50.0, area_100());
+        let at = |view: &Transform, x, y| DrawInput::from_pixel(view, view.data_to_pixel(x, y));
+        let mut s = DrawState::new(DrawMode::Polygon);
+        s.on_press(at(&before, 10.0, 10.0));
+        s.on_release(at(&before, 30.0, 10.0));
+        s.on_release(at(&before, 30.0, 30.0));
+        let len = s.preview().unwrap().len();
+        // 2 px from the previous vertex in the zoomed view: replaced.
+        s.on_release(at(&after, 31.0, 30.0));
+        assert_eq!(s.preview().unwrap().len(), len);
+        // On the first vertex as the zoomed view shows it: closes.
+        let ev = s.on_release(at(&after, 10.0, 10.0));
+        assert!(matches!(ev, Some(DrawEvent::Finished { .. })), "{ev:?}");
+    }
+
+    #[test]
     fn polygon_does_not_close_with_two_points() {
         // Boundary: a release near the first point but with only the seed pair
         // (len == 2, no appended vertex) must NOT close (silx len > 2 gate).
@@ -2583,6 +3451,33 @@ mod tests {
         let ev = s.on_release(di((0.0, 0.0), (0.0, 0.0))).expect("progress");
         assert!(matches!(ev, DrawEvent::InProgress { .. }));
         assert!(s.is_active());
+    }
+
+    #[test]
+    fn polygon_close_uses_marker_pick_offset_and_append_uses_drag_threshold() {
+        // silx closes when the release picks the first-point marker
+        // (BackendOpenGL._PICK_OFFSET = 3 px, inclusive), and appends a vertex
+        // when either axis is >= DRAG_THRESHOLD_DIST (4 px) from the previous.
+        let build = || {
+            let mut s = DrawState::new(DrawMode::Polygon);
+            s.on_press(di((0.0, 0.0), (0.0, 0.0)));
+            s.on_release(di((10.0, 0.0), (100.0, 0.0)));
+            s.on_release(di((20.0, 5.0), (200.0, 50.0)));
+            s
+        };
+        // 3 px from the first point: picked -> closes.
+        let mut s = build();
+        let ev = s.on_release(di((0.3, 0.3), (3.0, 3.0))).expect("event");
+        assert!(matches!(ev, DrawEvent::Finished { .. }), "{ev:?}");
+        // 4 px from the first point: not picked -> keeps drawing.
+        let mut s = build();
+        let ev = s.on_release(di((0.4, 0.0), (4.0, 0.0))).expect("event");
+        assert!(matches!(ev, DrawEvent::InProgress { .. }), "{ev:?}");
+        // Exactly 4 px from the previous vertex appends (>= threshold).
+        let mut s = build();
+        let n = s.preview().unwrap().len();
+        s.on_release(di((20.4, 5.0), (204.0, 50.0)));
+        assert_eq!(s.preview().unwrap().len(), n + 1);
     }
 
     #[test]
@@ -2609,14 +3504,8 @@ mod tests {
     #[test]
     fn freehand_accumulates_and_dedups() {
         let mut s = DrawState::new(DrawMode::FreeHand);
-        // Press seeds the first vertex.
-        assert!(matches!(
-            s.on_press(di((0.0, 0.0), (0.0, 0.0))),
-            Some(DrawEvent::InProgress {
-                mode: DrawMode::FreeHand,
-                ..
-            })
-        ));
+        // Press seeds the first vertex silently.
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
         s.on_move(di((1.0, 1.0), (10.0, 10.0)));
         // Repeated identical point is skipped.
         s.on_move(di((1.0, 1.0), (10.0, 10.0)));
@@ -2658,6 +3547,112 @@ mod tests {
     }
 
     #[test]
+    fn polygon_press_emits_nothing_and_release_reports_the_state_before_it_commits() {
+        // silx SelectPolygon: enterState (first press) notifies nothing; onRelease
+        // notifies via updateSelectionArea *before* it mutates self.points, so
+        // the event still carries the cursor tail from the last move.
+        let mut s = DrawState::new(DrawMode::Polygon);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        s.on_move(di((5.0, 5.0), (50.0, 50.0)));
+        match s.on_release(di((6.0, 6.0), (60.0, 60.0))) {
+            Some(DrawEvent::InProgress { points, .. }) => {
+                assert_eq!(points, vec![(0.0, 0.0), (5.0, 5.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // The release still committed its own vertex.
+        match s.on_move(di((7.0, 7.0), (70.0, 70.0))) {
+            Some(DrawEvent::InProgress { points, .. }) => {
+                assert_eq!(points, vec![(0.0, 0.0), (6.0, 6.0), (7.0, 7.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_point_release_in_the_start_state_reports_progress() {
+        // silx Select2Points: Start.onRelease goes to Select, whose enterState
+        // calls select() -> drawingProgress; the shape is not finished yet.
+        for mode in [DrawMode::Rectangle, DrawMode::Line, DrawMode::Ellipse] {
+            let mut s = DrawState::new(mode);
+            let a = di((2.0, 2.0), (20.0, 80.0));
+            assert!(s.on_press(a).is_none());
+            assert!(
+                matches!(s.on_release(a), Some(DrawEvent::InProgress { .. })),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn freehand_repeated_point_emits_nothing_and_press_alone_is_silent() {
+        // silx SelectFreeLine._processEvent notifies only for a new point (or the
+        // last event); a click is a single finished event, no progress first.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        assert!(s.on_move(di((1.0, 1.0), (10.0, 10.0))).is_some());
+        assert!(s.on_move(di((1.0, 1.0), (10.0, 10.0))).is_none());
+    }
+
+    #[test]
+    fn freehand_first_drag_emits_two_events_like_silx() {
+        // silx ClickOrDrag: beginDrag(press point) then drag(cursor), each a
+        // drawingProgress for a new point.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        let last = s.on_move(di((1.0, 1.0), (10.0, 10.0))).expect("progress");
+        let pts = |e: &DrawEvent| match e {
+            DrawEvent::InProgress { points, .. } => points.clone(),
+            other => panic!("{other:?}"),
+        };
+        let before = s.take_preceding();
+        assert_eq!(
+            before.iter().map(pts).collect::<Vec<_>>(),
+            vec![vec![(0.0, 0.0)]]
+        );
+        assert_eq!(pts(&last), vec![(0.0, 0.0), (1.0, 1.0)]);
+        // Later moves carry one event.
+        assert!(s.on_move(di((2.0, 0.0), (20.0, 0.0))).is_some());
+        assert!(s.take_preceding().is_empty());
+    }
+
+    #[test]
+    fn freehand_click_finishes_with_the_release_point_only() {
+        // silx SelectFreeLine.click -> _processEvent(release, isLast): the press
+        // point is never recorded for a click, only for a drag (beginDrag).
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        let done = s.on_release(di((0.1, 0.0), (2.0, 0.0))).expect("finished");
+        match done {
+            DrawEvent::Finished {
+                params: DrawParams::FreeHand { vertices },
+                ..
+            } => assert_eq!(vertices, vec![(0.1, 0.0)]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn freehand_waits_for_the_five_pixel_drag_threshold() {
+        // silx ClickOrDrag: moves under 5 px from the press are silent and add
+        // no vertex; the first move at >= 5 px begins the drag.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        assert!(s.on_move(di((0.1, 0.0), (4.0, 2.0))).is_none());
+        assert!(s.take_preceding().is_empty());
+        let last = s.on_move(di((0.2, 0.0), (5.0, 0.0))).expect("progress");
+        assert_eq!(s.take_preceding().len(), 1);
+        match last {
+            DrawEvent::InProgress { points, .. } => {
+                assert_eq!(points, vec![(0.0, 0.0), (0.2, 0.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Once begun, a move that returns inside the 5 px circle still counts.
+        assert!(s.on_move(di((0.05, 0.0), (1.0, 0.0))).is_some());
+    }
+
+    #[test]
     fn cancel_drops_in_progress_draw() {
         let mut s = DrawState::new(DrawMode::Polygon);
         s.on_press(di((0.0, 0.0), (0.0, 0.0)));
@@ -2680,36 +3675,89 @@ mod tests {
         assert_eq!(FillMode::default(), FillMode::Hatch);
         let s = SelectionStyle::default();
         assert_eq!(s.fill, FillMode::Hatch);
+        // silx setInteractiveMode(color="black"): opaque.
+        assert_eq!(s.color, egui::Color32::BLACK);
         let s = SelectionStyle::new(FillMode::Solid, egui::Color32::RED);
         assert_eq!(s.fill, FillMode::Solid);
         assert_eq!(s.color, egui::Color32::RED);
     }
 
     #[test]
-    fn hatch_lines_cover_rect() {
-        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(40.0, 40.0));
-        let lines = hatch_lines(rect, 10.0);
-        // Diagonal lines spanning a 40x40 box at 10px spacing produce several
-        // segments, each with both endpoints on the rect boundary.
-        assert!(!lines.is_empty());
-        for (a, b) in &lines {
-            assert!(rect.contains(*a) && rect.contains(*b), "{a:?} {b:?}");
-            // Slope +1 within tolerance (segment is a 45-degree line).
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            assert!((dx.abs() - dy.abs()).abs() <= 1e-3, "dx={dx} dy={dy}");
+    fn hatch_segments_are_slash_lines_on_the_step_grid() {
+        // silx `FilledShape2D` hatch: fragments with mod(x - y_up, step) == 0,
+        // i.e. "/" diagonals; in y-down coordinates x + y is a step multiple.
+        let sq = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&sq, 10.0, 0.0);
+        assert!(!segs.is_empty());
+        for (a, b) in &segs {
+            for p in [a, b] {
+                let c = (p.x + p.y) / 10.0;
+                assert!((c - c.round()).abs() < 1e-4, "{p:?} off the grid");
+                assert!(p.x >= -1e-4 && p.x <= 40.0001 && p.y >= -1e-4 && p.y <= 40.0001);
+            }
+            assert!(
+                (b.x - a.x + b.y - a.y).abs() < 1e-4,
+                "{a:?} {b:?} not a '/'"
+            );
         }
     }
 
     #[test]
-    fn hatch_lines_degenerate_inputs_empty() {
-        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(40.0, 40.0));
-        // Non-positive spacing -> no lines.
-        assert!(hatch_lines(rect, 0.0).is_empty());
-        assert!(hatch_lines(rect, -5.0).is_empty());
-        // Degenerate rect -> no lines.
-        let zero = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.0, 0.0));
-        assert!(hatch_lines(zero, 10.0).is_empty());
+    fn hatch_segments_follow_the_polygon_not_its_bbox() {
+        // An L: the notch (x > 20 and y > 20) must stay unhatched.
+        let l = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 20.0),
+            pos2(20.0, 20.0),
+            pos2(20.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&l, 4.0, 0.0);
+        assert!(!segs.is_empty());
+        for (a, b) in &segs {
+            let m = pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            assert!(
+                !(m.x > 20.0 + 1e-3 && m.y > 20.0 + 1e-3),
+                "{m:?} in the notch"
+            );
+        }
+    }
+
+    #[test]
+    fn hatch_segments_lines_sit_at_the_phase() {
+        let sq = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(40.0, 0.0),
+            Pos2::new(40.0, 40.0),
+            Pos2::new(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&sq, 10.0, 3.0);
+        assert!(!segs.is_empty());
+        for (a, b) in segs {
+            for p in [a, b] {
+                let c = (p.x + p.y - 3.0) / 10.0;
+                assert!((c - c.round()).abs() < 1e-4, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hatch_segments_degenerate_inputs_empty() {
+        let sq = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        assert!(hatch_segments(&sq, 0.0, 0.0).is_empty());
+        assert!(hatch_segments(&sq, -5.0, 0.0).is_empty());
+        assert!(hatch_segments(&sq[..2], 10.0, 0.0).is_empty());
     }
 
     #[test]
@@ -2827,23 +3875,15 @@ mod tests {
 
     #[test]
     fn mouse_button_maps_from_egui() {
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Primary),
-            MouseButton::Left
-        );
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Middle),
-            MouseButton::Middle
-        );
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Secondary),
-            MouseButton::Right
-        );
-        // egui's extra buttons collapse to Right (silx has only three buttons).
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Extra1),
-            MouseButton::Right
-        );
+        for (egui, silx) in [
+            (egui::PointerButton::Primary, Some(MouseButton::Left)),
+            (egui::PointerButton::Middle, Some(MouseButton::Middle)),
+            (egui::PointerButton::Secondary, Some(MouseButton::Right)),
+            (egui::PointerButton::Extra1, None),
+            (egui::PointerButton::Extra2, None),
+        ] {
+            assert_eq!(MouseButton::from_egui(egui), silx);
+        }
     }
 
     #[test]
@@ -2896,21 +3936,15 @@ mod tests {
 
     #[test]
     fn limits_changed_carries_ranges() {
-        let ev = PlotPointerEvent::limits_changed((0.0, 10.0), (1.0, 5.0), Some((2.0, 8.0)));
+        let ev = PlotPointerEvent::limits_changed((0.0, 10.0), (1.0, 5.0), (2.0, 8.0));
         assert_eq!(
             ev,
             PlotPointerEvent::LimitsChanged {
                 x: (0.0, 10.0),
                 y: (1.0, 5.0),
-                y2: Some((2.0, 8.0)),
+                y2: (2.0, 8.0),
             }
         );
-        // No y2 axis -> None.
-        let ev = PlotPointerEvent::limits_changed((0.0, 10.0), (1.0, 5.0), None);
-        assert!(matches!(
-            ev,
-            PlotPointerEvent::LimitsChanged { y2: None, .. }
-        ));
     }
 
     #[test]
@@ -2973,6 +4007,26 @@ mod tests {
     }
 
     #[test]
+    fn clamp_axis_expands_spans_too_narrow_to_project() {
+        // Boundary: a linear span of exactly FLOAT32_MINPOS is kept.
+        assert_eq!(
+            clamp_axis_limits(0.0, FLOAT32_MINPOS, false),
+            (0.0, FLOAT32_MINPOS)
+        );
+        // Below it, unequal bounds expand by 10% about their middle.
+        let (lo, hi) = clamp_axis_limits(1e-30, 1e-30 + 1e-39, false);
+        assert!(
+            (lo / 0.9e-30 - 1.0).abs() < 1e-8 && (hi / 1.1e-30 - 1.0).abs() < 1e-8,
+            "{lo},{hi}"
+        );
+        // A middle whose 10% is itself too narrow expands as 0.
+        assert_eq!(clamp_axis_limits(1e-300, 2e-300, false), (-0.1, 0.1));
+        // On a log axis the span is measured in log10, so a tiny but wide-ratio
+        // range is kept.
+        assert_eq!(clamp_axis_limits(1.2e-38, 2e-38, true), (1.2e-38, 2e-38));
+    }
+
+    #[test]
     fn clamp_axis_nan_falls_to_lower_bound() {
         // Boundary: a NaN bound maps to the lower bound, keeping the range finite.
         let (lo, hi) = clamp_axis_limits(f64::NAN, 5.0, false);
@@ -3009,6 +4063,16 @@ mod tests {
         );
         // Outside the data area maps outside the image.
         assert!(image_index(&t, (0.0, 0.0), (1.0, 1.0), (10, 10), pos2(-5.0, 50.0)).is_none());
+        // A negative scale puts pixel 0 at the origin's high side.
+        assert_eq!(
+            image_index(&t, (10.0, 10.0), (-1.0, -1.0), (10, 10), pos2(5.0, 95.0)),
+            Some((9, 9))
+        );
+        assert_eq!(
+            image_index(&t, (10.0, 0.0), (-1.0, 1.0), (10, 10), pos2(15.0, 95.0)),
+            Some((8, 0))
+        );
+        assert!(image_index(&t, (0.0, 0.0), (0.0, 1.0), (10, 10), pos2(5.0, 95.0)).is_none());
     }
 
     #[test]
@@ -3020,12 +4084,15 @@ mod tests {
         // Free point moves in both -> SizeAll.
         let p = Marker::point(1.0, 2.0);
         assert_eq!(marker_cursor(&p), CursorShape::SizeAll);
-        // Point + Horizontal constraint pins X, leaving Y free -> SizeVer.
-        let ph = Marker::point(1.0, 2.0).with_constraint(MarkerConstraint::Horizontal);
-        assert_eq!(marker_cursor(&ph), CursorShape::SizeVer);
-        // Point + Vertical constraint pins Y, leaving X free -> SizeHor.
-        let pv = Marker::point(1.0, 2.0).with_constraint(MarkerConstraint::Vertical);
-        assert_eq!(marker_cursor(&pv), CursorShape::SizeHor);
+        // silx `_setCursorForMarker` looks at the marker class only, so a
+        // constrained point keeps the all-direction cursor.
+        for c in [
+            crate::core::marker::MarkerConstraint::Horizontal,
+            crate::core::marker::MarkerConstraint::Vertical,
+        ] {
+            let m = Marker::point(1.0, 2.0).with_constraint(c.clone());
+            assert_eq!(marker_cursor(&m), CursorShape::SizeAll, "{c:?}");
+        }
     }
 
     #[test]
@@ -3069,7 +4136,7 @@ mod tests {
         use DrawMode as D;
         use RoiDrawKind as K;
         assert_eq!(roi_draw_mode(K::Rect), D::Rectangle);
-        assert_eq!(roi_draw_mode(K::Ellipse), D::Ellipse);
+        assert_eq!(roi_draw_mode(K::Ellipse), D::Line);
         assert_eq!(roi_draw_mode(K::Polygon), D::Polygon);
         assert_eq!(roi_draw_mode(K::Point), D::Point);
         assert_eq!(roi_draw_mode(K::Cross), D::Point);
@@ -3140,8 +4207,10 @@ mod tests {
 
     #[test]
     fn roi_from_draw_polygon() {
+        // The finished ring repeats the first point; silx drops it
+        // (`setFirstShapePoints(points[:-1])`).
         let p = DrawParams::Polygon {
-            vertices: vec![(0.0, 0.0), (4.0, 0.0), (4.0, 4.0)],
+            vertices: vec![(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 0.0)],
         };
         assert_eq!(
             roi_from_draw(RoiDrawKind::Polygon, &p),
@@ -3171,17 +4240,31 @@ mod tests {
     }
 
     #[test]
-    fn roi_from_draw_ellipse_radii_are_semi_axes() {
-        let p = DrawParams::Ellipse {
-            center: (1.0, 2.0),
-            semi_axes: (4.0, 2.5),
+    fn roi_from_draw_ellipse_is_a_circle_along_the_dragged_ray() {
+        // silx `EllipseROI._setRay`: radii = |p1 - p0| twice, orientation =
+        // the ray angle in [0, 2π[ (a ray pointing down is 3π/2).
+        let down = DrawParams::Line {
+            start: (1.0, 2.0),
+            end: (1.0, -1.0),
         };
         assert_eq!(
-            roi_from_draw(RoiDrawKind::Ellipse, &p),
+            roi_from_draw(RoiDrawKind::Ellipse, &down),
             Some(Roi::Ellipse {
                 center: (1.0, 2.0),
-                radii: (4.0, 2.5),
-                orientation: 0.0,
+                radii: (3.0, 3.0),
+                orientation: 1.5 * std::f64::consts::PI,
+            })
+        );
+        let back = DrawParams::Line {
+            start: (0.0, 0.0),
+            end: (-2.0, 0.0),
+        };
+        assert_eq!(
+            roi_from_draw(RoiDrawKind::Ellipse, &back),
+            Some(Roi::Ellipse {
+                center: (0.0, 0.0),
+                radii: (2.0, 2.0),
+                orientation: std::f64::consts::PI,
             })
         );
     }
@@ -3280,13 +4363,13 @@ mod tests {
             end: (4.0, 0.0),
         };
         match roi_from_draw(RoiDrawKind::Arc, &p).expect("arc") {
-            Roi::Arc {
+            Roi::Arc(ArcGeometry::Circle {
                 center,
                 radius,
                 weight,
                 start_angle,
                 end_angle,
-            } => {
+            }) => {
                 assert!((center.0 - 2.0).abs() <= 1e-9, "cx={}", center.0);
                 assert!(
                     (center.1 - (-0.9632309002009949)).abs() <= 1e-9,
@@ -3319,13 +4402,13 @@ mod tests {
         // zero-thickness arc, center origin, radius 1, swept 0 -> pi through the
         // mid at pi/2 (silx _createGeometryFromControlPoints general branch).
         match arc_from_three_points((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), 0.0) {
-            Roi::Arc {
+            Roi::Arc(ArcGeometry::Circle {
                 center,
                 radius,
                 weight,
                 start_angle,
                 end_angle,
-            } => {
+            }) => {
                 assert!(
                     center.0.abs() <= 1e-9 && center.1.abs() <= 1e-9,
                     "{center:?}"
@@ -3347,13 +4430,13 @@ mod tests {
         // start == end -> silx closed-circle branch: center at (start+mid)/2,
         // full 2pi sweep.
         match arc_from_three_points((2.0, 0.0), (-2.0, 0.0), (2.0, 0.0), 0.0) {
-            Roi::Arc {
+            Roi::Arc(ArcGeometry::Circle {
                 center,
                 radius,
                 start_angle,
                 end_angle,
                 ..
-            } => {
+            }) => {
                 assert!(
                     center.0.abs() <= 1e-9 && center.1.abs() <= 1e-9,
                     "{center:?}"
@@ -3370,22 +4453,71 @@ mod tests {
     }
 
     #[test]
-    fn arc_from_three_points_collinear_degenerates() {
-        // Collinear triple -> silx makes a center-less rect; Roi::Arc can't hold
-        // that, so it degenerates to a zero-radius arc at the start-end midpoint.
-        match arc_from_three_points((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), 0.5) {
-            Roi::Arc {
-                center,
-                radius,
-                weight,
-                ..
-            } => {
-                assert_eq!(center, (1.0, 0.0));
-                assert_eq!(radius, 0.0);
-                assert_eq!(weight, 0.0);
-            }
-            other => panic!("{other:?}"),
+    fn polygon_center_handle_moves_when_the_vertex_drag_ends() {
+        let mut m = ManagedRoi::new(Roi::Polygon {
+            vertices: vec![(1.0, 1.0), (3.0, 1.0), (2.0, 3.0)],
+        });
+        let center = |m: &ManagedRoi| m.handles().last().unwrap().pos;
+        let t = pick_transform();
+        for to in [(5.0, 1.0), (7.0, 1.0)] {
+            roi_apply_edge_drag(&mut m, None, &t, RoiEdge::Vertex(1), to, false);
+            assert_eq!(center(&m), [2.0, 2.0]);
         }
+        // The handle is picked where it is drawn.
+        assert_eq!(
+            roi_grab_at(
+                std::slice::from_ref(&m),
+                &t,
+                t.data_to_pixel(2.0, 2.0),
+                |_| true
+            ),
+            Some((0, RoiGrab::Translate))
+        );
+        assert!(!roi_finish_edge_drag(&mut m, RoiEdge::Vertex(1)));
+        assert_eq!(center(&m), [4.0, 2.0]);
+    }
+
+    #[test]
+    fn arc_from_three_points_collinear_makes_a_straight_band() {
+        // silx `_ArcGeometry.createRect`: the band of full weight along the line.
+        let band = arc_from_three_points((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), 0.5);
+        assert_eq!(
+            band,
+            Roi::Arc(ArcGeometry::Rect {
+                start: (0.0, 0.0),
+                end: (2.0, 0.0),
+                weight: 0.5,
+            })
+        );
+        let at: Vec<[f64; 2]> = band.handles().iter().map(|h| h.pos).collect();
+        // Mid, weight (silx normal (dy, -dx)), start, end, translate.
+        let expected = [
+            [1.0, 0.0],
+            [1.0, -0.25],
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [1.32, 0.0],
+        ];
+        assert_eq!(at.len(), expected.len(), "{at:?}");
+        for (got, want) in at.iter().zip(expected) {
+            assert!((got[0] - want[0]).hypot(got[1] - want[1]) < 1e-9, "{at:?}");
+        }
+        assert!(band.contains((1.9, 0.2)) && band.contains((0.1, -0.2)));
+        assert!(!band.contains((1.0, 0.3)) && !band.contains((2.1, 0.0)));
+    }
+
+    #[test]
+    fn arc_three_point_drag_goes_straight_and_back() {
+        let arc = arc_from_three_points((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), 0.4);
+        let straight = arc_three_point_drag(&arc, ArcControlPoint::Mid, (0.0, 0.0));
+        assert!(straight.contains((0.5, 0.1)), "{straight:?}");
+        let (_, mid, _) = arc_control_points(&straight).unwrap();
+        assert!(mid.0.hypot(mid.1) < 1e-9, "{mid:?}");
+        let bent = arc_three_point_drag(&straight, ArcControlPoint::Mid, (0.0, 1.0));
+        assert!(
+            bent.contains((0.0, 1.0)) && !bent.contains((0.5, 0.0)),
+            "{bent:?}"
+        );
     }
 
     #[test]
@@ -3396,12 +4528,12 @@ mod tests {
         // through (1,0),(0,2),(-1,0): center (0, 0.75), radius 1.25.
         let reshaped = arc_three_point_drag(&arc, ArcControlPoint::Mid, (0.0, 2.0));
         match reshaped {
-            Roi::Arc {
+            Roi::Arc(ArcGeometry::Circle {
                 center,
                 radius,
                 weight,
                 ..
-            } => {
+            }) => {
                 assert!(center.0.abs() <= 1e-9, "cx={}", center.0);
                 assert!((center.1 - 0.75).abs() <= 1e-9, "cy={}", center.1);
                 assert!((radius - 1.25).abs() <= 1e-9, "r={radius}");
@@ -3475,16 +4607,35 @@ mod tests {
         })];
         // Near the left edge -> Edge(Left).
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(21.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(21.0, 50.0), |_| true),
             Some((0, RoiGrab::Edge(RoiEdge::Left)))
         );
         // Inside the body, away from any edge -> Translate.
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(50.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(50.0, 50.0), |_| true),
             Some((0, RoiGrab::Translate))
         );
         // Fully outside the shape -> None.
-        assert_eq!(roi_grab_at(&rois, &t, pos2(95.0, 95.0), 4.0), None);
+        assert_eq!(roi_grab_at(&rois, &t, pos2(95.0, 95.0), |_| true), None);
+    }
+
+    #[test]
+    fn roi_grab_at_takes_the_translate_handle_outside_the_shape() {
+        let t = pick_transform();
+        // The centre (5,5) of a ring is outside it; its "+" handle moves it.
+        for mode in [
+            RoiInteractionMode::ArcThreePoint,
+            RoiInteractionMode::ArcPolar,
+            RoiInteractionMode::ArcTranslation,
+        ] {
+            let rois = vec![managed_arc(mode)];
+            assert!(!rois[0].roi.contains((5.0, 5.0)));
+            assert_eq!(
+                roi_grab_at(&rois, &t, pos2(52.0, 50.0), |_| true),
+                Some((0, RoiGrab::Translate)),
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
@@ -3504,7 +4655,7 @@ mod tests {
         ];
         // Cursor at data (5,5) -> pixel (50,50): inside both, away from edges.
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(50.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(50.0, 50.0), |_| true),
             Some((1, RoiGrab::Translate))
         );
     }
@@ -3527,18 +4678,18 @@ mod tests {
         ];
         rois[1].visible = false;
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(50.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(50.0, 50.0), |_| true),
             Some((0, RoiGrab::Translate))
         );
         // Near the hidden rect's left edge (data x=2 -> px 20): no edge grab.
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(21.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(21.0, 50.0), |_| true),
             Some((0, RoiGrab::Translate)),
             "a hidden ROI's handles must not grab"
         );
         // Hide both: nothing grabs anywhere.
         rois[0].visible = false;
-        assert_eq!(roi_grab_at(&rois, &t, pos2(50.0, 50.0), 4.0), None);
+        assert_eq!(roi_grab_at(&rois, &t, pos2(50.0, 50.0), |_| true), None);
     }
 
     // --- Arc ThreePointMode vs PolarMode handle dispatch (rows 1180/1184) ---
@@ -3547,15 +4698,188 @@ mod tests {
     /// sweeping 0..π — control points (7,5)/(5,7)/(3,5), polar weight handle at
     /// (5,8). `new` seeds the silx default ThreePointMode; `mode` overrides it.
     fn managed_arc(mode: RoiInteractionMode) -> ManagedRoi {
-        let mut m = ManagedRoi::new(Roi::Arc {
+        let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
             center: (5.0, 5.0),
             radius: 2.0,
             weight: 2.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::PI,
-        });
+        }));
         assert!(m.set_interaction_mode(mode));
         m
+    }
+
+    #[test]
+    fn roi_apply_edge_drag_three_point_weight_handle_sets_the_weight() {
+        let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
+        // Distance 3.5 from the centre along the mid angle: weight 2·1.5.
+        roi_apply_edge_drag(
+            &mut m,
+            None,
+            &pick_transform(),
+            RoiEdge::Vertex(3),
+            (6.0, 8.5),
+            false,
+        );
+        match m.roi {
+            Roi::Arc(ArcGeometry::Circle {
+                center,
+                radius,
+                weight,
+                ..
+            }) => {
+                assert_eq!((center, radius), ((5.0, 5.0), 2.0));
+                assert!((weight - 3.0).abs() < 1e-9, "weight {weight}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn arc_three_point_drag_mid_of_a_closed_arc_keeps_the_center() {
+        let closed = Roi::Arc(ArcGeometry::Circle {
+            center: (5.0, 5.0),
+            radius: 2.0,
+            weight: 1.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
+        });
+        assert_eq!(
+            arc_three_point_drag(&closed, ArcControlPoint::Mid, (2.0, 9.0)),
+            Roi::Arc(ArcGeometry::Circle {
+                center: (5.0, 5.0),
+                radius: 5.0,
+                weight: 1.0,
+                start_angle: 0.0,
+                end_angle: std::f64::consts::TAU,
+            })
+        );
+    }
+
+    #[test]
+    fn roi_apply_edge_drag_three_point_keeps_the_other_press_points() {
+        let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
+        let press = arc_control_points(&m.roi);
+        roi_apply_edge_drag(
+            &mut m,
+            press,
+            &pick_transform(),
+            RoiEdge::Vertex(0),
+            (8.0, 6.0),
+            false,
+        );
+        roi_apply_edge_drag(
+            &mut m,
+            press,
+            &pick_transform(),
+            RoiEdge::Vertex(0),
+            (7.0, 3.0),
+            false,
+        );
+        // The arc still passes through the mid and end of the press.
+        let Roi::Arc(ArcGeometry::Circle { center, radius, .. }) = m.roi else {
+            panic!("not an arc");
+        };
+        for p in [(7.0, 3.0), (5.0, 7.0), (3.0, 5.0)] {
+            let d = (p.0 - center.0).hypot(p.1 - center.1);
+            assert!((d - radius).abs() < 1e-9, "{p:?} at {d}, radius {radius}");
+        }
+    }
+
+    /// Whether `m`'s handle at data `at` is drawn and picked there.
+    fn shows_vertex(m: &ManagedRoi, at: (f64, f64), index: usize) -> bool {
+        use crate::test_util::HeadlessRun;
+        let t = pick_transform();
+        let pixel = t.data_to_pixel(at.0, at.1);
+        let picked = roi_grab_at(std::slice::from_ref(m), &t, pixel, |_| true)
+            == Some((0, RoiGrab::Edge(RoiEdge::Vertex(index))));
+        let style =
+            crate::widget::chrome::Style::new(egui::Color32::WHITE, egui::Color32::BLACK, None);
+        let out = egui::Context::default().run_headless(egui::RawInput::default(), |ui| {
+            crate::widget::chrome::draw_rois(
+                ui.painter(),
+                &t,
+                std::slice::from_ref(m),
+                egui::Color32::RED,
+                &style,
+            );
+        });
+        let drawn = out.shapes.iter().any(|s| match &s.shape {
+            egui::epaint::Shape::Mesh(mesh) => {
+                let bounds = mesh.calc_bounds();
+                bounds.size().max_elem() <= 12.0 && bounds.center().distance(pixel) <= 1.0
+            }
+            _ => false,
+        });
+        assert_eq!(drawn, picked, "handle {index} at {at:?}");
+        drawn
+    }
+
+    #[test]
+    fn three_point_arc_drag_holds_the_handles_until_release() {
+        let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
+        m.editable = true;
+        let t = pick_transform();
+        let press = arc_control_points(&m.roi);
+        let start = RoiEdge::Vertex(0);
+
+        roi_apply_edge_drag(&mut m, press, &t, start, (9.0, 4.0), false);
+        let (_, mid, _) = arc_control_points(&m.roi).unwrap();
+        assert!(shows_vertex(&m, (9.0, 4.0), 0));
+        assert!(shows_vertex(&m, (5.0, 7.0), 1));
+        assert!(shows_vertex(&m, (3.0, 5.0), 2));
+        assert!(!shows_vertex(&m, mid, 1));
+
+        // The arc closes onto the end; the dragged handle stays at the pointer.
+        roi_apply_edge_drag(&mut m, press, &t, start, (3.0, 4.0), false);
+        assert!(shows_vertex(&m, (3.0, 4.0), 0));
+        assert!(shows_vertex(&m, (5.0, 7.0), 1));
+
+        roi_finish_edge_drag(&mut m, start);
+        let (_, mid, _) = arc_control_points(&m.roi).unwrap();
+        assert!(shows_vertex(&m, mid, 1));
+        assert!(!shows_vertex(&m, (3.0, 4.0), 0));
+
+        // silx `withRadius`: a closed arc's mid handle moves every handle.
+        let press = arc_control_points(&m.roi);
+        let mid_edge = RoiEdge::Vertex(1);
+        roi_apply_edge_drag(&mut m, press, &t, mid_edge, (mid.0, mid.1 + 1.0), false);
+        let (_, resized, _) = arc_control_points(&m.roi).unwrap();
+        assert!(shows_vertex(&m, resized, 1));
+    }
+
+    #[test]
+    fn roi_apply_edge_drag_closes_an_arc_whose_ends_meet() {
+        // 10 px per data unit: the dragged end lands 10 px from the other one,
+        // inside silx's 15 px.
+        let t = pick_transform();
+        for (mode, start, end) in [
+            (RoiInteractionMode::ArcThreePoint, 0, 2),
+            (RoiInteractionMode::ArcPolar, 2, 3),
+        ] {
+            for (edge, to) in [(start, (3.0, 4.0)), (end, (7.0, 4.0))] {
+                let mut m = managed_arc(mode);
+                // Polar angles are accumulated, so travel below the center.
+                for step in [(5.0, 3.0), to] {
+                    let press = arc_control_points(&managed_arc(mode).roi);
+                    roi_apply_edge_drag(&mut m, press, &t, RoiEdge::Vertex(edge), step, false);
+                }
+                let Roi::Arc(ArcGeometry::Circle {
+                    center,
+                    radius,
+                    start_angle,
+                    end_angle,
+                    ..
+                }) = m.roi
+                else {
+                    panic!("not an arc");
+                };
+                assert!(
+                    arc_is_closed(start_angle, end_angle),
+                    "{mode:?} {edge}: {start_angle} {end_angle} {center:?} {radius}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3574,20 +4898,23 @@ mod tests {
 
     #[test]
     fn arc_three_point_handles_are_the_control_points() {
-        let arc = Roi::Arc {
+        let arc = Roi::Arc(ArcGeometry::Circle {
             center: (5.0, 5.0),
             radius: 2.0,
             weight: 2.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::PI,
-        };
+        });
         let h = arc_three_point_handles(&arc).expect("arc has three-point handles");
-        assert!(h.iter().all(|h| h.kind == HandleKind::Vertex));
+        assert!(h[..4].iter().all(|h| h.kind == HandleKind::Vertex));
+        assert_eq!(h[4].kind, HandleKind::Translate);
         let near =
             |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
         assert!(near(h[0].pos, [7.0, 5.0]), "start {:?}", h[0].pos);
         assert!(near(h[1].pos, [5.0, 7.0]), "mid {:?}", h[1].pos);
         assert!(near(h[2].pos, [3.0, 5.0]), "end {:?}", h[2].pos);
+        assert!(near(h[3].pos, [5.0, 8.0]), "weight {:?}", h[3].pos);
+        assert!(near(h[4].pos, [5.0, 5.0]), "move {:?}", h[4].pos);
         assert!(
             arc_three_point_handles(&Roi::Rect {
                 x: (0.0, 1.0),
@@ -3603,22 +4930,21 @@ mod tests {
         // Mid control point at data (5,7) -> pixel (50,30).
         let tp = vec![managed_arc(RoiInteractionMode::ArcThreePoint)];
         assert_eq!(
-            roi_grab_at(&tp, &t, pos2(50.0, 30.0), 4.0),
+            roi_grab_at(&tp, &t, pos2(50.0, 30.0), |_| true),
             Some((0, RoiGrab::Edge(RoiEdge::Vertex(1)))),
             "ThreePointMode grabs the mid control point"
         );
-        // The polar weight handle (outer radius, mid angle) at data (5,8) ->
-        // pixel (50,20) is NOT a ThreePoint handle: the cursor falls through to
-        // a body translate.
+        // The weight handle (outer radius, mid angle) at data (5,8) -> pixel
+        // (50,20) is shown in ThreePointMode too.
         assert_eq!(
-            roi_grab_at(&tp, &t, pos2(50.0, 20.0), 4.0),
-            Some((0, RoiGrab::Translate)),
-            "ThreePointMode does not expose the polar weight handle"
+            roi_grab_at(&tp, &t, pos2(50.0, 20.0), |_| true),
+            Some((0, RoiGrab::Edge(RoiEdge::Vertex(3)))),
+            "ThreePointMode grabs the weight handle"
         );
         // PolarMode grabs the weight handle at that same pixel.
         let polar = vec![managed_arc(RoiInteractionMode::ArcPolar)];
         assert_eq!(
-            roi_grab_at(&polar, &t, pos2(50.0, 20.0), 4.0),
+            roi_grab_at(&polar, &t, pos2(50.0, 20.0), |_| true),
             Some((0, RoiGrab::Edge(RoiEdge::Vertex(1)))),
             "PolarMode grabs the polar weight handle"
         );
@@ -3632,7 +4958,15 @@ mod tests {
         // the circumcircle (matching `arc_three_point_drag`).
         let mut tp = managed_arc(RoiInteractionMode::ArcThreePoint);
         let base = tp.roi.clone();
-        roi_apply_edge_drag(&mut tp, RoiEdge::Vertex(1), to);
+        let press = arc_control_points(&tp.roi);
+        roi_apply_edge_drag(
+            &mut tp,
+            press,
+            &pick_transform(),
+            RoiEdge::Vertex(1),
+            to,
+            false,
+        );
         assert_eq!(
             tp.roi,
             arc_three_point_drag(&base, ArcControlPoint::Mid, to),
@@ -3643,7 +4977,14 @@ mod tests {
         // `move_edge` (changes the band thickness, fixed center).
         let mut polar = managed_arc(RoiInteractionMode::ArcPolar);
         let mut expected = polar.roi.clone();
-        roi_apply_edge_drag(&mut polar, RoiEdge::Vertex(1), to);
+        roi_apply_edge_drag(
+            &mut polar,
+            None,
+            &pick_transform(),
+            RoiEdge::Vertex(1),
+            to,
+            false,
+        );
         expected.move_edge(RoiEdge::Vertex(1), to);
         assert_eq!(polar.roi, expected, "PolarMode edits via move_edge");
 

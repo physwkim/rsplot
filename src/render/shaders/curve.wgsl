@@ -6,11 +6,10 @@
 // The points live in a read-only storage buffer; a non-instanced draw of
 // 6 * (segment count) vertices builds two triangles per segment. Offsetting in
 // pixel space (using the data-area viewport size) keeps the width uniform
-// regardless of the data aspect ratio. Each segment is butt-capped here; round
-// joins + round caps are added by `linecaps.wgsl` (an AA disc at every vertex,
-// drawn alongside the line for solid styles). Each quad is expanded by 1 px beyond
-// the nominal half-width; the fragment shader fades alpha smoothly to zero over
-// that outermost pixel, giving analytical sub-pixel AA without MSAA.
+// regardless of the data aspect ratio. Segments have no joins and end as silx's
+// GL_LINE_STRIP segments do (gl_line.wgsl). Each quad is expanded by 1 px beyond
+// the nominal half-width; the fragment shader sets each pixel's alpha from the
+// area the line covers (gl_line.wgsl), giving analytical AA without MSAA.
 //
 // When `use_vertex_color` is set, each quad vertex takes the color of its own
 // endpoint (point `seg` or `seg+1`), so the rasterizer interpolates a gradient
@@ -28,7 +27,6 @@ struct Params {
     color: vec4<f32>,
     gap_color: vec4<f32>,       // dashed-gap fill (premultiplied); used if use_gap_color
     dash_cum: vec4<f32>,        // cumulative dash boundaries; .w = period (0 = solid)
-    axis_log: vec2<f32>,        // 1.0 if that axis is log10, else 0.0
     viewport_px: vec2<f32>,     // data-area size in physical pixels
     half_width_px: f32,         // half the line width, in physical pixels
     use_vertex_color: f32,      // >0.5 to take color from `vcolors` per vertex
@@ -45,28 +43,17 @@ struct Params {
 // is solid (never sampled for the dash test, but the binding must be present).
 @group(0) @binding(3) var<storage, read> arclen: array<f32>;
 
-// 1 / ln(10), to turn the natural log into log10.
-const INV_LN10: f32 = 0.4342944819032518;
-
-// Map a data coordinate to the affine (transformed) space the ortho matrix
-// expects: identity for a linear axis, log10 for a log axis. Must match
-// core::transform::Axis::norm so chrome and shader agree (doc/design.md §4).
-fn apply_scale(p: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(
-        select(p.x, log(p.x) * INV_LN10, params.axis_log.x > 0.5),
-        select(p.y, log(p.y) * INV_LN10, params.axis_log.y > 0.5),
-    );
-}
-
+// The points are already in the axes' scaled space (silx scales curves on
+// the CPU), so the map to clip space is linear.
 fn to_ndc(p: vec2<f32>) -> vec2<f32> {
-    let clip = params.ortho * vec4<f32>(apply_scale(p), 0.0, 1.0);
+    let clip = params.ortho * vec4<f32>(p, 0.0, 1.0);
     return clip.xy / clip.w;
 }
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
-    // Interpolated along the segment between the two endpoint colors.
-    @location(0) color: vec4<f32>,
+    // The two endpoint colors, mixed per fragment by `t`.
+    @location(0) @interpolate(flat) color0: vec4<f32>,
     // Cumulative pixel arc length, interpolated along the segment for dashing.
     @location(1) arc: f32,
     // Signed perpendicular distance from the segment centre, in pixels.
@@ -74,6 +61,12 @@ struct VsOut {
     // accommodate the AA feather zone; |dist| == half_width_px + 1 at the
     // outer edge, 0 at the centre.
     @location(2) dist: f32,
+    // Position along the segment, 0 at its start and 1 at its end.
+    @location(3) t: f32,
+    @location(4) @interpolate(flat) color1: vec4<f32>,
+    // This vertex and the segment's endpoints, in pixels from the viewport centre.
+    @location(5) px: vec2<f32>,
+    @location(6) @interpolate(flat) ends: vec4<f32>,
 };
 
 @vertex
@@ -98,8 +91,9 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let delta = px1 - px0;
     let len = length(delta);
     var normal = vec2<f32>(0.0, 0.0);
+    var dir = vec2<f32>(0.0, 0.0);
     if (len > 1e-6) {
-        let dir = delta / len;
+        dir = delta / len;
         normal = vec2<f32>(-dir.y, dir.x);
     }
 
@@ -109,43 +103,51 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     // a full pixel of coverage without clipping.
     let expanded_half_w = params.half_width_px + 1.0;
     let side_f = side[corner];
-    let pos_px = base + normal * (expanded_half_w * side_f);
+    let reach = gl_line_end_reach(params.half_width_px) * select(-1.0, 1.0, ep == 1u);
+    let pos_px = base + dir * reach + normal * (expanded_half_w * side_f);
+    let t = f32(ep) + reach / max(len, 1e-6);
 
-    // This vertex's endpoint color and arc length. `select` evaluates both arms,
-    // so clamp the index to the bound array length to stay in-bounds for the
-    // placeholder buffers when per-vertex color / dashing is off.
-    let idx = seg + ep;
-    let ci = min(idx, arrayLength(&vcolors) - 1u);
-    let color = select(params.color, vcolors[ci], params.use_vertex_color > 0.5);
-    let ai = min(idx, arrayLength(&arclen) - 1u);
+    // The endpoints' colors and arc lengths. Clamp the indices to the bound array
+    // length to stay in-bounds for the placeholder buffers when per-vertex color /
+    // dashing is off.
+    let c0 = min(seg, arrayLength(&vcolors) - 1u);
+    let c1 = min(seg + 1u, arrayLength(&vcolors) - 1u);
+    let per_vertex = params.use_vertex_color > 0.5;
+    let a0 = arclen[min(seg, arrayLength(&arclen) - 1u)];
+    let a1 = arclen[min(seg + 1u, arrayLength(&arclen) - 1u)];
 
     var out: VsOut;
     out.pos = vec4<f32>(pos_px / half_vp, 0.0, 1.0);
-    out.color = color;
-    out.arc = arclen[ai];
+    out.color0 = select(params.color, vcolors[c0], per_vertex);
+    out.color1 = select(params.color, vcolors[c1], per_vertex);
+    out.arc = mix(a0, a1, t);
     out.dist = expanded_half_w * side_f;
+    out.t = t;
+    out.px = pos_px;
+    out.ends = vec4<f32>(px0, px1);
     return out;
+}
+
+// "On" spans: [0, cum.x] and [cum.y, cum.z]. Everything else is a gap.
+fn dash_on(p: f32, cum: vec4<f32>) -> bool {
+    return (p <= cum.x) || (p >= cum.y && p <= cum.z);
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // Analytical AA: fade linearly from fully opaque at the nominal edge
-    // (|dist| == half_width_px) to fully transparent 1 px further out.
-    // The quad was expanded by 1 px (see vs_main), so the feather zone is
-    // entirely within the rasterised area.
-    let aa = 1.0 - smoothstep(params.half_width_px, params.half_width_px + 1.0, abs(in.dist));
+    let color = mix(in.color0, in.color1, clamp(in.t, 0.0, 1.0));
+    // The quad's 1 px expansion covers the pixels the edge only partly covers.
+    let aa = gl_line_coverage(params.half_width_px, in.ends.xy, in.ends.zw, in.px, in.dist);
 
     let period = params.dash_cum.w;
     if (period <= 0.0) {
-        return in.color * aa; // solid line
+        return color * aa; // solid line
     }
     // Phase within one dash period (in physical pixels).
     let s = in.arc + params.dash_offset;
     let p = s - floor(s / period) * period;
-    // "On" spans: [0, cum.x) and [cum.y, cum.z). Everything else is a gap.
-    let on = (p < params.dash_cum.x) || (p >= params.dash_cum.y && p < params.dash_cum.z);
-    if (on) {
-        return in.color * aa;
+    if (dash_on(p, params.dash_cum)) {
+        return color * aa;
     }
     if (params.use_gap_color > 0.5) {
         return params.gap_color * aa;

@@ -7,13 +7,12 @@
 //! Run with: `cargo run --example high_level_curves_roi`
 
 use eframe::egui;
-use rsplot::{CurvesRoiWidget, ManagedRoi, Plot1D, PlotWidget, Roi};
+use rsplot::{ManagedRoi, Plot1D, PlotWidget, Roi};
 
 const N: usize = 400;
 
 struct CurvesRoiApp {
     plot: Plot1D,
-    roi_stats: CurvesRoiWidget,
 }
 
 impl CurvesRoiApp {
@@ -34,26 +33,16 @@ impl CurvesRoiApp {
         reset_rois(&mut plot);
         plot.drain_events();
 
-        Self {
-            plot,
-            roi_stats: CurvesRoiWidget::new(),
-        }
+        plot.set_curves_roi_open(true);
+        Self { plot }
     }
 }
 
 impl eframe::App for CurvesRoiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::right("curves_roi_stats")
-            .resizable(true)
-            .default_size(420.0)
-            .show(ui, |ui| {
-                ui.heading("Curve ROI stats");
-                // One row per x-range ROI, reduced over the active curve (silx
-                // CurvesROIWidget). Drag a ROI edge on the plot to update a row.
-                self.plot.show_curves_roi_widget(ui, &mut self.roi_stats);
-            });
-
         egui::CentralPanel::default().show(ui, |ui| {
+            // The ROI button of the plot's own toolbar opens the per-ROI table
+            // (silx `CurvesROIWidget`); drag a ROI edge to update its row.
             self.plot.show_toolbar_with(ui, |ui, plot| {
                 if ui.button("Reset ROIs").clicked() {
                     reset_rois(plot);
@@ -103,6 +92,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "rsplot - high-level curve ROI stats",
         options,
-        Box::new(|cc| Ok(Box::new(CurvesRoiApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(CurvesRoiApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

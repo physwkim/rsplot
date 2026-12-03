@@ -11,6 +11,7 @@
 
 use eframe::egui;
 use egui::{Align2, Color32, FontId, pos2};
+use rsplot::core::roi::ArcGeometry;
 use rsplot::{CurveData, ManagedRoi, Plot, PlotView, Roi, install, set_curve};
 
 const N: usize = 200;
@@ -42,13 +43,11 @@ impl RoiApp {
 
         let mut plot = Plot::new(0);
         plot.limits = (-0.5, 10.5, 0.0, 9.0);
-        plot.rois = vec![
-            ManagedRoi::new(Roi::Rect {
-                x: (2.0, 5.0),
-                y: (3.0, 7.0),
-            }),
-            ManagedRoi::new(Roi::HRange { y: (1.0, 2.0) }),
-        ];
+        plot.add_roi(ManagedRoi::new(Roi::Rect {
+            x: (2.0, 5.0),
+            y: (3.0, 7.0),
+        }));
+        plot.add_roi(ManagedRoi::new(Roi::HRange { y: (1.0, 2.0) }));
 
         Self { plot }
     }
@@ -100,14 +99,18 @@ impl eframe::App for RoiApp {
                         radii.1,
                         orientation.to_degrees()
                     ),
-                    Roi::Arc {
+                    Roi::Arc(ArcGeometry::Circle {
                         center,
                         radius,
                         weight,
                         ..
-                    } => format!(
+                    }) => format!(
                         "arc #{i}  c=({:.2}, {:.2})  r={radius:.2}  w={weight:.2}",
                         center.0, center.1
+                    ),
+                    Roi::Arc(ArcGeometry::Rect { start, end, weight }) => format!(
+                        "arc #{i}  straight ({:.2}, {:.2}) → ({:.2}, {:.2})  w={weight:.2}",
+                        start.0, start.1, end.0, end.1
                     ),
                     Roi::Band { begin, end, width } => format!(
                         "band #{i}  ({:.2}, {:.2}) → ({:.2}, {:.2})  w={width:.2}",

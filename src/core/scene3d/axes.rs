@@ -14,13 +14,11 @@
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::ticklayout::{nice_numbers, number_of_digits};
 
-/// One tick label. Python formats with `%g` when `nfrac == 0` and `%.{nfrac}f`
-/// otherwise; Rust's plain `{}` matches `%g` for these values except that very
-/// large/small magnitudes stay in decimal notation instead of switching to
-/// exponent form (documented simplification).
+/// One tick label: Python `%g` when `nfrac == 0` (six significant digits,
+/// exponent form below 1e-4 or from 1e6 on), `%.{nfrac}f` otherwise.
 fn format_tick(value: f64, nfrac: usize) -> String {
     if nfrac == 0 {
-        format!("{value}")
+        crate::widget::stats_widget::format_g_python(value, 6)
     } else {
         format!("{value:.nfrac$}")
     }
@@ -167,35 +165,23 @@ pub fn labelled_axes_chrome(bounds: (Vec3, Vec3), axis_names: [&str; 3]) -> Axes
     }
 }
 
-/// Split the segment `(a, b)` into its on-dash pieces with world-space dash
-/// lengths `on`/`off`. CPU stand-in for silx `DashedLines`' screen-space
-/// fragment dash (`scene/primitives.py:589-593`: a fragment survives while
-/// `mod(dist, on + off) ≤ on`, measured in pixels from the segment origin);
-/// here the dash period is fixed in world units chosen by the caller —
-/// documented deviation, the dash no longer has a constant on-screen size.
-pub fn dash_segments(a: Vec3, b: Vec3, on: f32, off: f32) -> Vec<(Vec3, Vec3)> {
-    let dir = b - a;
-    let length = dir.length();
-    if length == 0.0 || on <= 0.0 {
-        return Vec::new();
-    }
-    if off <= 0.0 {
-        return vec![(a, b)];
-    }
-    let period = on + off;
-    let mut out = Vec::new();
-    let mut s = 0.0f32;
-    while s < length {
-        let e = (s + on).min(length);
-        out.push((a + dir * (s / length), a + dir * (e / length)));
-        s += period;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_degenerate_range_label_is_c_percent_g() {
+        for (v, want) in [
+            (1.0e6, "1e+06"),
+            (123456.0, "123456"),
+            (1234567.0, "1.23457e+06"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (0.1234567, "0.123457"),
+        ] {
+            assert_eq!(ticks(v, v).1, vec![want], "{v}");
+        }
+    }
 
     #[test]
     fn ticks_match_silx_nice_numbers() {
@@ -221,6 +207,85 @@ mod tests {
         let (pos, labels) = ticks(2.5, 2.5);
         assert_eq!(pos, vec![2.5]);
         assert_eq!(labels, vec!["2.5"]);
+    }
+
+    #[test]
+    fn ticks_match_silx_ticklayout_on_the_same_ranges() {
+        // Captured from silx `ticklayout.ticks(vmin, vmax)`.
+        let cases: [(f64, f64, &[f64], &[&str]); 11] = [
+            (
+                0.0,
+                2.0,
+                &[0.0, 0.5, 1.0, 1.5, 2.0],
+                &["0.0", "0.5", "1.0", "1.5", "2.0"],
+            ),
+            (
+                -1.0,
+                1.0,
+                &[-1.0, -0.5, 0.0, 0.5, 1.0],
+                &["-1.0", "-0.5", "0.0", "0.5", "1.0"],
+            ),
+            (
+                0.0,
+                100.0,
+                &[0.0, 20.0, 40.0, 60.0, 80.0, 100.0],
+                &["0", "20", "40", "60", "80", "100"],
+            ),
+            (
+                3.0,
+                3.5,
+                &[3.0, 3.1, 3.2, 3.3000000000000003, 3.4000000000000004],
+                &["3.0", "3.1", "3.2", "3.3", "3.4"],
+            ),
+            (-7.3, 12.9, &[0.0, 10.0], &["0", "10"]),
+            (
+                0.0,
+                0.001,
+                &[0.0, 0.0002, 0.0004, 0.0006000000000000001, 0.0008, 0.001],
+                &["0.0000", "0.0002", "0.0004", "0.0006", "0.0008", "0.0010"],
+            ),
+            (
+                1e5,
+                1.5e5,
+                &[1e5, 1.1e5, 1.2e5, 1.3e5, 1.4e5, 1.5e5],
+                &["100000", "110000", "120000", "130000", "140000", "150000"],
+            ),
+            (
+                1e-7,
+                3e-7,
+                &[1e-7, 1.5e-7, 2e-7, 2.5e-7, 3e-7],
+                &[
+                    "0.00000010",
+                    "0.00000015",
+                    "0.00000020",
+                    "0.00000025",
+                    "0.00000030",
+                ],
+            ),
+            (
+                0.0,
+                1e7,
+                &[0.0, 2e6, 4e6, 6e6, 8e6, 1e7],
+                &["0", "2e+06", "4e+06", "6e+06", "8e+06", "1e+07"],
+            ),
+            (
+                -1e6,
+                2e6,
+                &[-1e6, 0.0, 1e6, 2e6],
+                &["-1e+06", "0", "1e+06", "2e+06"],
+            ),
+            (
+                2.0,
+                2000.0,
+                &[500.0, 1000.0, 1500.0, 2000.0],
+                &["500", "1000", "1500", "2000"],
+            ),
+        ];
+        for (lo, hi, want_pos, want_labels) in cases {
+            let (pos, labels) = ticks(lo, hi);
+            assert_eq!(pos, want_pos, "positions for ({lo}, {hi})");
+            assert_eq!(labels, want_labels, "labels for ({lo}, {hi})");
+        }
     }
 
     #[test]
@@ -265,23 +330,5 @@ mod tests {
                 .any(|&(a, b)| a == Vec3::new(0.0, 4.0, 0.0) && b == Vec3::new(2.0, 4.0, 0.0)),
             "y tick at 4 must span the XY plane"
         );
-    }
-
-    #[test]
-    fn dash_segments_cover_on_lengths_only() {
-        // Length 3 with on = 1, off = 0.5 → dashes [0,1] and [1.5,2.5]; the
-        // third period would start exactly at the segment end and is dropped.
-        let out = dash_segments(Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0), 1.0, 0.5);
-        assert_eq!(out.len(), 2);
-        assert!((out[0].0.x - 0.0).abs() < 1e-6 && (out[0].1.x - 1.0).abs() < 1e-6);
-        assert!((out[1].0.x - 1.5).abs() < 1e-6 && (out[1].1.x - 2.5).abs() < 1e-6);
-
-        // A degenerate segment or non-positive on-length draws nothing.
-        assert!(dash_segments(Vec3::ZERO, Vec3::ZERO, 1.0, 1.0).is_empty());
-        assert!(dash_segments(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 0.0, 1.0).is_empty());
-
-        // No gap → the whole segment.
-        let solid = dash_segments(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 5.0, 0.0);
-        assert_eq!(solid, vec![(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0))]);
     }
 }

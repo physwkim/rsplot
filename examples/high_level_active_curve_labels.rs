@@ -37,6 +37,7 @@ struct CurveInfo {
 
 struct ActiveLabelApp {
     plot: PlotWidget,
+    legend_selector: rsplot::LegendSelector,
     curves: Vec<CurveInfo>,
 }
 
@@ -134,7 +135,11 @@ impl ActiveLabelApp {
             },
         ];
 
-        Self { plot, curves }
+        Self {
+            plot,
+            legend_selector: rsplot::LegendSelector::new(),
+            curves,
+        }
     }
 }
 
@@ -167,7 +172,7 @@ impl eframe::App for ActiveLabelApp {
                 // marker) and makes the clicked curve active (silx
                 // CurveLegendsWidget). Activating a curve swaps in its axis labels,
                 // echoed below.
-                self.plot.show_legend(ui);
+                self.plot.show_legend_selector(ui, &mut self.legend_selector);
 
                 // The legend has no "no active curve" row, so offer an explicit
                 // reset to the graph-default labels (silx setActiveCurve(None)).
@@ -225,6 +230,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "rsplot - active-curve axis labels",
         options,
-        Box::new(|cc| Ok(Box::new(ActiveLabelApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(ActiveLabelApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

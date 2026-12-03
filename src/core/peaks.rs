@@ -150,31 +150,78 @@ pub fn peak_search_range(
     peaks
 }
 
-/// Search for peaks after padding the array at both edges — the search the
-/// FitManager theory estimators use (silx `FitTheories.peak_search`,
+/// `Yscaling` / `AutoScaling` of silx's peak-search config: the factor the
+/// padded array is multiplied by before the search.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum YScaling {
+    /// `AutoScaling = False`: the configured `Yscaling` factor.
+    Fixed(f64),
+    /// `AutoScaling = True`: [`guess_yscaling`] of the data.
+    Auto,
+}
+
+impl Default for YScaling {
+    fn default() -> Self {
+        YScaling::Fixed(1.0)
+    }
+}
+
+impl YScaling {
+    /// The factor to multiply `y` by.
+    pub fn factor(&self, y: &[f64]) -> f64 {
+        match *self {
+            YScaling::Fixed(f) => f,
+            YScaling::Auto => guess_yscaling(y),
+        }
+    }
+}
+
+/// Scaling for `y` before the peak search from its noise level (silx
+/// `FitTheories.guess_yscaling`, fittheories.py:253-278): the reciprocal of the
+/// mean `(y − smooth3(y))² / |y|` over the non-zero samples, `1` when that is
+/// not positive.
+pub fn guess_yscaling(y: &[f64]) -> f64 {
+    let n = y.len();
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for i in 0..n {
+        if y[i].abs() > 0.0 {
+            // numpy.convolve(mode="same") with a 3-tap box: zero-padded.
+            let lo = if i > 0 { y[i - 1] } else { 0.0 };
+            let hi = if i + 1 < n { y[i + 1] } else { 0.0 };
+            let smooth = (lo + y[i] + hi) / 3.0;
+            sum += (y[i] - smooth).powi(2) / y[i].abs();
+            count += 1;
+        }
+    }
+    let chisq = sum / count as f64;
+    if chisq > 0.0 { 1.0 / chisq } else { 1.0 }
+}
+
+/// Search for peaks after padding the array at both edges and scaling it — the
+/// search the FitManager theory estimators use (silx `FitTheories.peak_search`,
 /// fittheories.py:280-313), as opposed to the raw [`peak_search`].
 ///
 /// Pads `y` with `fwhm` copies of `y[0]` on the left and `fwhm` copies of
 /// `y[len - 1]` on the right (fittheories.py:293-297) so the C `seek` state
-/// machine has lead-in samples and edge-adjacent peaks are not missed, runs
-/// the search on the padded array when `len(ysearch) > 1.5 * fwhm`
-/// (fittheories.py:305), then re-maps each hit by `- fwhm` and keeps only
-/// in-range indices (fittheories.py:307-311). The pad count is `fwhm`
-/// truncated to an integer (silx's `FwhmPoints` config is an int).
-///
-/// silx multiplies the padded array by a scaling factor first; under the
-/// default config it is `1.0` (`AutoScaling = False`, `Yscaling = 1.0`,
-/// fittheories.py:111-112 — this module hard-codes the default config like
-/// the rest of the estimators), so no scaling is applied here.
-pub fn padded_peak_search(y: &[f64], fwhm: f64, sensitivity: f64) -> Vec<Peak> {
+/// machine has lead-in samples and edge-adjacent peaks are not missed,
+/// multiplies it by `scaling` (:299-303), runs the search on the padded array
+/// when `len(ysearch) > 1.5 * fwhm` (:305), then re-maps each hit by `- fwhm` and
+/// keeps only in-range indices (:307-311). The pad count is `fwhm` truncated to
+/// an integer (silx's `FwhmPoints` config is an int).
+pub fn padded_peak_search(y: &[f64], fwhm: f64, sensitivity: f64, scaling: YScaling) -> Vec<Peak> {
     if y.is_empty() || fwhm < 0.0 {
         return Vec::new();
     }
     let pad = fwhm as usize;
+    let factor = scaling.factor(y);
     let mut ysearch = Vec::with_capacity(y.len() + 2 * pad);
     ysearch.extend(std::iter::repeat_n(y[0], pad));
     ysearch.extend_from_slice(y);
     ysearch.extend(std::iter::repeat_n(y[y.len() - 1], pad));
+    for v in &mut ysearch {
+        *v *= factor;
+    }
 
     if ysearch.len() as f64 > 1.5 * fwhm {
         peak_search(&ysearch, fwhm, sensitivity)
@@ -279,6 +326,34 @@ mod tests {
     }
 
     #[test]
+    fn yscaling_matches_silx_peak_search() {
+        // silx FitTheories.peak_search (ref13.py) on this curve, fwhm 8,
+        // sensitivity 2.5: Yscaling 1 -> [], 50 -> [60], 300 -> [3, 60, 141,
+        // 197]; AutoScaling (guess_yscaling = 9.089868146639699) -> [60].
+        let y: Vec<f64> = (0..201)
+            .map(|i| {
+                let x = 10.0 * i as f64 / 200.0;
+                let noise = ((i * 7919) % 101) as f64 / 200.0 - 0.25;
+                100.0
+                    + 20.0 * (-0.5 * ((x - 3.0) / 0.3).powi(2)).exp()
+                    + 0.6 * (-0.5 * ((x - 7.0) / 0.3).powi(2)).exp()
+                    + noise
+            })
+            .collect();
+        let found = |s| -> Vec<usize> {
+            padded_peak_search(&y, 8.0, 2.5, s)
+                .iter()
+                .map(|p| p.index)
+                .collect()
+        };
+        assert!((guess_yscaling(&y) - 9.089868146639699).abs() < 1e-9);
+        assert_eq!(found(YScaling::Fixed(1.0)), Vec::<usize>::new());
+        assert_eq!(found(YScaling::Fixed(50.0)), vec![60]);
+        assert_eq!(found(YScaling::Fixed(300.0)), vec![3, 60, 141, 197]);
+        assert_eq!(found(YScaling::Auto), vec![60]);
+    }
+
+    #[test]
     fn padded_search_finds_a_right_edge_peak_the_raw_search_misses() {
         // silx FitTheories.peak_search pads y with fwhm copies of y[0] /
         // y[-1] per side (fittheories.py:293-297) so the seek state machine
@@ -290,7 +365,7 @@ mod tests {
             peak_search(&y, 8.0, 2.5).is_empty(),
             "raw search misses the right-edge apex"
         );
-        let padded = padded_peak_search(&y, 8.0, 2.5);
+        let padded = padded_peak_search(&y, 8.0, 2.5, YScaling::default());
         assert_eq!(padded.len(), 1, "padded search finds it: {padded:?}");
         assert_eq!(padded[0].index, 99);
         assert!(padded[0].relevance > 0.0);
@@ -302,13 +377,13 @@ mod tests {
         // (fittheories.py:307-311): every index is valid for the raw array.
         for c in [0.0, 4.0, 50.0, 95.0, 99.0] {
             let y = gauss(c, 8.0, 100.0, 100);
-            for p in padded_peak_search(&y, 8.0, 2.5) {
+            for p in padded_peak_search(&y, 8.0, 2.5, YScaling::default()) {
                 assert!(p.index < y.len(), "c={c}: out-of-range {}", p.index);
             }
         }
         // Degenerate inputs yield no peaks rather than panicking.
-        assert!(padded_peak_search(&[], 8.0, 2.5).is_empty());
-        assert!(padded_peak_search(&[1.0], 8.0, 2.5).is_empty());
+        assert!(padded_peak_search(&[], 8.0, 2.5, YScaling::default()).is_empty());
+        assert!(padded_peak_search(&[1.0], 8.0, 2.5, YScaling::default()).is_empty());
     }
 
     #[test]

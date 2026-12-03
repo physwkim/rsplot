@@ -103,6 +103,18 @@ impl Plane {
         [n.x, n.y, n.z, -n.dot(self.point)]
     }
 
+    /// Set the plane from equation parameters `[a, b, c, d]` (silx
+    /// `Plane.parameters` setter): all four are divided by `‖(a, b, c)‖` when
+    /// non-zero, the normal is `(a, b, c)` and the point is `-d·normal`.
+    pub fn set_parameters(&mut self, parameters: [f32; 4]) {
+        let [a, b, c, d] = parameters;
+        let norm = Vec3::new(a, b, c).length();
+        let k = if norm != 0.0 { 1.0 / norm } else { 1.0 };
+        let normal = Vec3::new(a * k, b * k, c * k);
+        self.normal = normal;
+        self.point = normal * (-d * k);
+    }
+
     /// `true` when a plane is defined (`‖normal‖ ≠ 0`). silx `Plane.isPlane`.
     pub fn is_plane(&self) -> bool {
         self.normal.x != 0.0 || self.normal.y != 0.0 || self.normal.z != 0.0
@@ -220,6 +232,15 @@ pub fn box_plane_intersect(bounds: (Vec3, Vec3), plane_norm: Vec3, plane_pt: Vec
 mod tests {
     use super::*;
 
+    #[test]
+    fn set_parameters_normalizes_like_silx() {
+        let mut p = Plane::default();
+        p.set_parameters([0.0, 0.0, 2.0, -3.0]); // 2z - 3 = 0
+        assert_eq!(p.normal(), Vec3::new(0.0, 0.0, 1.0));
+        assert_eq!(p.point(), Vec3::new(0.0, 0.0, 1.5));
+        assert_eq!(p.parameters(), [0.0, 0.0, 1.0, -1.5]);
+    }
+
     fn approx(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-5
     }
@@ -331,5 +352,67 @@ mod tests {
             (area - 3.0_f32.sqrt() * 0.75).abs() < 1e-3,
             "hexagon area ≈ 1.299, got {area}"
         );
+    }
+
+    #[test]
+    fn box_plane_contour_matches_silx_plane_in_group() {
+        // silx PlaneInGroup.contourVertices over bounds (0,0,0)..(6,5,4).
+        let bounds = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(6.0, 5.0, 4.0));
+        #[rustfmt::skip]
+        type Case = ([f32; 3], [f32; 3], &'static [[f32; 3]]);
+        let cases: [Case; 4] = [
+            (
+                [0., 1., 0.],
+                [0., 2., 0.],
+                &[[0., 2., 0.], [0., 2., 4.], [6., 2., 4.], [6., 2., 0.]],
+            ),
+            (
+                [1., 0., 0.],
+                [3., 0., 0.],
+                &[[3., 0., 0.], [3., 5., 0.], [3., 5., 4.], [3., 0., 4.]],
+            ),
+            (
+                [1., 1., 0.],
+                [3., 2.5, 0.],
+                &[[5.5, 0., 0.], [0.5, 5., 0.], [0.5, 5., 4.], [5.5, 0., 4.]],
+            ),
+            (
+                [1., 1., 1.],
+                [3., 2.5, 2.],
+                &[
+                    [0., 3.5, 4.],
+                    [3.5, 0., 4.],
+                    [6., 0., 1.5],
+                    [6., 1.5, 0.],
+                    [2.5, 5., 0.],
+                    [0., 5., 2.5],
+                ],
+            ),
+        ];
+        for (n, p, want) in cases {
+            let got = box_plane_intersect(
+                bounds,
+                Vec3::new(n[0], n[1], n[2]),
+                Vec3::new(p[0], p[1], p[2]),
+            );
+            assert_eq!(got.len(), want.len(), "normal {n:?}");
+            // The loop is the same set of line segments whatever its start
+            // vertex and winding.
+            let edges = |v: &[Vec3]| -> Vec<[i64; 6]> {
+                let q = |x: f32| (x * 1000.0).round() as i64;
+                let mut e: Vec<[i64; 6]> = (0..v.len())
+                    .map(|i| {
+                        let (a, b) = (v[i], v[(i + 1) % v.len()]);
+                        let (a, b) = ([q(a.x), q(a.y), q(a.z)], [q(b.x), q(b.y), q(b.z)]);
+                        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                        [a[0], a[1], a[2], b[0], b[1], b[2]]
+                    })
+                    .collect();
+                e.sort();
+                e
+            };
+            let want: Vec<Vec3> = want.iter().map(|w| Vec3::new(w[0], w[1], w[2])).collect();
+            assert_eq!(edges(&got), edges(&want), "normal {n:?}");
+        }
     }
 }

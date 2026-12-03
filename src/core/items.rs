@@ -7,11 +7,15 @@
 //! backend API can name curve styling without `core` depending on `render`
 //! (`doc/design.md` §9 `core/items.rs`).
 
-/// Line stroke style (silx `linestyle`). Dash lengths for the predefined styles
-/// scale with the line width (`max(width, 1)`) so they stay proportionate at any
-/// thickness; a [`LineStyle::Custom`] pattern is taken verbatim. The dash unit is
-/// physical pixels on the GPU curve path and logical points on the egui painter
-/// overlay path.
+use crate::core::curve_pick::scale_array;
+use crate::core::transform::Scale;
+
+/// Line stroke style (silx `linestyle`). Dash lengths are silx's: the named
+/// styles are lengths in points (`--` 3.7/1.6, `-.` 6.4/1.6/1/1.6, `:` 1/1.65)
+/// multiplied by the line width, and a [`LineStyle::Custom`] pattern is scaled
+/// the same way (`BackendOpenGL.py:898-924`, `GLPlotCurve.py:425-431`); there is
+/// no minimum width. `LineStyle::dash_lengths` is the single source of the
+/// pattern for both the GPU curve and the egui painter paths.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LineStyle {
     /// No line drawn (markers only, if any). silx `' '` / `''`.
@@ -30,44 +34,94 @@ pub enum LineStyle {
 }
 
 impl LineStyle {
+    /// The style for a silx line-style string (`LineMixIn._SUPPORTED_LINESTYLE`:
+    /// `""` and `" "` no line, `"-"`, `"--"`, `"-."`, `":"`), or `None` if
+    /// unsupported.
+    pub fn from_code(code: &str) -> Option<LineStyle> {
+        Some(match code {
+            "" | " " => LineStyle::None,
+            "-" => LineStyle::Solid,
+            "--" => LineStyle::Dashed,
+            "-." => LineStyle::DashDot,
+            ":" => LineStyle::Dotted,
+            _ => return None,
+        })
+    }
+
+    /// The silx string of a constant style, or `None` for [`LineStyle::Custom`].
+    pub fn code_str(&self) -> Option<&'static str> {
+        match self {
+            LineStyle::None => Some(" "),
+            LineStyle::Solid => Some("-"),
+            LineStyle::Dashed => Some("--"),
+            LineStyle::DashDot => Some("-."),
+            LineStyle::Dotted => Some(":"),
+            LineStyle::Custom { .. } => None,
+        }
+    }
+
+    /// silx `LineMixIn.isValidLineStyle`: a constant style, or a custom pattern
+    /// of none, two or four dash lengths.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            LineStyle::Custom { pattern, .. } => matches!(pattern.len(), 0 | 2 | 4),
+            _ => true,
+        }
+    }
+
     /// Whether this style draws a line at all (false only for [`LineStyle::None`]).
     pub(crate) fn draws_line(&self) -> bool {
         !matches!(self, LineStyle::None)
     }
 
+    /// silx's dash pattern scaled to pixels: `(offset, [on, off, on, off])`, or
+    /// `None` for a solid or undashed line. `unit_px` is the line width in the
+    /// caller's pixels (`width / 72 * dpi`, `GLPlotCurve.py:425`): logical px on
+    /// the painter path, framebuffer px (times `pixels_per_point`) on the GPU path.
+    /// A 2-length custom pattern is doubled; at most four lengths are used.
+    pub(crate) fn dash_lengths(&self, unit_px: f32) -> Option<(f32, [f32; 4])> {
+        let (offset, pattern): (f32, [f32; 4]) = match self {
+            LineStyle::None | LineStyle::Solid => return None,
+            LineStyle::Dashed => (0.0, [3.7, 1.6, 3.7, 1.6]),
+            LineStyle::DashDot => (0.0, [6.4, 1.6, 1.0, 1.6]),
+            LineStyle::Dotted => (0.0, [1.0, 1.65, 1.0, 1.65]),
+            LineStyle::Custom { offset, pattern } => {
+                let g = |i: usize| pattern.get(i).copied().unwrap_or(0.0);
+                let p = if pattern.len() == 2 {
+                    [g(0), g(1), g(0), g(1)]
+                } else {
+                    [g(0), g(1), g(2), g(3)]
+                };
+                (*offset, p)
+            }
+        };
+        // No on-length or no off-length (or an empty period) is just a solid line.
+        let on = pattern[0] + pattern[2];
+        let off = pattern[1] + pattern[3];
+        if on <= 0.0 || off <= 0.0 {
+            return None;
+        }
+        Some((offset * unit_px, pattern.map(|v| v * unit_px)))
+    }
+
     /// Dash and gap lengths plus the phase offset for egui's
     /// [`egui::Shape::dashed_line_with_offset`], or `None` for a solid (un-dashed)
-    /// line. This is the painter-overlay counterpart of the GPU curve's
-    /// `dash_spec`: the same proportions, expressed as the dash/gap arrays egui's
-    /// dashed-line builder consumes (lengths in logical points). Predefined
-    /// patterns scale with `max(width, 1)` so they look right at any thickness.
+    /// line: [`Self::dash_lengths`] split into the arrays egui cycles. `width` is
+    /// the line width in logical px.
     pub(crate) fn painter_dashes(&self, width: f32) -> Option<(Vec<f32>, Vec<f32>, f32)> {
-        let u = width.max(1.0);
-        match self {
-            LineStyle::None | LineStyle::Solid => None,
-            // on, off
-            LineStyle::Dashed => Some((vec![5.0 * u], vec![4.0 * u], 0.0)),
-            // dot, gap
-            LineStyle::Dotted => Some((vec![1.5 * u], vec![2.5 * u], 0.0)),
-            // dash, gap, dot, gap
-            LineStyle::DashDot => Some((vec![6.0 * u, 1.5 * u], vec![3.0 * u, 3.0 * u], 0.0)),
-            LineStyle::Custom { offset, pattern } => {
-                // pattern = [on, off, on, off, ...]: dashes are the even indices,
-                // gaps the odd ones. egui cycles each array independently.
-                let dashes: Vec<f32> = pattern.iter().step_by(2).copied().collect();
-                let gaps: Vec<f32> = pattern.iter().skip(1).step_by(2).copied().collect();
-                // A pattern with no gap (or a zero-length period) is just a solid
-                // line: leave it un-dashed so the modulo stays well-defined.
-                let period: f32 = dashes.iter().chain(&gaps).sum();
-                if dashes.is_empty() || gaps.is_empty() || period <= 0.0 {
-                    None
-                } else {
-                    Some((dashes, gaps, *offset))
-                }
-            }
+        let (offset, p) = self.dash_lengths(width)?;
+        // A second on/off pair with no length is dropped so egui sees no zero spans.
+        if p[2] + p[3] > 0.0 {
+            Some((vec![p[0], p[2]], vec![p[1], p[3]], offset))
+        } else {
+            Some((vec![p[0]], vec![p[1]], offset))
         }
     }
 }
+
+/// Default symbol size in points of curves, scatters and the symbol toolbar
+/// (silx `config.DEFAULT_PLOT_SYMBOL_SIZE`).
+pub const DEFAULT_PLOT_SYMBOL_SIZE: f32 = 6.0;
 
 /// Marker symbol drawn at each curve vertex (silx `addCurve` `symbol`). The
 /// catalog mirrors silx's full GL-backend symbol set (`silx.gui.plot.items.core`
@@ -115,6 +169,44 @@ pub enum Symbol {
     Heart,
 }
 
+/// silx's fallback when there is no screen (`OpenGLWidget.getDotsPerInch`,
+/// `96 * devicePixelRatio`), in logical pixels.
+pub(crate) const DEFAULT_DOTS_PER_INCH: f32 = 96.0;
+
+#[derive(Clone, Copy)]
+struct DotsPerInch(f32);
+
+/// Set the plot DPI of the plots drawn in `ctx`: the logical pixels (egui
+/// points) per inch of the screen they are shown on. silx reads it per widget
+/// from its screen's `physicalDotsPerInch` (`OpenGLWidget.py:354`), and sizes
+/// in points (`size / 72 * dpi`: text, line widths, symbols) and the tick
+/// count (`1.3 * length / dpi`) both follow it. egui cannot see a monitor's
+/// physical size, so the host sets it; the default is 96. As silx, a value
+/// below 55 is taken as 72 and one above 1000 as 96. For a screen of
+/// `width_px` over `width_mm`, pass `width_px / (width_mm / 25.4)` divided by
+/// `pixels_per_point`.
+pub fn set_dots_per_inch(ctx: &egui::Context, dpi: f32) {
+    let dpi = if dpi < 55.0 {
+        72.0
+    } else if dpi > 1000.0 {
+        96.0
+    } else {
+        dpi
+    };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, DotsPerInch(dpi)));
+}
+
+/// The plot DPI [`set_dots_per_inch`] set on `ctx` (96 until it is called).
+pub fn dots_per_inch(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<DotsPerInch>(egui::Id::NULL))
+        .map_or(DEFAULT_DOTS_PER_INCH, |d| d.0)
+}
+
+/// Convert a size in points to logical pixels at `dpi` (silx `size / 72 * dpi`).
+pub(crate) fn points_to_px(points: f32, dpi: f32) -> f32 {
+    points / 72.0 * dpi
+}
+
 impl Symbol {
     /// Shader symbol code (must match the `switch` in `markers.wgsl`).
     pub(crate) fn code(self) -> u32 {
@@ -141,28 +233,37 @@ impl Symbol {
         }
     }
 
-    /// The physical-pixel size (full extent) this symbol is actually drawn at,
-    /// given the curve's requested `marker_size`. Mirrors the size overrides in
-    /// silx `GLPlotCurve.SymbolPoints.render`:
+    /// The logical-pixel size (full extent) this symbol is drawn at, given the
+    /// requested `marker_size` **in points**. Mirrors silx
+    /// `GLPlotCurve.SymbolPoints.render` (GLPlotCurve.py:891-897): the per-symbol
+    /// override first, then [`points_to_px`]:
     ///
-    /// - [`Symbol::Pixel`] is always a single pixel.
-    /// - [`Symbol::Point`] shrinks to `ceil(0.5 * size) + 1`, the small dot
+    /// - [`Symbol::Pixel`] is a 1 pt symbol.
+    /// - [`Symbol::Point`] shrinks to `ceil(0.5 * size) + 1` pt, the small dot
     ///   matplotlib draws for `'.'`.
-    /// - The 1-pixel strokes ([`Symbol::Plus`], the lines, and the ticks) round to
-    ///   the nearest odd pixel so the stroke straddles a pixel center.
-    /// - Every other symbol keeps `marker_size` unchanged.
-    pub(crate) fn render_size_px(self, marker_size: f32) -> f32 {
-        match self {
+    /// - The 1-px strokes ([`Symbol::Plus`], the lines, and the ticks) round the
+    ///   converted size down to an even number plus one, so the stroke straddles
+    ///   a pixel center.
+    ///
+    /// The only place symbol sizes become pixels: every drawing and picking
+    /// consumer goes through here (or [`points_to_px`] for silx's override-free
+    /// pick offset).
+    pub(crate) fn render_size_px(self, marker_size: f32, dpi: f32, pixels_per_point: f32) -> f32 {
+        let pt = match self {
             Symbol::Pixel => 1.0,
             Symbol::Point => (0.5 * marker_size).ceil() + 1.0,
+            _ => marker_size,
+        };
+        let px = points_to_px(pt, dpi) * pixels_per_point;
+        match self {
             Symbol::Plus
             | Symbol::VerticalLine
             | Symbol::HorizontalLine
             | Symbol::TickLeft
             | Symbol::TickRight
             | Symbol::TickUp
-            | Symbol::TickDown => (marker_size / 2.0).floor() * 2.0 + 1.0,
-            _ => marker_size,
+            | Symbol::TickDown => (px / 2.0).floor() * 2.0 + 1.0,
+            _ => px,
         }
     }
 
@@ -278,6 +379,28 @@ impl Symbol {
         }
     }
 
+    /// The symbol menu as silx lists it (`getSupportedSymbols`): [`Symbol::ALL`]
+    /// followed by `None` (silx's empty symbol `""`, named "None"), which hides
+    /// the markers.
+    pub const MENU: [Option<Symbol>; 20] = {
+        let mut menu = [None; 20];
+        let mut i = 0;
+        while i < 19 {
+            menu[i] = Some(Symbol::ALL[i]);
+            i += 1;
+        }
+        menu
+    };
+
+    /// The menu label of an entry of [`Symbol::MENU`] (silx
+    /// `getSupportedSymbolNames`).
+    pub fn menu_name(symbol: Option<Symbol>) -> &'static str {
+        match symbol {
+            Some(symbol) => symbol.name(),
+            None => "None",
+        }
+    }
+
     /// Every supported symbol, ordered to match silx `_SUPPORTED_SYMBOLS`
     /// (silx `getSupportedSymbols`) with [`Symbol::Triangle`] — an egui extra
     /// silx lacks — appended last. silx's empty "None" symbol is not
@@ -317,11 +440,22 @@ pub enum Baseline {
 }
 
 impl Baseline {
-    /// The baseline y values for an `n`-vertex curve, broadcasting a scalar.
-    pub(crate) fn values(&self, n: usize) -> Vec<f32> {
+    /// The baseline y values for an `n`-vertex curve as silx GL fills to them
+    /// (GLPlotCurve.py:1209-1220, `_Fill2D`): a scalar broadcast, scaled by
+    /// the `scale` y axis, at -38 for a value at or below 0 on a log10 one,
+    /// relative to the f64 origin `y_offset` in float32.
+    pub(crate) fn values(&self, n: usize, scale: Scale, y_offset: f64) -> Vec<f32> {
+        let stored = |v: f64| {
+            let s = if scale == Scale::Log10 && v <= 0.0 {
+                -38.0
+            } else {
+                scale_array(scale, v)
+            };
+            (s - y_offset) as f32
+        };
         match self {
-            Baseline::Scalar(v) => vec![*v as f32; n],
-            Baseline::PerPoint(vs) => vs.iter().map(|&v| v as f32).collect(),
+            Baseline::Scalar(v) => vec![stored(*v); n],
+            Baseline::PerPoint(vs) => vs.iter().map(|&v| stored(v)).collect(),
         }
     }
 }
@@ -474,8 +608,7 @@ impl ErrorBars {
     /// `__minMaxDataWithError` bounds). A `NaN` magnitude is preserved (numpy
     /// `clip` leaves `NaN`), so a caller wanting silx's "NaN error ⇒ no error on
     /// that side" (`__minMaxDataWithError`, `:1642-1655`) must map `NaN` to the
-    /// bare data value itself. This `f64` result is the source of truth; the GPU
-    /// [`bounds`](Self::bounds) casts it to `f32`.
+    /// bare data value itself.
     pub(crate) fn magnitudes(&self, i: usize) -> (f64, f64) {
         let (lower, upper) = match self {
             ErrorBars::Symmetric(e) => (*e, *e),
@@ -483,14 +616,6 @@ impl ErrorBars {
             ErrorBars::Asymmetric { lower, upper } => (lower[i], upper[i]),
         };
         (clip_negative_error(lower), clip_negative_error(upper))
-    }
-
-    /// The `(lower, upper)` error magnitudes at point `i` as `f32` for the GPU
-    /// error-bar geometry. Delegates to [`magnitudes`](Self::magnitudes) (the
-    /// clip/NaN owner) and casts.
-    pub(crate) fn bounds(&self, i: usize) -> (f32, f32) {
-        let (lower, upper) = self.magnitudes(i);
-        (lower as f32, upper as f32)
     }
 
     /// Panic if a per-point/asymmetric array does not match the vertex count.
@@ -522,21 +647,60 @@ impl ErrorBars {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn symbol_menu_matches_silx_supported_symbol_names() {
+        // Oracle: silx SymbolMixIn.getSupportedSymbolNames() (venv), with the
+        // egui-only Triangle kept before the trailing "None".
+        let names: Vec<_> = Symbol::MENU.iter().map(|s| Symbol::menu_name(*s)).collect();
+        assert_eq!(
+            names,
+            [
+                "Circle",
+                "Diamond",
+                "Square",
+                "Plus",
+                "Cross",
+                "Point",
+                "Pixel",
+                "Vertical line",
+                "Horizontal line",
+                "Tick left",
+                "Tick right",
+                "Tick up",
+                "Tick down",
+                "Caret left",
+                "Caret right",
+                "Caret up",
+                "Caret down",
+                "Heart",
+                "Triangle",
+                "None"
+            ]
+        );
+        assert_eq!(Symbol::MENU[19], None);
+    }
     use super::*;
 
     #[test]
     fn error_bounds_clip_negative_magnitudes_to_zero() {
         // silx `_filterNegativeValues` clips error < 0 to 0 (numpy.clip(v, 0, None)).
-        assert_eq!(ErrorBars::Symmetric(-0.5).bounds(0), (0.0, 0.0));
-        assert_eq!(ErrorBars::PerPoint(vec![-0.1, 0.3]).bounds(0), (0.0, 0.0));
-        assert_eq!(ErrorBars::PerPoint(vec![-0.1, 0.3]).bounds(1), (0.3, 0.3));
+        assert_eq!(ErrorBars::Symmetric(-0.5).magnitudes(0), (0.0, 0.0));
+        assert_eq!(
+            ErrorBars::PerPoint(vec![-0.1, 0.3]).magnitudes(0),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            ErrorBars::PerPoint(vec![-0.1, 0.3]).magnitudes(1),
+            (0.3, 0.3)
+        );
         // Asymmetric: only the negative side is clipped; the other passes through.
         assert_eq!(
             ErrorBars::Asymmetric {
                 lower: vec![-2.0],
                 upper: vec![4.0],
             }
-            .bounds(0),
+            .magnitudes(0),
             (0.0, 4.0)
         );
     }
@@ -548,9 +712,9 @@ mod tests {
             lower: vec![f64::NAN],
             upper: vec![f64::INFINITY],
         }
-        .bounds(0);
+        .magnitudes(0);
         assert!(lo.is_nan());
-        assert_eq!(hi, f32::INFINITY);
+        assert_eq!(hi, f64::INFINITY);
     }
 
     #[test]
@@ -566,25 +730,6 @@ mod tests {
     fn painter_dashes_solid_and_none_are_undashed() {
         assert_eq!(LineStyle::Solid.painter_dashes(1.0), None);
         assert_eq!(LineStyle::None.painter_dashes(1.0), None);
-    }
-
-    #[test]
-    fn painter_dashes_predefined_scale_with_width() {
-        // Dashed at width 1: on 5, off 4.
-        assert_eq!(
-            LineStyle::Dashed.painter_dashes(1.0),
-            Some((vec![5.0], vec![4.0], 0.0))
-        );
-        // Width 2 doubles the unit.
-        assert_eq!(
-            LineStyle::Dashed.painter_dashes(2.0),
-            Some((vec![10.0], vec![8.0], 0.0))
-        );
-        // Dash-dot: dashes [6, 1.5], gaps [3, 3].
-        assert_eq!(
-            LineStyle::DashDot.painter_dashes(1.0),
-            Some((vec![6.0, 1.5], vec![3.0, 3.0], 0.0))
-        );
     }
 
     /// Every silx symbol code and its corresponding [`Symbol`]; the canonical
@@ -609,6 +754,38 @@ mod tests {
         ("caretdown", Symbol::CaretDown),
         ("\u{2665}", Symbol::Heart),
     ];
+
+    #[test]
+    fn line_style_codes_follow_silx_supported_line_styles() {
+        // silx `LineMixIn._SUPPORTED_LINESTYLE`: "", " ", "-", "--", "-.", ":".
+        assert_eq!(LineStyle::from_code(""), Some(LineStyle::None));
+        assert_eq!(LineStyle::from_code(" "), Some(LineStyle::None));
+        assert_eq!(LineStyle::from_code("-"), Some(LineStyle::Solid));
+        assert_eq!(LineStyle::from_code("--"), Some(LineStyle::Dashed));
+        assert_eq!(LineStyle::from_code("-."), Some(LineStyle::DashDot));
+        assert_eq!(LineStyle::from_code(":"), Some(LineStyle::Dotted));
+        assert_eq!(LineStyle::from_code("dashed"), None);
+        for code in ["-", "--", "-.", ":"] {
+            assert_eq!(LineStyle::from_code(code).unwrap().code_str(), Some(code));
+        }
+        assert_eq!(LineStyle::None.code_str(), Some(" "));
+    }
+
+    #[test]
+    fn custom_line_style_needs_two_or_four_dash_lengths() {
+        // silx `isValidLineStyle`: `(offset, ())`, or 2 or 4 numbers.
+        let custom = |pattern: Vec<f32>| LineStyle::Custom {
+            offset: 0.0,
+            pattern,
+        };
+        assert!(custom(vec![]).is_valid());
+        assert!(custom(vec![2.0, 1.0]).is_valid());
+        assert!(custom(vec![2.0, 1.0, 3.0, 1.0]).is_valid());
+        assert!(!custom(vec![2.0]).is_valid());
+        assert!(!custom(vec![2.0, 1.0, 3.0]).is_valid());
+        assert!(LineStyle::Dashed.is_valid());
+        assert_eq!(custom(vec![2.0, 1.0]).code_str(), None);
+    }
 
     #[test]
     fn from_code_maps_every_silx_code() {
@@ -717,17 +894,18 @@ mod tests {
 
     #[test]
     fn render_size_px_overrides_per_symbol() {
-        // Pixel is always a single pixel regardless of the requested size.
-        assert_eq!(Symbol::Pixel.render_size_px(7.0), 1.0);
-        assert_eq!(Symbol::Pixel.render_size_px(20.0), 1.0);
+        // Sizes are points; 96 dpi logical -> x96/72 (silx `size / 72 * dpi`).
+        let px = |pt| points_to_px(pt, 96.0);
+        // Pixel is a 1 pt symbol regardless of the requested size.
+        assert_eq!(Symbol::Pixel.render_size_px(7.0, 96.0, 1.0), px(1.0));
+        assert_eq!(Symbol::Pixel.render_size_px(20.0, 96.0, 1.0), px(1.0));
 
-        // Point shrinks to ceil(0.5 * size) + 1: 7 -> ceil(3.5)+1 = 5;
-        // 8 -> ceil(4)+1 = 5 (the .5 boundary rounds up).
-        assert_eq!(Symbol::Point.render_size_px(7.0), 5.0);
-        assert_eq!(Symbol::Point.render_size_px(8.0), 5.0);
+        // Point shrinks to ceil(0.5 * size) + 1 points *before* the conversion.
+        assert_eq!(Symbol::Point.render_size_px(7.0, 96.0, 1.0), px(5.0));
+        assert_eq!(Symbol::Point.render_size_px(8.0, 96.0, 1.0), px(5.0));
 
-        // The 1px strokes round to the nearest odd pixel: an odd size is kept,
-        // an even size becomes the next odd one up.
+        // The 1px strokes round the converted size to the next odd integer:
+        // 7 pt -> 9.33 px -> 9; 8 pt -> 10.67 px -> 11.
         for s in [
             Symbol::Plus,
             Symbol::VerticalLine,
@@ -737,11 +915,16 @@ mod tests {
             Symbol::TickUp,
             Symbol::TickDown,
         ] {
-            assert_eq!(s.render_size_px(7.0), 7.0, "odd stays odd");
-            assert_eq!(s.render_size_px(8.0), 9.0, "even rounds to next odd");
+            assert_eq!(s.render_size_px(7.0, 96.0, 1.0), 9.0);
+            assert_eq!(s.render_size_px(8.0, 96.0, 1.0), 11.0);
         }
 
-        // Every other symbol keeps the requested size unchanged.
+        // The odd rounding happens in framebuffer pixels (silx rounds `size / 72 * dpi`):
+        // 6 pt is 8 px at 1x -> 9, and 16 px at 2x -> 17 (not 2 * 9).
+        assert_eq!(Symbol::Plus.render_size_px(6.0, 96.0, 1.0), 9.0);
+        assert_eq!(Symbol::Plus.render_size_px(6.0, 96.0, 2.0), 17.0);
+
+        // Every other symbol is the plain points-to-pixels conversion.
         for s in [
             Symbol::Circle,
             Symbol::Square,
@@ -753,9 +936,80 @@ mod tests {
             Symbol::CaretUp,
             Symbol::CaretDown,
         ] {
-            assert_eq!(s.render_size_px(7.0), 7.0);
-            assert_eq!(s.render_size_px(8.0), 8.0);
+            assert_eq!(s.render_size_px(7.0, 96.0, 1.0), px(7.0));
+            assert_eq!(s.render_size_px(8.0, 96.0, 1.0), px(8.0));
         }
+    }
+
+    #[test]
+    fn painter_dashes_follow_silx_styles_at_every_width_and_ppp() {
+        // silx lengths are points x the line width in px: BackendOpenGL.py:898-900,
+        // scale = width / 72 * dpi (GLPlotCurve.py:425). `unit` is that width in px.
+        let near = |a: &[f32], b: &[f32]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+        };
+        for width_pt in [1.0_f32, 2.0] {
+            for ppp in [1.0_f32, 2.0] {
+                let u = points_to_px(width_pt, 96.0) * ppp;
+                let cases = [
+                    (LineStyle::Dashed, vec![3.7, 3.7], vec![1.6, 1.6]),
+                    (LineStyle::DashDot, vec![6.4, 1.0], vec![1.6, 1.6]),
+                    (LineStyle::Dotted, vec![1.0, 1.0], vec![1.65, 1.65]),
+                ];
+                for (style, on, off) in cases {
+                    let (d, g, o) = style.painter_dashes(u).expect("dashed");
+                    let on: Vec<f32> = on.iter().map(|v| v * u).collect();
+                    let off: Vec<f32> = off.iter().map(|v| v * u).collect();
+                    assert!(near(&d, &on), "{style:?} w{width_pt} ppp{ppp}: on {d:?}");
+                    assert!(near(&g, &off), "{style:?} w{width_pt} ppp{ppp}: off {g:?}");
+                    assert_eq!(o, 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn painter_dashes_have_no_minimum_width() {
+        // silx scales by width itself, with no max(width, 1) (GLPlotCurve.py:425).
+        let (d, _, _) = LineStyle::Dashed.painter_dashes(0.5).unwrap();
+        assert!((d[0] - 1.85).abs() < 1e-5, "{d:?}");
+    }
+
+    #[test]
+    fn custom_dash_pattern_and_offset_scale_with_width() {
+        let style = LineStyle::Custom {
+            offset: 1.0,
+            pattern: vec![2.0, 3.0],
+        };
+        // A 2-length pattern is doubled (BackendOpenGL.py:922-923).
+        let (d, g, o) = style.painter_dashes(4.0).unwrap();
+        assert_eq!((d, g, o), (vec![8.0, 8.0], vec![12.0, 12.0], 4.0));
+    }
+
+    #[test]
+    fn dots_per_inch_is_96_until_set() {
+        let ctx = egui::Context::default();
+        assert_eq!(dots_per_inch(&ctx), 96.0);
+        assert_eq!(points_to_px(72.0, dots_per_inch(&ctx)), 96.0);
+    }
+
+    /// silx `getDotsPerInch`: the screen's DPI, 72 below 55 and 96 above 1000,
+    /// per widget; text, line widths and symbols (`points_to_px`) follow it.
+    #[test]
+    fn dots_per_inch_is_per_context_and_clamped_as_silx() {
+        let ctx = egui::Context::default();
+        let other = egui::Context::default();
+        set_dots_per_inch(&ctx, 101.6);
+        assert_eq!(dots_per_inch(&ctx), 101.6);
+        assert_eq!(dots_per_inch(&other), 96.0);
+        assert_eq!(
+            crate::widget::plot_font::text_px(dots_per_inch(&ctx)),
+            10.0 / 72.0 * 101.6
+        );
+        set_dots_per_inch(&ctx, 54.0);
+        assert_eq!(dots_per_inch(&ctx), 72.0);
+        set_dots_per_inch(&ctx, 1001.0);
+        assert_eq!(dots_per_inch(&ctx), 96.0);
     }
 
     #[test]

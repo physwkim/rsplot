@@ -46,12 +46,24 @@ fn clear_wgsl_is_valid() {
 
 #[test]
 fn curve_wgsl_is_valid() {
-    validate_wgsl("curve.wgsl", include_str!("shaders/curve.wgsl"));
+    validate_wgsl(
+        "curve.wgsl",
+        concat!(
+            include_str!("shaders/gl_line.wgsl"),
+            include_str!("shaders/curve.wgsl")
+        ),
+    );
 }
 
 #[test]
 fn errorbars_wgsl_is_valid() {
-    validate_wgsl("errorbars.wgsl", include_str!("shaders/errorbars.wgsl"));
+    validate_wgsl(
+        "errorbars.wgsl",
+        concat!(
+            include_str!("shaders/gl_line.wgsl"),
+            include_str!("shaders/errorbars.wgsl")
+        ),
+    );
 }
 
 #[test]
@@ -61,12 +73,24 @@ fn fill_wgsl_is_valid() {
 
 #[test]
 fn image_wgsl_is_valid() {
-    validate_wgsl("image.wgsl", include_str!("shaders/image.wgsl"));
+    validate_wgsl(
+        "image.wgsl",
+        concat!(
+            include_str!("shaders/axis_scale.wgsl"),
+            include_str!("shaders/image.wgsl")
+        ),
+    );
 }
 
 #[test]
 fn image_rgba_wgsl_is_valid() {
-    validate_wgsl("image_rgba.wgsl", include_str!("shaders/image_rgba.wgsl"));
+    validate_wgsl(
+        "image_rgba.wgsl",
+        concat!(
+            include_str!("shaders/axis_scale.wgsl"),
+            include_str!("shaders/image_rgba.wgsl")
+        ),
+    );
 }
 
 #[test]
@@ -108,6 +132,14 @@ fn scene3d_image_wgsl_is_valid() {
     validate_wgsl(
         "scene3d_image.wgsl",
         include_str!("shaders/scene3d_image.wgsl"),
+    );
+}
+
+#[test]
+fn scene3d_slice_wgsl_is_valid() {
+    validate_wgsl(
+        "scene3d_slice.wgsl",
+        include_str!("shaders/scene3d_slice.wgsl"),
     );
 }
 

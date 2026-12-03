@@ -7,26 +7,29 @@
 //! colorbar; this is the chrome counterpart of silx's `_PlotWidget` margins.
 
 use egui::epaint::TextShape;
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Visuals, pos2, vec2};
+use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 
-use crate::core::colormap::{Colormap, Normalization};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
-use crate::core::items::{LineStyle, Symbol};
-use crate::core::marker::{Marker, MarkerKind, TextAnchor};
+use crate::core::items::{LineStyle, Symbol, dots_per_inch, points_to_px};
+use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
+use crate::core::plot::{BackendLook, GraphCursor};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
-    HandleKind, ManagedRoi, Roi, RoiInteractionMode, arc_inner_radius, arc_outer_radius,
+    ArcGeometry, HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius,
+    arc_outer_radius,
 };
-use crate::core::shape::{Line, Shape, ShapeKind, triangulate_simple_polygon};
+use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
 use crate::core::ticklayout::{
     TICK_LABELS_PER_INCH_MICROSECONDS, adaptive_n_ticks, adaptive_n_ticks_density, nice_num,
 };
-use crate::core::transform::{Axis, AxisSide, Scale, Transform, YAxis};
+use crate::core::transform::Margins;
+use crate::core::transform::{Axis, AxisSide, GL_TIE_SHIFT, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::widget::interaction;
+use crate::widget::plot_font::{self, Raster};
 
-/// Colors used to draw the chrome, derived from the active egui visuals so the
-/// chrome follows light/dark theme.
+/// Colors used to draw the chrome, resolved from the plot's own foreground,
+/// grid and background colours (never from the host egui theme).
 pub struct Style {
     /// Frame, tick marks, and colorbar border.
     pub axis: Color32,
@@ -39,39 +42,24 @@ pub struct Style {
 }
 
 impl Style {
-    /// Build a chrome style from egui visuals (axis/text = text color, grid = a
-    /// faint tint of it, readout = the themed window fill).
-    pub fn from_visuals(v: &Visuals) -> Self {
-        let text = v.text_color();
-        let fill = v.window_fill();
+    /// Axes, frame, ticks and label text take `foreground`; the grid takes
+    /// `grid` or, when `None`, the foreground (silx `setForegroundColor` /
+    /// `setGridColor`); the readout sits on `background`.
+    pub fn new(foreground: Color32, background: Color32, grid: Option<Color32>) -> Self {
         Self {
-            axis: text,
-            grid: crate::core::color::with_alpha(text, 28),
-            text,
-            readout_bg: crate::core::color::with_alpha(fill, 210),
+            axis: foreground,
+            grid: grid.unwrap_or(foreground),
+            text: foreground,
+            readout_bg: crate::core::color::with_alpha(background, 210),
         }
-    }
-
-    /// Apply the plot's color overrides: `fg` (when set) recolors the axes,
-    /// frame, ticks, and label text; `grid` (when set) recolors the grid lines
-    /// (silx `setForegroundColor` / `setGridColor`).
-    pub fn with_overrides(mut self, fg: Option<Color32>, grid: Option<Color32>) -> Self {
-        if let Some(c) = fg {
-            self.axis = c;
-            self.text = c;
-            // Default the grid to a faint tint of the new foreground unless the
-            // caller also overrides it below.
-            self.grid = crate::core::color::with_alpha(c, 28);
-        }
-        if let Some(g) = grid {
-            self.grid = g;
-        }
-        self
     }
 }
 
 /// Where the data area and (optional) colorbar sit inside the widget rect.
 pub struct ChromeLayout {
+    /// The plot frame rect the margins apply to (the widget rect minus the
+    /// interactive colorbar column).
+    pub plot: Rect,
     /// Rect the data layer (image/curve) and axes occupy.
     pub data_area: Rect,
     /// Colorbar strip rect, or `None` when the plot has no colormap.
@@ -104,171 +92,104 @@ pub struct ExtraAxisSlot {
     pub label_x: f32,
 }
 
-// Fixed-pixel gutters. Left holds Y tick labels; bottom holds X tick labels;
-// top/right are breathing room. With a colorbar the right gutter also holds the
-// strip and its value labels.
-const GUTTER_LEFT: f32 = 52.0;
-const GUTTER_BOTTOM: f32 = 30.0;
-const GUTTER_TOP: f32 = 12.0;
-const GUTTER_RIGHT: f32 = 12.0;
-const GUTTER_Y2: f32 = 52.0;
-const CBAR_WIDTH: f32 = 16.0;
-const CBAR_LABELS: f32 = 46.0;
-// An interactive (histogram) colorbar reserves a wider gutter: the whole
-// HistogramColorBar (value histogram + gradient strip + level labels) is laid
-// out inside the colorbar rect, not just the strip with labels painted beside
-// it. Matches `INTERACTIVE_COLORBAR_WIDTH` in `high_level.rs`.
-const CBAR_INTERACTIVE_WIDTH: f32 = 175.0;
-// Extra gutter claimed by an axis title / label when present.
-const TITLE_H: f32 = 18.0;
-const LABEL_H: f32 = 16.0;
-// Least distance from the data area's top edge at which a Rect/HRange/VRange
-// ROI's name label is anchored: the 11 pt label row plus its 3 px padding, so
-// the label (drawn above its anchor) stays inside the area instead of over the
-// title gutter. See [`draw_roi`].
-const ROI_LABEL_INSET: f32 = 16.0;
+/// Tick mark length, logical px: silx's 5 * devicePixelRatio device px
+/// (GLPlotFrame.py:70, _PlotAxis.py:224).
+const TICK_LENGTH: f32 = 5.0;
 
-/// What chrome the plot needs space reserved for. Drives [`layout`]'s gutter
-/// sizes so titles/labels, a colorbar, and a y2 axis all get room.
+// Width of one extra (or y2) axis slot: its tick labels.
+const EXTRA_AXIS_W: f32 = 52.0;
+// The interactive (histogram) colorbar takes a column for the whole
+// HistogramColorBar (value histogram + gradient strip + level labels). Matches `INTERACTIVE_COLORBAR_WIDTH` in `high_level.rs`.
+const CBAR_INTERACTIVE_WIDTH: f32 = 175.0;
+// Width of a rotated axis label beside an extra axis.
+const LABEL_H: f32 = 16.0;
+
+/// What the chrome lays out around the data area: the plot's margins, plus the
+/// interactive colorbar column and the extra axes.
 #[derive(Clone, Default)]
 pub struct ChromeRequest {
-    /// A vertical colorbar in the right gutter.
+    /// silx `setAxesMargins`: the one rule that sizes the data area. Titles,
+    /// axis labels and ticks are drawn inside it.
+    pub margins: Margins,
+    /// The interactive histogram colorbar (drag-to-set levels), a column at the
+    /// right edge outside the margins. The static `ColorBarWidget` is not
+    /// chrome: the plot allocates it as a column beside the chrome rect.
     pub colorbar: bool,
-    /// The colorbar is an interactive histogram colorbar (drag-to-set levels),
-    /// which claims a wider gutter than a static strip. Only honored with
-    /// `colorbar`.
-    pub colorbar_interactive: bool,
-    /// A secondary right (y2) axis with ticks in the right gutter.
+    /// A secondary right (y2) axis; its ticks take the first slot beside the
+    /// data area that extra right axes stack after.
     pub y2: bool,
-    /// A graph title above the data area.
-    pub title: bool,
-    /// An X-axis label below the X tick labels.
-    pub x_label: bool,
-    /// A (left) Y-axis label at the far left.
-    pub y_label: bool,
-    /// A right (y2) Y-axis label at the far right (only honored with `y2`).
-    pub y2_label: bool,
     /// Whether the axes (frame/ticks/labels) are *hidden* (the inverse of silx
-    /// `isAxesDisplayed`). When `true` the axis gutters collapse to zero so the
-    /// data area fills the whole rect, mirroring silx `setAxesDisplayed(False)`
-    /// -> `setAxesMargins(0, 0, 0, 0)` (`PlotWidget.py:2838-2851`). Defaults to
-    /// `false` (axes shown, normal gutters), so a `ChromeRequest::default()`
-    /// reserves the usual gutters. The widget sets it from
+    /// `isAxesDisplayed`). The margins are then zero so the data area fills the
+    /// plot rect, silx `setAxesDisplayed(False)` -> `setAxesMargins(0, 0, 0, 0)`
+    /// (`PlotWidget.py:2838-2851`). The widget sets it from
     /// `!Plot::axes_displayed()`.
     pub axes_hidden: bool,
-    /// Extra Y axes to reserve stacked gutter space for, in `Plot::extra` order.
-    /// Each reserves a slot on its side outside the built-in gutters; honored
-    /// only when the axes are shown (`axes_hidden == false`).
+    /// Extra Y axes to stack beside the data area, in `Plot::extra` order. An
+    /// rsplot extension (silx has no extra axes): they are drawn inside the
+    /// margins like y2. Honored only when the axes are shown.
     pub extra: Vec<ExtraAxisChrome>,
 }
 
-/// Reserve gutters for axis labels (a colorbar and/or a right y2 axis, if
-/// requested) and return the resulting data area and colorbar rects. A colorbar
-/// and a y2 axis both claim the right gutter; the colorbar takes precedence when
-/// both are requested. Titles and axis labels each grow their own gutter.
+/// Size the data area by the margins (silx `GLPlotFrame.margins`) and place the
+/// interactive colorbar column and the extra axes. The colorbar column is taken
+/// from the right of `full` before the margins apply, as silx's `ColorBarWidget`
+/// sits outside the plot widget.
 pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
-    // An interactive colorbar lays the whole HistogramColorBar inside its rect, so
-    // its rect width == its reservation width; a static strip is `CBAR_WIDTH` wide
-    // with `CBAR_LABELS` painted beside it (rect is just the strip).
-    let (cbar_reserve, cbar_width) = if req.colorbar_interactive {
-        (CBAR_INTERACTIVE_WIDTH, CBAR_INTERACTIVE_WIDTH)
+    let plot = if req.colorbar {
+        Rect::from_min_max(
+            full.min,
+            pos2(
+                (full.right() - CBAR_INTERACTIVE_WIDTH).max(full.left()),
+                full.bottom(),
+            ),
+        )
     } else {
-        (CBAR_WIDTH + CBAR_LABELS, CBAR_WIDTH)
+        full
     };
-
-    // Axes hidden: collapse every axis gutter to zero so the data area fills the
-    // whole rect (silx setAxesDisplayed(False) -> setAxesMargins(0,0,0,0)). A
-    // colorbar still claims its right strip, matching silx where the colorbar is
-    // a separate widget unaffected by the axes-margins toggle.
+    let margins = if req.axes_hidden {
+        Margins::ZERO
+    } else {
+        req.margins
+    };
+    let data_area = margins.data_area(plot);
+    let colorbar = req.colorbar.then(|| {
+        Rect::from_min_max(
+            pos2(plot.right(), data_area.top()),
+            pos2(full.right(), data_area.bottom()),
+        )
+    });
     if req.axes_hidden {
-        let right = if req.colorbar {
-            GUTTER_RIGHT + cbar_reserve
-        } else {
-            0.0
-        };
-        let data_area = Rect::from_min_max(
-            pos2(full.left(), full.top()),
-            pos2(full.right() - right, full.bottom()),
-        );
-        let colorbar = req.colorbar.then(|| {
-            let x0 = data_area.right() + GUTTER_RIGHT;
-            Rect::from_min_max(
-                pos2(x0, data_area.top()),
-                pos2(x0 + cbar_width, data_area.bottom()),
-            )
-        });
         return ChromeLayout {
+            plot,
             data_area,
             colorbar,
             extra: Vec::new(),
         };
     }
 
-    let right_axis = if req.colorbar {
-        GUTTER_RIGHT + cbar_reserve
-    } else if req.y2 {
-        GUTTER_Y2
-    } else {
-        GUTTER_RIGHT
-    };
-    // A y2 label adds rotated text outside the y2 ticks.
-    let base_right = right_axis + if req.y2 && req.y2_label { LABEL_H } else { 0.0 };
-    let base_left = GUTTER_LEFT + if req.y_label { LABEL_H } else { 0.0 };
-    let top = GUTTER_TOP + if req.title { TITLE_H } else { 0.0 };
-    let bottom = GUTTER_BOTTOM + if req.x_label { LABEL_H } else { 0.0 };
-
-    // Extra axes stack outward beyond the base gutters: each reserves a tick
-    // slot (`GUTTER_Y2`) on its side plus room for its rotated label.
-    let extra_slot = |label: bool| GUTTER_Y2 + if label { LABEL_H } else { 0.0 };
-    let mut extra_left_reserve = 0.0;
-    let mut extra_right_reserve = 0.0;
-    for ax in &req.extra {
-        match ax.side {
-            AxisSide::Left => extra_left_reserve += extra_slot(ax.label),
-            AxisSide::Right => extra_right_reserve += extra_slot(ax.label),
-        }
-    }
-    let left = base_left + extra_left_reserve;
-    let right = base_right + extra_right_reserve;
-
-    let data_area = Rect::from_min_max(
-        pos2(full.left() + left, full.top() + top),
-        pos2(full.right() - right, full.bottom() - bottom),
-    );
-    let colorbar = req.colorbar.then(|| {
-        let x0 = data_area.right() + GUTTER_RIGHT;
-        Rect::from_min_max(
-            pos2(x0, data_area.top()),
-            pos2(x0 + cbar_width, data_area.bottom()),
-        )
-    });
-
-    // Position each extra axis just outside the base gutter on its side, then
-    // step the per-side cursor outward (toward the widget edge) for the next.
-    let mut right_cursor = data_area.right() + base_right;
-    let mut left_cursor = data_area.left() - base_left;
+    // Extra axes stack outward from the data area; y2 owns the first right slot.
+    let mut right_cursor = data_area.right() + if req.y2 { EXTRA_AXIS_W } else { 0.0 };
+    let mut left_cursor = data_area.left();
     let mut extra = Vec::with_capacity(req.extra.len());
     for ax in &req.extra {
-        let slot = extra_slot(ax.label);
+        let slot = EXTRA_AXIS_W + if ax.label { LABEL_H } else { 0.0 };
         let entry = match ax.side {
             AxisSide::Right => {
                 let baseline_x = right_cursor;
-                let label_x = baseline_x + GUTTER_Y2 + LABEL_H * 0.5;
                 right_cursor += slot;
                 ExtraAxisSlot {
                     side: ax.side,
                     baseline_x,
-                    label_x,
+                    label_x: baseline_x + EXTRA_AXIS_W + LABEL_H * 0.5,
                 }
             }
             AxisSide::Left => {
                 let baseline_x = left_cursor;
-                let label_x = baseline_x - GUTTER_Y2 - LABEL_H * 0.5;
                 left_cursor -= slot;
                 ExtraAxisSlot {
                     side: ax.side,
                     baseline_x,
-                    label_x,
+                    label_x: baseline_x - EXTRA_AXIS_W - LABEL_H * 0.5,
                 }
             }
         };
@@ -276,6 +197,7 @@ pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
     }
 
     ChromeLayout {
+        plot,
         data_area,
         colorbar,
         extra,
@@ -386,22 +308,10 @@ fn log_decade_ticks(min: f64, max: f64) -> Vec<f64> {
     ticks
 }
 
-/// Format a log-axis decade tick VALUE: plain decimal in the everyday range,
-/// scientific notation outside it (e.g. 1e-6, 1e9). Used by the inline colorbar,
-/// which labels values like silx's colorbar; the data axes use
-/// [`format_axis_log_tick`] instead.
-fn format_log_tick(v: f64) -> String {
-    if (1e-4..1e6).contains(&v) {
-        format!("{v}")
-    } else {
-        format!("{v:e}")
-    }
-}
-
 /// Axis log-decade tick label — silx `GLPlotFrame.py:395` `"1e%+03d" % logPos`:
 /// the base-10 exponent, signed, zero-padded to at least two digits, e.g.
 /// `1e+02`, `1e-06`, `1e+12`. The data axes label the exponent (matching silx's
-/// GL frame); the inline colorbar keeps value labels via [`format_log_tick`].
+/// GL frame).
 fn format_axis_log_tick(v: f64) -> String {
     let logpos = v.log10().round() as i32;
     format!("1e{logpos:+03}")
@@ -410,8 +320,15 @@ fn format_axis_log_tick(v: f64) -> String {
 /// Tick values plus their formatted labels for one axis: "nice" numbers on a
 /// linear axis, one-per-decade on a log axis. The default [`TickMode::Numeric`]
 /// path is unchanged.
-fn axis_ticks(axis: &Axis, max_ticks: usize) -> Vec<(f64, String)> {
-    axis_ticks_with_mode(axis, max_ticks, TickMode::Numeric, TimeZone::Utc, 0.0)
+fn axis_ticks(axis: &Axis, max_ticks: usize, length_in: f64) -> Vec<(f64, String)> {
+    axis_ticks_with_mode(
+        axis,
+        max_ticks,
+        length_in,
+        TickMode::Numeric,
+        TimeZone::Utc,
+        0.0,
+    )
 }
 
 /// As [`axis_ticks`] but honoring the axis [`TickMode`]. With
@@ -435,6 +352,7 @@ fn axis_ticks(axis: &Axis, max_ticks: usize) -> Vec<(f64, String)> {
 fn axis_ticks_with_mode(
     axis: &Axis,
     max_ticks: usize,
+    length_in: f64,
     tick_mode: TickMode,
     tz: TimeZone,
     time_offset: f64,
@@ -470,6 +388,7 @@ fn axis_ticks_with_mode(
             .collect();
     }
     match axis.scale {
+        Scale::Asinh => asinh_ticks(axis, length_in),
         Scale::Linear => {
             let (ticks, step) = nice_ticks(axis.min, axis.max, max_ticks);
             ticks
@@ -484,32 +403,67 @@ fn axis_ticks_with_mode(
     }
 }
 
-fn linear_minor_ticks(axis: &Axis, major: &[(f64, String)]) -> Vec<f64> {
-    if major.len() < 2 {
+/// silx asinh axis ticks (`_PlotFrameCore.py:394-457`): linear in asinh space,
+/// reverted and snapped to `sign·10^floor(log10|v|)`, deduplicated, with 0 added
+/// across zero and ticks within 0.5 in of 0 dropped. Fewer than two survivors
+/// fall back to the linear-in-asinh-space ticks (labels use [`format_tick`]).
+fn asinh_ticks(axis: &Axis, length_in: f64) -> Vec<(f64, String)> {
+    let (lo, hi) = (axis.min, axis.max);
+    if lo == hi || !lo.is_finite() || !hi.is_finite() {
         return Vec::new();
     }
-    let major_step = (major[1].0 - major[0].0).abs();
-    if !major_step.is_finite() || major_step <= 0.0 {
-        return Vec::new();
+    let n_ticks = (2 * ((1.3 * length_in).round_ties_even() as i64) / 2 + 1).max(3) as usize;
+    let (smin, smax) = (Scale::Asinh.apply(lo), Scale::Asinh.apply(hi));
+    let linspace: Vec<f64> = (0..n_ticks)
+        .map(|i| {
+            if i == n_ticks - 1 {
+                smax
+            } else {
+                smin + i as f64 * ((smax - smin) / (n_ticks - 1) as f64)
+            }
+        })
+        .map(|s| Scale::Asinh.revert(s))
+        .collect();
+    let mut ticks: Vec<f64> = linspace
+        .iter()
+        .map(|&v| v.signum() * 10f64.powf(v.abs().log10().floor()))
+        .map(|v| if v.is_nan() { 0.0 } else { v })
+        .filter(|v| v.is_finite() && lo <= *v && *v <= hi)
+        .collect();
+    let crossing = lo * hi < 0.0;
+    if crossing {
+        ticks.push(0.0);
     }
-    let minor_step = major_step / 5.0;
-    let start = (axis.min / minor_step).ceil() as i64 - 1;
-    let end = (axis.max / minor_step).floor() as i64 + 1;
-    let major_eps = minor_step * 1e-6;
-    let mut ticks = Vec::new();
-    for i in start..=end {
-        let v = i as f64 * minor_step;
-        if v <= axis.min || v >= axis.max {
-            continue;
-        }
-        let major_multiple = ((v - major[0].0) / major_step).round();
-        let nearest_major = major[0].0 + major_multiple * major_step;
-        if (v - nearest_major).abs() <= major_eps {
-            continue;
-        }
-        ticks.push(v);
+    ticks.sort_by(f64::total_cmp);
+    ticks.dedup();
+    if crossing {
+        ticks.retain(|&v| {
+            let d = length_in * (Scale::Asinh.apply(v) / (smax - smin)).abs();
+            d == 0.0 || d >= 0.5
+        });
     }
-    ticks
+    if ticks.len() >= 2 {
+        return ticks
+            .into_iter()
+            .map(|v| {
+                let label = if v == 0.0 {
+                    "0".to_string()
+                } else {
+                    let sign = if v < 0.0 { "-" } else { "" };
+                    format!("{sign}1e{}", v.abs().log10().floor() as i32)
+                };
+                (v, label)
+            })
+            .collect();
+    }
+    let step = linspace
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(f64::INFINITY, f64::min);
+    linspace
+        .into_iter()
+        .map(|v| (v, format_tick(v, step)))
+        .collect()
 }
 
 fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
@@ -536,14 +490,18 @@ fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
     ticks
 }
 
-fn minor_ticks(axis: &Axis, major: &[(f64, String)]) -> Vec<f64> {
+/// Unlabeled sub-ticks (tick marks, no grid line). silx emits them on log axes
+/// only (`_PlotAxis._ticksGenerator`); linear axes have none.
+fn minor_ticks(axis: &Axis) -> Vec<f64> {
     match axis.scale {
-        Scale::Linear => linear_minor_ticks(axis, major),
+        Scale::Linear | Scale::Asinh => Vec::new(),
         Scale::Log10 => log_minor_ticks(axis),
     }
 }
 
-/// Draw the frame, optional grid, ticks, and tick labels around the data area.
+/// Draw the frame, ticks, and tick labels around the data area. The grid is
+/// drawn separately by [`draw_grid_with_x_tick_mode`], which the caller paints
+/// under the plot items (silx draws it in the frame layer, below the items).
 ///
 /// `x_max_ticks` / `y_max_ticks` cap the number of major ticks on each axis.
 /// `None` adapts the count to the axis's pixel size (silx `niceNumbersAdaptative`,
@@ -552,7 +510,6 @@ pub fn draw_axes(
     painter: &Painter,
     t: &Transform,
     style: &Style,
-    grid_mode: GraphGrid,
     x_max_ticks: Option<usize>,
     y_max_ticks: Option<usize>,
 ) {
@@ -560,7 +517,6 @@ pub fn draw_axes(
         painter,
         t,
         style,
-        grid_mode,
         x_max_ticks,
         y_max_ticks,
         TickMode::Numeric,
@@ -598,6 +554,188 @@ impl LabelCull {
     }
 }
 
+/// Major ticks of one axis: data value and label.
+type TickList = Vec<(f64, String)>;
+
+/// silx lays the ticks out between the two frame lines, not the data edges:
+/// `margins.left - 0.5` to `width - margins.right + 0.5` device px
+/// (GLPlotFrame.py:907-913), one device px longer than the data area. Both the
+/// tick count (`_PlotAxis.py:452`) and the tick positions use that span. Returns
+/// its `(start, length)` in logical px for an area edge `lo` and length `len`.
+fn tick_span(lo: f32, len: f32, ppp: f32) -> (f32, f32) {
+    (lo - 0.5 / ppp, len + 1.0 / ppp)
+}
+
+/// Logical x of the tick for data value `v`, mapped onto [`tick_span`].
+fn tick_x(t: &Transform, v: f64, ppp: f32) -> f32 {
+    let a = t.area;
+    let frac = (t.data_to_pixel(v, t.y.min).x - a.left()) / a.width();
+    let (lo, len) = tick_span(a.left(), a.width(), ppp);
+    lo + frac * len
+}
+
+/// Logical y of the tick for data value `v`, mapped onto [`tick_span`].
+fn tick_y(t: &Transform, v: f64, ppp: f32) -> f32 {
+    let a = t.area;
+    let frac = (t.data_to_pixel(t.x.min, v).y - a.top()) / a.height();
+    let (lo, len) = tick_span(a.top(), a.height(), ppp);
+    lo + frac * len
+}
+
+/// Axis length in inches over [`tick_span`] — silx `axisLengthInches`
+/// (`_PlotFrameCore.py:398`), at the same logical dpi as [`adaptive_n_ticks`].
+fn axis_length_in(len: f32, ppp: f32, dpi: f32) -> f64 {
+    f64::from(tick_span(0.0, len, ppp).1) / f64::from(dpi)
+}
+
+/// The vertical tick count shared by the left, y2 and extra axes: the user cap,
+/// else silx's length-adaptive count (`_PlotAxis.py:452-461`) over the
+/// [`tick_span`] length.
+fn y_tick_count(y_max_ticks: Option<usize>, height: f32, ppp: f32, dpi: f32) -> usize {
+    y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(tick_span(0.0, height, ppp).1), dpi))
+}
+
+/// The major tick lists `(x, y)` of both axes, shared by the grid and the axes
+/// so both always sit on the same ticks, at the pixels per point and DPI of
+/// `ctx`.
+fn axis_tick_lists(
+    t: &Transform,
+    x_max_ticks: Option<usize>,
+    y_max_ticks: Option<usize>,
+    x_tick_mode: TickMode,
+    x_time_zone: TimeZone,
+    x_time_offset: f64,
+    ctx: &egui::Context,
+) -> (TickList, TickList) {
+    let area = t.area;
+    let (ppp, dpi) = (ctx.pixels_per_point(), dots_per_inch(ctx));
+    // With no explicit cap, the tick count adapts to each axis's logical length
+    // (silx `_PlotAxis.py:452-461`): 1.3 labels per inch, no dpr factor.
+    let x_ticks_n = x_max_ticks.unwrap_or_else(|| {
+        let len_px = f64::from(tick_span(0.0, area.width(), ppp).1);
+        // silx reduces the time axis to 1.0 label/inch (from 1.3) in the
+        // microseconds regime — span <= ~2 s so `bestUnit == MICRO_SECONDS` —
+        // before `calcTicksAdaptive` (`GLPlotFrame.py:451-457`). Only when the
+        // TimeSeries-on-linear path is actually taken (a log axis falls back to
+        // numeric decades). `time_offset` cancels in the span difference.
+        if x_tick_mode == TickMode::TimeSeries
+            && t.x.scale == Scale::Linear
+            && dtime_ticks::best_unit((t.x.max - t.x.min).abs()).1
+                == dtime_ticks::DtUnit::MicroSeconds
+        {
+            adaptive_n_ticks_density(len_px, TICK_LABELS_PER_INCH_MICROSECONDS, dpi)
+        } else {
+            adaptive_n_ticks(len_px, dpi)
+        }
+    });
+    let y_ticks_n = y_tick_count(y_max_ticks, area.height(), ppp, dpi);
+    let xticks = axis_ticks_with_mode(
+        &t.x,
+        x_ticks_n,
+        axis_length_in(area.width(), ppp, dpi),
+        x_tick_mode,
+        x_time_zone,
+        x_time_offset,
+    );
+    let yticks = axis_ticks_with_mode(
+        &t.y,
+        y_ticks_n,
+        axis_length_in(area.height(), ppp, dpi),
+        TickMode::Numeric,
+        TimeZone::Utc,
+        0.0,
+    );
+    (xticks, yticks)
+}
+
+/// GL rasterises vertices snapped to 1/256 of a device pixel.
+fn gl_subpixel(c: f32) -> f32 {
+    (c * 256.0).round() / 256.0
+}
+
+/// Device pixels `(first, count)` lit by a GL vertical line of `width` device px
+/// centred on device `c`: pixel centres in `[c - w/2, c + w/2)` qualify, so a
+/// one-pixel line exactly on a boundary `X` lights column `X - 1`.
+fn vline_span(c: f32, width: f32) -> (f32, f32) {
+    let c = gl_subpixel(c);
+    let first = (c - 0.5 * width - 0.5).ceil();
+    let last = (c + 0.5 * width - 0.5).ceil() - 1.0;
+    (first, (last - first + 1.0).max(1.0))
+}
+
+/// The horizontal counterpart in screen coordinates (y down). GL's window y is
+/// flipped, so the interval is `(c - w/2, c + w/2]`: a one-pixel line exactly on
+/// boundary `Y` lights row `Y`.
+fn hline_span(c: f32, width: f32) -> (f32, f32) {
+    let c = gl_subpixel(c);
+    let first = (c - 0.5 * width - 0.5).floor() + 1.0;
+    let last = (c + 0.5 * width - 0.5).floor();
+    (first, (last - first + 1.0).max(1.0))
+}
+
+/// Logical `(centre, width)` of the pixel-aligned strip a span covers.
+fn span_stroke((first, count): (f32, f32), ppp: f32) -> (f32, f32) {
+    ((first + 0.5 * count) / ppp, count / ppp)
+}
+
+/// Centre of the device pixel a one-pixel GL vertical line at logical `v` lights.
+fn vline_pos(v: f32, ppp: f32) -> f32 {
+    span_stroke(vline_span(v * ppp, 1.0), ppp).0
+}
+
+/// Centre of the device pixel a one-pixel GL horizontal line at logical `v`
+/// lights.
+fn hline_pos(v: f32, ppp: f32) -> f32 {
+    span_stroke(hline_span(v * ppp, 1.0), ppp).0
+}
+
+/// Draw the grid lines on the major ticks of [`draw_axes_with_x_tick_mode`],
+/// whatever grid `grid_mode` asks for: silx's OpenGL backend turns "major" and
+/// "both" into `GRID_MAIN_TICKS` (BackendOpenGL.py:1627-1629,
+/// GLPlotFrame.py:292-315), the labelled ticks. It paints the grid in the frame
+/// layer, under the plot items, so call this before the image/curve callbacks.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_grid_with_x_tick_mode(
+    painter: &Painter,
+    t: &Transform,
+    style: &Style,
+    grid_mode: GraphGrid,
+    x_max_ticks: Option<usize>,
+    y_max_ticks: Option<usize>,
+    x_tick_mode: TickMode,
+    x_time_zone: TimeZone,
+    x_time_offset: f64,
+) {
+    let area = t.area;
+    // Grid lines belong to the data layer: clipped to the data area, so a line
+    // on the frame edge does not bleed past it.
+    let painter = &painter.with_clip_rect(area);
+    let ppp = painter.ctx().pixels_per_point();
+    let grid = Stroke::new(1.0 / ppp, style.grid);
+    let (xticks, yticks) = axis_tick_lists(
+        t,
+        x_max_ticks,
+        y_max_ticks,
+        x_tick_mode,
+        x_time_zone,
+        x_time_offset,
+        painter.ctx(),
+    );
+    if grid_mode.major() {
+        // Grid lines first, so the frame and ticks sit on top of them.
+        // A tick on the data-area edge has its grid line on the frame, outside
+        // the viewport (silx draws it there, so nothing shows inside).
+        for (xv, _) in xticks.iter().filter(|(v, _)| *v > t.x.min && *v < t.x.max) {
+            let px = tick_x(t, *xv, ppp);
+            painter.vline(vline_pos(px, ppp), area.y_range(), grid);
+        }
+        for (yv, _) in yticks.iter().filter(|(v, _)| *v > t.y.min && *v < t.y.max) {
+            let py = tick_y(t, *yv, ppp);
+            painter.hline(area.x_range(), hline_pos(py, ppp), grid);
+        }
+    }
+}
+
 /// As [`draw_axes`] but honoring the X-axis [`TickMode`]: with
 /// [`TickMode::TimeSeries`] the X tick positions and labels are produced by
 /// [`dtime_ticks`] (epoch-seconds data values) laid out in `x_time_zone`'s
@@ -610,7 +748,6 @@ pub fn draw_axes_with_x_tick_mode(
     painter: &Painter,
     t: &Transform,
     style: &Style,
-    grid_mode: GraphGrid,
     x_max_ticks: Option<usize>,
     y_max_ticks: Option<usize>,
     x_tick_mode: TickMode,
@@ -618,69 +755,25 @@ pub fn draw_axes_with_x_tick_mode(
     x_time_offset: f64,
 ) {
     let area = t.area;
-    let axis = Stroke::new(1.0_f32, style.axis);
-    let grid = Stroke::new(1.0_f32, style.grid);
-    // `style.grid` is itself translucent (alpha 28), so a premultiplied read +
-    // rewrap would crush the minor-grid RGB toward black; `with_alpha` keeps the
-    // straight RGB and just halves the alpha.
-    let minor_grid = Stroke::new(
-        1.0_f32,
-        crate::core::color::with_alpha(style.grid, style.grid.a() / 2),
+    let ppp = painter.ctx().pixels_per_point();
+    let axis = Stroke::new(1.0 / ppp, style.axis);
+    let font = plot_font::text_font(painter.ctx());
+    let tick_len = TICK_LENGTH;
+
+    let (xticks, yticks) = axis_tick_lists(
+        t,
+        x_max_ticks,
+        y_max_ticks,
+        x_tick_mode,
+        x_time_zone,
+        x_time_offset,
+        painter.ctx(),
     );
-    let font = FontId::proportional(11.0);
-    let tick_len = 4.0;
 
-    // With no explicit cap, the tick count adapts to each axis's physical pixel
-    // length (silx `niceNumbersAdaptative`, `GLPlotFrame.py:414-425`): 1.3 labels
-    // per inch. egui `Rect` extents are logical points, so scale by
-    // `pixels_per_point` to device pixels, matching silx's physical-pixel input.
-    let ppp = f64::from(painter.ctx().pixels_per_point());
-    let x_ticks_n = x_max_ticks.unwrap_or_else(|| {
-        let len_px = f64::from(area.width()) * ppp;
-        // silx reduces the time axis to 1.0 label/inch (from 1.3) in the
-        // microseconds regime — span <= ~2 s so `bestUnit == MICRO_SECONDS` —
-        // before `calcTicksAdaptive` (`GLPlotFrame.py:451-457`). Only when the
-        // TimeSeries-on-linear path is actually taken (a log axis falls back to
-        // numeric decades). `time_offset` cancels in the span difference.
-        if x_tick_mode == TickMode::TimeSeries
-            && t.x.scale == Scale::Linear
-            && dtime_ticks::best_unit((t.x.max - t.x.min).abs()).1
-                == dtime_ticks::DtUnit::MicroSeconds
-        {
-            adaptive_n_ticks_density(len_px, TICK_LABELS_PER_INCH_MICROSECONDS)
-        } else {
-            adaptive_n_ticks(len_px)
-        }
-    });
-    let y_ticks_n = y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(area.height()) * ppp));
-    let xticks = axis_ticks_with_mode(&t.x, x_ticks_n, x_tick_mode, x_time_zone, x_time_offset);
-    let yticks = axis_ticks_with_mode(&t.y, y_ticks_n, TickMode::Numeric, TimeZone::Utc, 0.0);
-
-    if grid_mode.minor() {
-        for xv in minor_ticks(&t.x, &xticks) {
-            let px = t.data_to_pixel(xv, t.y.min).x;
-            painter.vline(px, area.y_range(), minor_grid);
-        }
-        for yv in minor_ticks(&t.y, &yticks) {
-            let py = t.data_to_pixel(t.x.min, yv).y;
-            painter.hline(area.x_range(), py, minor_grid);
-        }
-    }
-
-    if grid_mode.major() {
-        // Grid lines first, so the frame and ticks sit on top of them.
-        for (xv, _) in &xticks {
-            let px = t.data_to_pixel(*xv, t.y.min).x;
-            painter.vline(px, area.y_range(), grid);
-        }
-        for (yv, _) in &yticks {
-            let py = t.data_to_pixel(t.x.min, *yv).y;
-            painter.hline(area.x_range(), py, grid);
-        }
-    }
-
+    // silx strokes the frame on the boundary just outside the data viewport
+    // (GLPlotFrame.py:907-913), never over the outermost data pixels.
     painter.rect_stroke(
-        area,
+        area.expand(axis.width),
         egui::CornerRadius::ZERO,
         axis,
         egui::StrokeKind::Inside,
@@ -689,35 +782,70 @@ pub fn draw_axes_with_x_tick_mode(
     // X ticks + labels below the bottom edge.
     let mut x_cull = LabelCull::default();
     for (xv, label) in &xticks {
-        let px = t.data_to_pixel(*xv, t.y.min).x;
+        let px = tick_x(t, *xv, ppp);
+        let mark_x = vline_pos(px, ppp);
         painter.line_segment(
-            [pos2(px, area.bottom()), pos2(px, area.bottom() + tick_len)],
+            [
+                pos2(mark_x, area.bottom() + axis.width),
+                pos2(mark_x, area.bottom() + axis.width - tick_len),
+            ],
             axis,
         );
         let galley = painter.layout_no_wrap(label.clone(), font.clone(), style.text);
         let half_w = galley.size().x * 0.5;
         if x_cull.admit(px - half_w, px + half_w) {
-            painter.galley(
-                pos2(px - half_w, area.bottom() + tick_len + 2.0),
+            gl_text(
+                painter,
                 galley,
+                pos2(px, area.bottom() + tick_len),
+                (HAlign::Center, VAlign::Top),
+                Raster::Math,
                 style.text,
             );
         }
     }
+    // Unlabeled (log sub-)ticks are half length.
+    for xv in minor_ticks(&t.x) {
+        let mark_x = vline_pos(tick_x(t, xv, ppp), ppp);
+        painter.line_segment(
+            [
+                pos2(mark_x, area.bottom() + axis.width),
+                pos2(mark_x, area.bottom() + axis.width - 0.5 * tick_len),
+            ],
+            axis,
+        );
+    }
+    for yv in minor_ticks(&t.y) {
+        let mark_y = hline_pos(tick_y(t, yv, ppp), ppp);
+        painter.line_segment(
+            [
+                pos2(area.left() - axis.width, mark_y),
+                pos2(area.left() - axis.width + 0.5 * tick_len, mark_y),
+            ],
+            axis,
+        );
+    }
     // Y ticks + labels left of the left edge.
     let mut y_cull = LabelCull::default();
     for (yv, label) in &yticks {
-        let py = t.data_to_pixel(t.x.min, *yv).y;
+        let py = tick_y(t, *yv, ppp);
+        let mark_y = hline_pos(py, ppp);
         painter.line_segment(
-            [pos2(area.left() - tick_len, py), pos2(area.left(), py)],
+            [
+                pos2(area.left() - axis.width, mark_y),
+                pos2(area.left() - axis.width + tick_len, mark_y),
+            ],
             axis,
         );
         let galley = painter.layout_no_wrap(label.clone(), font.clone(), style.text);
         let size = galley.size();
         if y_cull.admit(py - size.y * 0.5, py + size.y * 0.5) {
-            painter.galley(
-                pos2(area.left() - tick_len - 3.0 - size.x, py - size.y * 0.5),
+            gl_text(
+                painter,
                 galley,
+                pos2(area.left() - axis.width - tick_len, py),
+                (HAlign::Right, VAlign::Center),
+                Raster::Math,
                 style.text,
             );
         }
@@ -728,25 +856,48 @@ pub fn draw_axes_with_x_tick_mode(
 /// the right edge of the data area. `t` is the y2 transform (shared X, y2 as Y);
 /// no grid lines are drawn, to keep the right axis from cluttering the data area
 /// (`doc/design.md` §13 A5).
-pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style) {
+pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_ticks: Option<usize>) {
     let area = t.area;
-    let axis = Stroke::new(1.0_f32, style.axis);
-    let font = FontId::proportional(11.0);
-    let tick_len = 4.0;
+    let ppp = painter.ctx().pixels_per_point();
+    let dpi = dots_per_inch(painter.ctx());
+    let axis = Stroke::new(1.0 / ppp, style.axis);
+    let font = plot_font::text_font(painter.ctx());
+    let tick_len = TICK_LENGTH;
 
-    let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, 6) {
-        let py = t.data_to_pixel(t.x.min, yv).y;
+    for yv in minor_ticks(&t.y) {
+        let mark_y = hline_pos(tick_y(t, yv, ppp), ppp);
         painter.line_segment(
-            [pos2(area.right(), py), pos2(area.right() + tick_len, py)],
+            [
+                pos2(area.right() + axis.width, mark_y),
+                pos2(area.right() + axis.width - 0.5 * tick_len, mark_y),
+            ],
+            axis,
+        );
+    }
+    let mut cull = LabelCull::default();
+    for (yv, label) in axis_ticks(
+        &t.y,
+        y_tick_count(y_max_ticks, area.height(), ppp, dpi),
+        axis_length_in(area.height(), ppp, dpi),
+    ) {
+        let py = tick_y(t, yv, ppp);
+        let mark_y = hline_pos(py, ppp);
+        painter.line_segment(
+            [
+                pos2(area.right() + axis.width, mark_y),
+                pos2(area.right() + axis.width - tick_len, mark_y),
+            ],
             axis,
         );
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
         let half_h = galley.size().y * 0.5;
         if cull.admit(py - half_h, py + half_h) {
-            painter.galley(
-                pos2(area.right() + tick_len + 3.0, py - half_h),
+            gl_text(
+                painter,
                 galley,
+                pos2(area.right() + tick_len, py),
+                (HAlign::Left, VAlign::Center),
+                Raster::Math,
                 style.text,
             );
         }
@@ -768,45 +919,79 @@ pub fn draw_extra_y_ticks(
     label_x: f32,
     label: Option<&str>,
     style: &Style,
+    y_max_ticks: Option<usize>,
 ) {
     let area = t.area;
-    let axis = Stroke::new(1.0_f32, style.axis);
-    let font = FontId::proportional(11.0);
-    let tick_len = 4.0;
+    let ppp = painter.ctx().pixels_per_point();
+    let dpi = dots_per_inch(painter.ctx());
+    let axis = Stroke::new(1.0 / ppp, style.axis);
+    let font = plot_font::text_font(painter.ctx());
+    let tick_len = TICK_LENGTH;
 
     // Spine: the offset stacked axis has no plot-frame edge to sit on (unlike
     // y2, whose spine is the data-area frame), so draw one.
-    painter.vline(baseline_x, area.y_range(), axis);
+    painter.vline(vline_pos(baseline_x, ppp), area.y_range(), axis);
 
+    let inward = match side {
+        AxisSide::Right => -1.0,
+        AxisSide::Left => 1.0,
+    };
+    for yv in minor_ticks(&t.y) {
+        let mark_y = hline_pos(tick_y(t, yv, ppp), ppp);
+        painter.line_segment(
+            [
+                pos2(baseline_x, mark_y),
+                pos2(baseline_x + inward * 0.5 * tick_len, mark_y),
+            ],
+            axis,
+        );
+    }
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, 6) {
-        let py = t.data_to_pixel(t.x.min, yv).y;
+    for (yv, label) in axis_ticks(
+        &t.y,
+        y_tick_count(y_max_ticks, area.height(), ppp, dpi),
+        axis_length_in(area.height(), ppp, dpi),
+    ) {
+        let py = tick_y(t, yv, ppp);
+        let mark_y = hline_pos(py, ppp);
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
         let size = galley.size();
         let keep = cull.admit(py - size.y * 0.5, py + size.y * 0.5);
         match side {
             AxisSide::Right => {
                 painter.line_segment(
-                    [pos2(baseline_x, py), pos2(baseline_x + tick_len, py)],
+                    [
+                        pos2(baseline_x, mark_y),
+                        pos2(baseline_x - tick_len, mark_y),
+                    ],
                     axis,
                 );
                 if keep {
-                    painter.galley(
-                        pos2(baseline_x + tick_len + 3.0, py - size.y * 0.5),
+                    gl_text(
+                        painter,
                         galley,
+                        pos2(baseline_x + tick_len, py),
+                        (HAlign::Left, VAlign::Center),
+                        Raster::Math,
                         style.text,
                     );
                 }
             }
             AxisSide::Left => {
                 painter.line_segment(
-                    [pos2(baseline_x - tick_len, py), pos2(baseline_x, py)],
+                    [
+                        pos2(baseline_x, mark_y),
+                        pos2(baseline_x + tick_len, mark_y),
+                    ],
                     axis,
                 );
                 if keep {
-                    painter.galley(
-                        pos2(baseline_x - tick_len - 3.0 - size.x, py - size.y * 0.5),
+                    gl_text(
+                        painter,
                         galley,
+                        pos2(baseline_x - tick_len, py),
+                        (HAlign::Right, VAlign::Center),
+                        Raster::Math,
                         style.text,
                     );
                 }
@@ -815,18 +1000,12 @@ pub fn draw_extra_y_ticks(
     }
 
     if let Some(text) = label {
-        // Left axes read bottom→top (−90°), right axes top→bottom (+90°),
-        // matching the built-in left / y2 labels in `draw_labels`.
-        let angle = match side {
-            AxisSide::Left => -std::f32::consts::FRAC_PI_2,
-            AxisSide::Right => std::f32::consts::FRAC_PI_2,
-        };
         draw_rotated_label(
             painter,
             pos2(label_x, area.center().y),
-            angle,
+            VAlign::Center,
             text,
-            FontId::proportional(12.0),
+            plot_font::text_font(painter.ctx()),
             style.text,
             area.height(),
         );
@@ -858,8 +1037,8 @@ pub fn draw_labels(
     with_y2: bool,
     style: &Style,
 ) {
-    let title_font = FontId::proportional(14.0);
-    let label_font = FontId::proportional(12.0);
+    let title_font = plot_font::text_font(painter.ctx());
+    let label_font = plot_font::text_font(painter.ctx());
 
     // A label longer than its gutter run is elided with '…' rather than drawn
     // full length: centered on the data area, an overlong title or axis label
@@ -868,19 +1047,31 @@ pub fn draw_labels(
     let h_max = 2.0 * (area.center().x - full.left()).min(full.right() - area.center().x);
     if let Some(t) = labels.title {
         let galley = elided_singleline(painter, t, title_font, style.text, h_max);
-        let size = galley.size();
-        painter.galley(
-            pos2(area.center().x - size.x * 0.5, full.top() + 2.0),
+        gl_text(
+            painter,
             galley,
+            pos2(area.center().x, area.top() - 5.0),
+            (HAlign::Center, VAlign::Bottom),
+            Raster::Plain,
             style.text,
         );
     }
+    // silx `_updateTitleOffset`: the X label hangs `bottom // 2` below the axis,
+    // the Y label's edge sits `3 * left // 4` left of it and the y2 label's
+    // `3 * right // 4` right of it.
+    let x_label_offset = ((full.bottom() - area.bottom()) as i32).div_euclid(2) as f32;
+    // The left axis runs half a device pixel outside the data area.
+    let y_axis_x = area.left() - 0.5 / painter.ctx().pixels_per_point();
+    let y_label_x = y_axis_x + (-3 * (area.left() - full.left()) as i32).div_euclid(4) as f32;
+    let y2_label_x = area.right() + (3 * (full.right() - area.right()) as i32).div_euclid(4) as f32;
     if let Some(t) = labels.x {
         let galley = elided_singleline(painter, t, label_font.clone(), style.text, h_max);
-        let size = galley.size();
-        painter.galley(
-            pos2(area.center().x - size.x * 0.5, full.bottom() - 2.0 - size.y),
+        gl_text(
+            painter,
             galley,
+            pos2(area.center().x, area.bottom() + x_label_offset),
+            (HAlign::Center, VAlign::Top),
+            Raster::Plain,
             style.text,
         );
     }
@@ -890,8 +1081,8 @@ pub fn draw_labels(
     if let Some(t) = labels.y {
         draw_rotated_label(
             painter,
-            pos2(full.left() + LABEL_H * 0.5, area.center().y),
-            -std::f32::consts::FRAC_PI_2,
+            pos2(y_label_x, area.center().y),
+            VAlign::Bottom,
             t,
             label_font.clone(),
             style.text,
@@ -903,8 +1094,8 @@ pub fn draw_labels(
     if with_y2 && let Some(t) = labels.y2 {
         draw_rotated_label(
             painter,
-            pos2(full.right() - LABEL_H * 0.5, area.center().y),
-            std::f32::consts::FRAC_PI_2,
+            pos2(y2_label_x, area.center().y),
+            VAlign::Top,
             t,
             label_font,
             style.text,
@@ -913,30 +1104,330 @@ pub fn draw_labels(
     }
 }
 
-/// Draw `text` rotated by `angle` (a quarter turn) so its visual center lands
-/// exactly at `center`.
-///
-/// epaint's [`TextShape::with_angle_and_anchor`] with [`Align2::CENTER_CENTER`]
-/// lands the galley center at `pos + galley_center`, not at `pos` (the `a1`
-/// rotation term cancels, leaving a `+galley_center` offset). Left uncorrected,
-/// that pushes a long left label into the data area and a long right (y2) label
-/// past the gutter and out of the clip rect entirely. Pre-subtracting the galley
-/// center cancels the offset so both axis labels sit centered in their gutters
-/// regardless of length.
+/// Draw `text` as silx's rotated axis title: a `Text2D` with `ROTATE_270`,
+/// centre aligned along the text and `valign` across it (left axis `Bottom`:
+/// the quad ends on `int(anchor.x)`; y2 axis `Top`: it starts there). The
+/// [`TextImage`] rotated by 270° maps image column `c` to screen
+/// `y = int(anchor.y) + ceil(w / 2) - c` and image row `r` to
+/// `x = quad_left + r` (`GLText.getVertices`).
 fn draw_rotated_label(
     painter: &Painter,
-    center: Pos2,
-    angle: f32,
+    anchor: Pos2,
+    valign: VAlign,
     text: &str,
     font: FontId,
     color: Color32,
     max_len: f32,
 ) {
     let galley = elided_singleline(painter, text, font, color, max_len);
-    let pos = center - galley.rect.center().to_vec2();
+    let ppp = painter.ctx().pixels_per_point();
+    let Some(image) = TextImage::of(painter, &galley, Raster::Plain) else {
+        return;
+    };
+    let across = match valign {
+        VAlign::Top => 0.0,
+        VAlign::Center => (-image.height / 2.0).floor(),
+        VAlign::Bottom => -image.height,
+    };
+    let quad_left = (anchor.x * ppp).trunc() + across;
+    let quad_bottom = (anchor.y * ppp).trunc() + (image.width / 2.0).ceil();
+    if let Some(glyphs) = &image.raster {
+        // Image row r is screen x = quad_left + r, column c screen y =
+        // quad_bottom - c.
+        let rect = Rect::from_min_max(
+            pos2(quad_left, quad_bottom - image.width),
+            pos2(quad_left + image.height, quad_bottom),
+        );
+        let rect = Rect::from_min_max(rect.min / ppp, rect.max / ppp);
+        let uv = [
+            pos2(1.0, 0.0),
+            pos2(1.0, 1.0),
+            pos2(0.0, 1.0),
+            pos2(0.0, 0.0),
+        ];
+        paint_coverage(painter, glyphs, &galley, rect, uv, color);
+        #[cfg(test)]
+        record_text(
+            painter.ctx(),
+            TextShape::new(
+                pos2(
+                    quad_left - (image.glyph_baseline * ppp - image.to_baseline),
+                    quad_bottom + image.ink_x0 * ppp - 1.0,
+                ) / ppp,
+                galley,
+                color,
+            )
+            .with_angle(-std::f32::consts::FRAC_PI_2),
+        );
+        return;
+    }
+    // Galley point (gx, gy) lands on screen (pos.x + gy, pos.y - gx).
+    let pos = pos2(
+        quad_left - (image.glyph_baseline * ppp - image.to_baseline),
+        quad_bottom + image.ink_x0 * ppp - 1.0,
+    ) / ppp;
     painter.add(egui::Shape::Text(
-        TextShape::new(pos, galley, color).with_angle_and_anchor(angle, Align2::CENTER_CENTER),
+        TextShape::new(pos, galley, color).with_angle(-std::f32::consts::FRAC_PI_2),
     ));
+}
+
+/// Horizontal alignment of a [`gl_text`] quad on its anchor (silx `GLText`).
+#[derive(Clone, Copy)]
+enum HAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Vertical alignment of a [`gl_text`] quad on its anchor (silx `GLText`).
+#[derive(Clone, Copy)]
+enum VAlign {
+    Top,
+    Center,
+    Bottom,
+}
+
+/// The image silx's `rasterMathText` makes of a text, in device pixels: the
+/// ink with one blank column either side and the rows cropped one below the
+/// last ink row, the baseline [`plot_font::text_rows`] below the top.
+struct TextImage {
+    width: f32,
+    height: f32,
+    to_baseline: f32,
+    /// Columns left of the ink in the image.
+    ink_x: f32,
+    /// Ink left edge and glyph baseline in the galley's own logical units.
+    ink_x0: f32,
+    glyph_baseline: f32,
+    /// silx's hinted raster of the text; `None` for a character it cannot set.
+    raster: Option<std::sync::Arc<plot_font::GlyphImage>>,
+}
+
+impl TextImage {
+    fn of(painter: &Painter, galley: &egui::Galley, raster: Raster) -> Option<Self> {
+        let ppp = painter.ctx().pixels_per_point();
+        let dpi = dots_per_inch(painter.ctx());
+        let mut ink: Option<(f32, f32)> = None;
+        let mut glyph_baseline = 0.0;
+        for glyph in galley.rows.iter().flat_map(|r| r.row.glyphs.iter()) {
+            if glyph.uv_rect.is_nothing() {
+                continue;
+            }
+            glyph_baseline = glyph.pos.y;
+            let x0 = glyph.pos.x + glyph.uv_rect.offset.x;
+            let x1 = x0 + glyph.uv_rect.size.x;
+            ink = Some(match ink {
+                None => (x0, x1),
+                Some((a, b)) => (a.min(x0), b.max(x1)),
+            });
+        }
+        let (ink_x0, ink_x1) = ink?;
+        let em = galley
+            .job
+            .sections
+            .first()
+            .map_or(0.0, |s| s.format.font_id.size)
+            * ppp;
+        let rows = plot_font::text_rows(raster, galley.text(), em, dpi);
+        let to_baseline = rows.baseline.round();
+        let columns = plot_font::text_columns(raster, galley.text(), em, dpi).unwrap_or(
+            plot_font::TextColumns {
+                width: ((ink_x1 - ink_x0) * ppp + 1e-3).round() + 2.0,
+                ink_x: 1.0,
+            },
+        );
+        let glyphs = plot_font::glyph_image(
+            raster,
+            galley.text(),
+            em,
+            dpi,
+            (0.0, f64::from(rows.baseline)),
+        );
+        let (width, height, ink_x) = glyphs.as_ref().map_or(
+            (
+                columns.width,
+                (rows.bottom - 1e-3).ceil() + 1.0,
+                columns.ink_x,
+            ),
+            |g| (g.width as f32, g.height as f32, g.ink_x as f32),
+        );
+        Some(Self {
+            width,
+            ink_x,
+            height,
+            to_baseline,
+            ink_x0,
+            glyph_baseline,
+            raster: glyphs,
+        })
+    }
+
+    /// Draw the text with the image's top-left, inset by `pad` device pixels,
+    /// at `quad_min` (logical): silx's hinted coverage as a texture, or the
+    /// galley where the font lacks a character.
+    fn paint(
+        &self,
+        painter: &Painter,
+        quad_min: Pos2,
+        pad: f32,
+        galley: std::sync::Arc<egui::Galley>,
+        color: Color32,
+    ) {
+        let ppp = painter.ctx().pixels_per_point();
+        match &self.raster {
+            Some(image) => {
+                let rect = Rect::from_min_size(
+                    quad_min + egui::Vec2::splat(pad / ppp),
+                    vec2(self.width, self.height) / ppp,
+                );
+                let uv = [
+                    pos2(0.0, 0.0),
+                    pos2(1.0, 0.0),
+                    pos2(1.0, 1.0),
+                    pos2(0.0, 1.0),
+                ];
+                paint_coverage(painter, image, &galley, rect, uv, color);
+                #[cfg(test)]
+                record_text(
+                    painter.ctx(),
+                    TextShape::new(self.galley_origin(quad_min, pad, ppp), galley, color),
+                );
+            }
+            None => {
+                painter.galley(self.galley_origin(quad_min, pad, ppp), galley, color);
+            }
+        }
+    }
+
+    /// Where the galley is drawn so the image's top-left, inset by `pad`
+    /// device pixels, is `quad_min` (logical).
+    fn galley_origin(&self, quad_min: Pos2, pad: f32, ppp: f32) -> Pos2 {
+        quad_min
+            + vec2(
+                (pad + self.ink_x) / ppp - self.ink_x0,
+                (pad + self.to_baseline) / ppp - self.glyph_baseline,
+            )
+    }
+}
+
+/// Draw `galley` as silx's `Text2D` quad does: the [`TextImage`] goes on
+/// `int(anchor)` by `getVertices` (left 0, right `-w`, centre `-w // 2`; top 0,
+/// bottom `-h`, centre `-h // 2`). Every horizontal plot text (title, tick
+/// labels, axis label) goes through here, so the 1 px of padding is the one
+/// rule rather than a shift per text.
+fn gl_text(
+    painter: &Painter,
+    galley: std::sync::Arc<egui::Galley>,
+    anchor: Pos2,
+    align: (HAlign, VAlign),
+    raster: Raster,
+    color: Color32,
+) {
+    let ppp = painter.ctx().pixels_per_point();
+    let Some(image) = TextImage::of(painter, &galley, raster) else {
+        return;
+    };
+    let (width, height) = (image.width, image.height);
+    let left = match align.0 {
+        HAlign::Left => 0.0,
+        HAlign::Center => (-width / 2.0).floor(),
+        HAlign::Right => -width,
+    };
+    let top = match align.1 {
+        VAlign::Top => 0.0,
+        VAlign::Center => (-height / 2.0).floor(),
+        VAlign::Bottom => -height,
+    };
+    let quad_min = pos2(
+        ((anchor.x * ppp).trunc() + left) / ppp,
+        ((anchor.y * ppp).trunc() + top) / ppp,
+    );
+    image.paint(painter, quad_min, 0.0, galley, color);
+}
+
+/// The text a pass painted as textures, as the shape the galley path would
+/// have drawn, for tests to read where the ink landed.
+#[cfg(test)]
+fn record_text(ctx: &egui::Context, shape: TextShape) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let log = d.get_temp_mut_or_default::<(u64, Vec<TextShape>)>(egui::Id::new("painted-text"));
+        if log.0 != pass {
+            *log = (pass, Vec::new());
+        }
+        log.1.push(shape);
+    });
+}
+
+/// The texts the last pass of `ctx` painted as textures.
+#[cfg(test)]
+pub(crate) fn painted_texts(ctx: &egui::Context) -> Vec<TextShape> {
+    ctx.data(|d| {
+        d.get_temp::<(u64, Vec<TextShape>)>(egui::Id::new("painted-text"))
+            .map(|l| l.1)
+            .unwrap_or_default()
+    })
+}
+
+/// `image` as a texture over `rect`, its corners (top-left, top-right,
+/// bottom-right, bottom-left of the screen quad) at `uv`, tinted by `color`.
+/// The textures are kept per text in the context; the cache is dropped when it
+/// outgrows a few hundred labels.
+fn paint_coverage(
+    painter: &Painter,
+    image: &plot_font::GlyphImage,
+    galley: &egui::Galley,
+    rect: Rect,
+    uv: [Pos2; 4],
+    color: Color32,
+) {
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    type Cache = HashMap<u64, egui::TextureHandle>;
+    let ctx = painter.ctx();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    galley.text().hash(&mut hasher);
+    (image.width, image.height, image.coverage.len()).hash(&mut hasher);
+    image.coverage.hash(&mut hasher);
+    let key = hasher.finish();
+    let cache_id = egui::Id::new("rsplot-plot-text-textures");
+    let cached = ctx.data(|d| {
+        d.get_temp::<Cache>(cache_id)
+            .and_then(|c| c.get(&key).cloned())
+    });
+    let texture = cached.unwrap_or_else(|| {
+        let pixels = image
+            .coverage
+            .iter()
+            .map(|&a| Color32::from_white_alpha(a))
+            .collect();
+        let handle = ctx.load_texture(
+            "plot-text",
+            egui::ColorImage::new([image.width, image.height], pixels),
+            egui::TextureOptions::NEAREST,
+        );
+        ctx.data_mut(|d| {
+            let cache = d.get_temp_mut_or_default::<Cache>(cache_id);
+            if cache.len() > 512 {
+                cache.clear();
+            }
+            cache.insert(key, handle.clone());
+        });
+        handle
+    });
+    let texture = texture.id();
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    for (pos, uv) in corners.into_iter().zip(uv) {
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Lay out `text` on one line, elided with '…' so it never exceeds `max_w` —
@@ -978,6 +1469,9 @@ pub struct RoiAppearance<'a> {
     /// Whether this ROI is the highlighted/current one: drawn with a thicker
     /// outline (silx highlight style `linewidth=2` vs the default `1`).
     pub selected: bool,
+    /// Whether the ROI is editable (silx `isEditable`); a range ROI hangs its
+    /// name from a different marker then.
+    pub editable: bool,
     /// Outline width in logical points; `None` uses the default (silx
     /// `RegionOfInterest.getLineWidth`). A `selected` ROI uses `max(width, 2)`
     /// (silx highlight `linewidth=2`).
@@ -989,6 +1483,10 @@ pub struct RoiAppearance<'a> {
     /// `getLineGapColor`). `None` leaves the gaps transparent; only visible on a
     /// dashed/dotted `line_style`.
     pub gap_color: Option<Color32>,
+    /// Name label colour; `None` uses the ROI colour.
+    pub label_color: Option<Color32>,
+    /// Name label background; `None` draws none.
+    pub label_background: Option<Color32>,
     /// Whether the ROI interior is filled with a translucent tint. `None` keeps
     /// the legacy faint fill; `Some(false)` draws no fill (silx `setFill(False)`).
     pub fill: Option<bool>,
@@ -1007,6 +1505,17 @@ pub fn draw_rois(
     default_color: Color32,
     style: &Style,
 ) {
+    draw_rois_from(painter, t.area.min, t, rois, default_color, style);
+}
+
+fn draw_rois_from(
+    painter: &Painter,
+    origin: Pos2,
+    t: &Transform,
+    rois: &[ManagedRoi],
+    default_color: Color32,
+    style: &Style,
+) {
     for r in rois {
         // silx setVisible(False) hides the ROI's backing plot items
         // (_roi_base.py:479-489) — a hidden ROI is not drawn.
@@ -1014,8 +1523,73 @@ pub fn draw_rois(
             continue;
         }
         let appearance = roi_appearance(r, default_color);
-        draw_roi(painter, t, &r.roi, &appearance, style, r.interaction_mode());
+        let mode = r.interaction_mode();
+        // A non-editable ROI draws no handles (silx `__updateEditable`).
+        let handles = if r.editable {
+            displayed_handles(&r.roi, interaction::shown_handles(r))
+        } else {
+            Vec::new()
+        };
+        draw_roi_with_handles(
+            painter,
+            View { origin, t },
+            &r.roi,
+            &appearance,
+            style,
+            mode,
+            Handles {
+                shown: &handles,
+                closed_ends: r.shows_closed_ends(),
+            },
+        );
     }
+}
+
+/// The handles to draw: `shown`, but none for a range (its lines are silx's
+/// handles).
+fn displayed_handles(roi: &Roi, shown: Vec<RoiHandle>) -> Vec<RoiHandle> {
+    if matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) {
+        return Vec::new();
+    }
+    shown
+}
+
+/// The handles of `roi` that silx gives another symbol than their kind's, as
+/// `(index into [displayed_handles], symbol)`: a band's width handles are `"d"`
+/// (`_band_roi.py:188-193`); an arc's weight handle is `"d"`, its three arc
+/// handles `"o"` in PolarMode, and the start and end of a closed arc `"x"`
+/// (`ArcROI._interactiveModeUpdated`, `_arc_roi.py:315-350`). Translation mode
+/// shows `"+"` handles only.
+fn handle_symbols(
+    roi: &Roi,
+    mode: Option<RoiInteractionMode>,
+    closed_ends: bool,
+) -> Vec<(usize, Symbol)> {
+    match roi {
+        Roi::Band { .. } => return vec![(2, Symbol::Diamond), (3, Symbol::Diamond)],
+        Roi::Arc(_) if mode != Some(RoiInteractionMode::ArcTranslation) => {}
+        _ => return Vec::new(),
+    }
+    // ThreePointMode lists its handles start, mid, end, weight; the other
+    // layout is `Roi::handles`: mid, weight, start, end.
+    let [start, mid, end, weight] = if mode == Some(RoiInteractionMode::ArcThreePoint) {
+        [0, 1, 2, 3]
+    } else {
+        [2, 0, 3, 1]
+    };
+    let mut symbols = vec![(weight, Symbol::Diamond)];
+    if mode == Some(RoiInteractionMode::ArcPolar) {
+        symbols.push((mid, Symbol::Circle));
+    }
+    let ends = if closed_ends {
+        Some(Symbol::Cross)
+    } else {
+        (mode == Some(RoiInteractionMode::ArcPolar)).then_some(Symbol::Circle)
+    };
+    if let Some(symbol) = ends {
+        symbols.extend([(start, symbol), (end, symbol)]);
+    }
+    symbols
 }
 
 /// Resolve a [`ManagedRoi`]'s drawing overrides into a [`RoiAppearance`] (silx
@@ -1027,11 +1601,14 @@ pub fn draw_rois(
 fn roi_appearance(managed: &ManagedRoi, default_color: Color32) -> RoiAppearance<'_> {
     RoiAppearance {
         color: Some(managed.color.unwrap_or(default_color)),
-        name: (!managed.name.is_empty()).then_some(managed.name.as_str()),
+        name: (!managed.text().is_empty()).then_some(managed.text()),
         selected: managed.selected,
+        editable: managed.editable,
         line_width: Some(managed.line_width),
         line_style: Some(managed.line_style.to_line_style()),
         gap_color: managed.gap_color,
+        label_color: managed.label_color,
+        label_background: managed.label_background,
         fill: Some(managed.fill),
     }
 }
@@ -1090,46 +1667,36 @@ fn arc_outline(
     pts
 }
 
-/// Draw the handle glyphs of a ROI in `color`, one per [`RoiHandle`]. Mirrors
-/// the silx handle markers (`items/_roi_base.py` `addHandle`/`addTranslateHandle`):
-/// a translate or center handle is a `+` (silx `"+"`), every other handle (shape
-/// vertex / band edge) is a small filled square (silx default `"s"`).
-///
-/// In silx **ThreePointMode** an Arc shows its three control-point handles
-/// instead of the four polar handles ([`RoiInteractionMode::ArcThreePoint`]); the
-/// handle set is otherwise [`Roi::handles`].
-fn draw_roi_handles(
+/// Draw the handles of a ROI of colour `color` as silx's handle markers: that
+/// colour at half opacity (`_computeHandleColor`, `_roi_base.py:873-880`), the
+/// default symbol size (`DEFAULT_PLOT_SYMBOL_SIZE`, `_config.py:137`): `"+"` for
+/// translate/center handles and `"s"` for the others (`addHandle`,
+/// `_roi_base.py:735-766`), except those listed in `overrides` as
+/// `(index, symbol)`.
+pub(crate) fn draw_handle_glyphs(
     painter: &Painter,
     t: &Transform,
-    roi: &Roi,
+    handles: &[RoiHandle],
     color: Color32,
-    mode: Option<RoiInteractionMode>,
+    overrides: &[(usize, Symbol)],
 ) {
-    let three_point = mode == Some(RoiInteractionMode::ArcThreePoint);
-    let handles = match three_point
-        .then(|| interaction::arc_three_point_handles(roi))
-        .flatten()
-    {
-        Some(h) => h.to_vec(),
-        None => roi.handles(),
-    };
-    for handle in handles {
-        let p = t.data_to_pixel(handle.pos[0], handle.pos[1]);
-        match handle.kind {
-            HandleKind::Translate | HandleKind::Center => {
-                // '+' glyph (silx translate handle symbol).
-                let r = 4.0;
-                let stroke = Stroke::new(1.5_f32, color);
-                painter.line_segment([pos2(p.x - r, p.y), pos2(p.x + r, p.y)], stroke);
-                painter.line_segment([pos2(p.x, p.y - r), pos2(p.x, p.y + r)], stroke);
-            }
-            HandleKind::Vertex | HandleKind::Edge => {
-                let h = Rect::from_center_size(p, vec2(6.0, 6.0));
-                painter.rect_filled(h, egui::CornerRadius::ZERO, color);
-            }
-        }
+    let ppp = painter.ctx().pixels_per_point();
+    let color = crate::core::color::with_alpha(color, 128);
+    for (index, handle) in handles.iter().enumerate() {
+        let symbol = overrides.iter().find(|(i, _)| *i == index).map_or(
+            match handle.kind {
+                HandleKind::Translate | HandleKind::Center => Symbol::Plus,
+                HandleKind::Vertex | HandleKind::Edge => Symbol::Square,
+            },
+            |&(_, symbol)| symbol,
+        );
+        let p = snap_pos(overlay_px(painter, t, handle.pos[0], handle.pos[1]), ppp);
+        draw_gl_marker_symbol(painter, p, symbol, HANDLE_SYMBOL_SIZE, color);
     }
 }
+
+/// silx `DEFAULT_PLOT_SYMBOL_SIZE`, in points.
+const HANDLE_SYMBOL_SIZE: f32 = 6.0;
 
 /// Draw one ROI honoring `appearance`: the override color recolors the outline,
 /// fill, and handles; a selected ROI uses a thicker border (silx highlight
@@ -1147,6 +1714,50 @@ pub fn draw_roi(
     style: &Style,
     mode: Option<RoiInteractionMode>,
 ) {
+    // An Arc in ThreePointMode shows its three control points (silx
+    // `ArcROI._interactiveModeUpdated`).
+    let three_point = (mode == Some(RoiInteractionMode::ArcThreePoint))
+        .then(|| interaction::arc_three_point_handles(roi))
+        .flatten();
+    let shown = three_point.map_or_else(|| roi.handles(), |h| h.to_vec());
+    let handles = displayed_handles(roi, shown);
+    let view = View {
+        origin: t.area.min,
+        t,
+    };
+    let handles = Handles {
+        shown: &handles,
+        closed_ends: roi.is_closed_arc(),
+    };
+    draw_roi_with_handles(painter, view, roi, appearance, style, mode, handles);
+}
+
+/// A data transform and the top-left corner of the widget it is drawn in.
+#[derive(Clone, Copy)]
+struct View<'a> {
+    origin: Pos2,
+    t: &'a Transform,
+}
+
+/// The handle markers of one ROI.
+struct Handles<'a> {
+    shown: &'a [RoiHandle],
+    /// See [`ManagedRoi::shows_closed_ends`].
+    closed_ends: bool,
+}
+
+/// [`draw_roi`] with the handle set given by the caller (a [`ManagedRoi`]'s
+/// mode-aware [`ManagedRoi::handles`]).
+fn draw_roi_with_handles(
+    painter: &Painter,
+    view: View<'_>,
+    roi: &Roi,
+    appearance: &RoiAppearance,
+    style: &Style,
+    mode: Option<RoiInteractionMode>,
+    handles: Handles<'_>,
+) {
+    let View { origin, t } = view;
     let color = appearance.color.unwrap_or(style.axis);
     // Base width from the appearance (silx default 1.0); a selected/current ROI
     // gets at least the silx highlight width 2.0.
@@ -1174,89 +1785,83 @@ pub fn draw_roi(
         }
     };
 
-    // A representative anchor (in screen pixels) used to place the name label.
-    let label_anchor: Option<Pos2> = match roi {
+    match roi {
         Roi::Point { x, y } => {
-            let p = t.data_to_pixel(*x, *y);
+            let p = overlay_px(painter, t, *x, *y);
             if let Some(fc) = fill {
                 painter.circle_filled(p, 5.0, fc);
             }
+            let width = points_to_px(width, dots_per_inch(painter.ctx()));
             painter.circle_stroke(p, 5.0, Stroke::new(width, color));
-            Some(p)
         }
         Roi::Cross { center } => {
             // Full-span cross-hairs through the center (silx CrossROI markers).
-            let p = t.data_to_pixel(center.0, center.1);
+            let p = overlay_px(painter, t, center.0, center.1);
             let area = t.area;
+            let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
             draw_styled_line(
-                painter,
-                vec![pos2(p.x, area.top()), pos2(p.x, area.bottom())],
+                &clipped,
+                vline_path(origin, area, p.x),
                 color,
                 width,
                 &line_style,
                 gap_color,
             );
             draw_styled_line(
-                painter,
-                vec![pos2(area.left(), p.y), pos2(area.right(), p.y)],
+                &clipped,
+                hline_path(origin, area, p.y),
                 color,
                 width,
                 &line_style,
                 gap_color,
             );
-            Some(p)
         }
         Roi::Line { start, end } => {
-            let a = t.data_to_pixel(start.0, start.1);
-            let b = t.data_to_pixel(end.0, end.1);
+            let a = overlay_px(painter, t, start.0, start.1);
+            let b = overlay_px(painter, t, end.0, end.1);
             draw_styled_line(painter, vec![a, b], color, width, &line_style, gap_color);
-            Some(a)
         }
         // Single full-span horizontal/vertical line (silx Horizontal/VerticalLineROI).
         Roi::HLine { y } => {
             let area = t.area;
-            let py = t.data_to_pixel(t.x.min, *y).y;
+            let py = overlay_px(painter, t, t.x.min, *y).y;
             draw_styled_line(
-                painter,
-                vec![pos2(area.left(), py), pos2(area.right(), py)],
+                &painter.with_clip_rect(area.intersect(painter.clip_rect())),
+                hline_path(origin, area, py),
                 color,
                 width,
                 &line_style,
                 gap_color,
             );
-            Some(pos2(area.center().x, py))
         }
         Roi::VLine { x } => {
             let area = t.area;
-            let px = t.data_to_pixel(*x, t.y.min).x;
+            let px = overlay_px(painter, t, *x, t.y.min).x;
             draw_styled_line(
-                painter,
-                vec![pos2(px, area.top()), pos2(px, area.bottom())],
+                &painter.with_clip_rect(area.intersect(painter.clip_rect())),
+                vline_path(origin, area, px),
                 color,
                 width,
                 &line_style,
                 gap_color,
             );
-            Some(pos2(px, area.top()))
         }
         Roi::Polygon { vertices } if !vertices.is_empty() => {
             let pts: Vec<Pos2> = vertices
                 .iter()
-                .map(|&(x, y)| t.data_to_pixel(x, y))
+                .map(|&(x, y)| overlay_px(painter, t, x, y))
                 .collect();
             if let Some(fc) = fill {
                 fill_polygon(painter, &pts, fc);
             }
-            let anchor = pts.first().copied();
             outline(pts);
-            anchor
         }
-        Roi::Polygon { .. } => None, // empty polygon, skip
+        Roi::Polygon { .. } => {} // empty polygon, skip
         Roi::Circle { center, radius } => {
             // Center pixel and an X-axis perimeter pixel give the screen radius
             // (the transform may differ per axis, so derive from data points).
-            let c = t.data_to_pixel(center.0, center.1);
-            let edge = t.data_to_pixel(center.0 + radius, center.1);
+            let c = overlay_px(painter, t, center.0, center.1);
+            let edge = overlay_px(painter, t, center.0 + radius, center.1);
             let rpx = (edge.x - c.x).abs();
             if let Some(fc) = fill {
                 painter.circle_filled(c, rpx, fc);
@@ -1271,50 +1876,28 @@ pub fn draw_roi(
                 })
                 .collect();
             outline(pts);
-            Some(egui::pos2(c.x, c.y - rpx))
         }
-        Roi::Ellipse {
-            center,
-            radii,
-            orientation,
-        } => {
-            // 27-point outline (silx's segment count) built in DATA space with
-            // silx's rotated parametric form
-            //   X = r0·cos a·cosθ − r1·sin a·sinθ
-            //   Y = r0·cos a·sinθ + r1·sin a·cosθ
-            // then mapped through the data→pixel transform, so both the
-            // orientation and any non-uniform axis scaling are honored.
-            let (coso, sino) = (orientation.cos(), orientation.sin());
-            let (r0, r1) = *radii;
-            let n = 27usize;
-            let pts: Vec<Pos2> = (0..n)
-                .map(|i| {
-                    let a = i as f64 * std::f64::consts::TAU / n as f64;
-                    let (ca, sa) = (a.cos(), a.sin());
-                    let dx = r0 * ca * coso - r1 * sa * sino;
-                    let dy = r0 * ca * sino + r1 * sa * coso;
-                    t.data_to_pixel(center.0 + dx, center.1 + dy)
-                })
+        Roi::Ellipse { .. } => {
+            // silx's 27-point outline, mapped through the data→pixel transform
+            // so non-uniform axis scaling is honored.
+            let pts: Vec<Pos2> = roi
+                .ellipse_outline()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(x, y)| overlay_px(painter, t, x, y))
                 .collect();
             if let Some(fc) = fill {
                 painter.add(egui::Shape::convex_polygon(pts.clone(), fc, Stroke::NONE));
             }
-            // Label anchor at the visual-top (min-y pixel) outline point.
-            let anchor = pts
-                .iter()
-                .copied()
-                .min_by(|a, b| a.y.total_cmp(&b.y))
-                .unwrap_or_else(|| t.data_to_pixel(center.0, center.1));
             outline(pts);
-            Some(anchor)
         }
-        Roi::Arc {
+        Roi::Arc(ArcGeometry::Circle {
             center,
             radius,
             weight,
             start_angle,
             end_angle,
-        } => {
+        }) => {
             // Annular-sector outline in data space, then mapped to pixels (the
             // transform may scale axes differently, so sample in data space —
             // silx samples the arc with up to ~100 angular steps). The sector is
@@ -1325,11 +1908,18 @@ pub fn draw_roi(
             let outer = arc_outer_radius(*radius, *weight);
             let pts: Vec<Pos2> = arc_outline(*center, inner, outer, *start_angle, *end_angle)
                 .into_iter()
-                .map(|(x, y)| t.data_to_pixel(x, y))
+                .map(|(x, y)| overlay_px(painter, t, x, y))
                 .collect();
             outline(pts);
-            // Label anchor at the top of the outer circle.
-            Some(t.data_to_pixel(center.0, center.1 + outer))
+        }
+        Roi::Arc(band @ ArcGeometry::Rect { .. }) => {
+            let pts: Vec<Pos2> = band
+                .rect_corners()
+                .into_iter()
+                .flatten()
+                .map(|(x, y)| overlay_px(painter, t, x, y))
+                .collect();
+            outline(pts);
         }
         Roi::Band {
             begin,
@@ -1344,31 +1934,49 @@ pub fn draw_roi(
                     roi.band_unbounded_segments((t.x.min, t.x.max), (t.y.min, t.y.max))
                 {
                     for seg in segs {
-                        let line: Vec<Pos2> =
-                            seg.iter().map(|&(x, y)| t.data_to_pixel(x, y)).collect();
+                        let line: Vec<Pos2> = seg
+                            .iter()
+                            .map(|&(x, y)| overlay_px(painter, t, x, y))
+                            .collect();
                         draw_styled_line(painter, line, color, width, &line_style, gap_color);
                     }
                 }
-                // Label anchor at the begin handle.
-                Some(t.data_to_pixel(begin.0, begin.1))
             } else {
                 // BoundedMode (default): the four band corners form a convex
                 // quadrilateral (rotated rect).
                 let corners = band_corners_data(*begin, *end, *bw);
                 let pts: Vec<Pos2> = corners
                     .iter()
-                    .map(|&(x, y)| t.data_to_pixel(x, y))
+                    .map(|&(x, y)| overlay_px(painter, t, x, y))
                     .collect();
                 if let Some(fc) = fill {
                     painter.add(egui::Shape::convex_polygon(pts.clone(), fc, Stroke::NONE));
                 }
-                let anchor = pts.first().copied();
                 outline(pts);
-                anchor
             }
         }
-        _ => {
-            // Rect, HRange, VRange
+        // silx `HorizontalRangeROI` (items/roi.py:1389-1409): two line
+        // markers, and a dotted centre one while editable (`_updateEditable`,
+        // :1448-1464); no fill, and neither the highlight nor a gap colour
+        // restyles them (`_updatedStyle`, :1434-1438). `HRange`, which silx
+        // lacks, is its transpose.
+        Roi::VRange { x: (a, b) } | Roi::HRange { y: (a, b) } => {
+            let area = t.area;
+            let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
+            let centre = appearance
+                .editable
+                .then_some(((a + b) * 0.5, &LineStyle::Dotted));
+            let ends = [(*a, &line_style), (*b, &line_style)];
+            for (v, style) in centre.into_iter().chain(ends) {
+                let path = if matches!(roi, Roi::VRange { .. }) {
+                    vline_path(origin, area, overlay_px(painter, t, v, t.y.min).x)
+                } else {
+                    hline_path(origin, area, overlay_px(painter, t, t.x.min, v).y)
+                };
+                draw_styled_line(&clipped, path, color, width, style, None);
+            }
+        }
+        Roi::Rect { .. } => {
             let r = roi.screen_rect(t);
             if let Some(fc) = fill {
                 painter.rect_filled(r, egui::CornerRadius::ZERO, fc);
@@ -1379,40 +1987,114 @@ pub fn draw_roi(
                 r.right_bottom(),
                 r.left_bottom(),
             ]);
-            // The label sits above the top edge, so a rect whose top is at the
-            // data area's top — every VRange, which spans the full height —
-            // would put it in the title gutter, over the title. Keep the anchor
-            // at least one label height inside the area.
-            let y = r.top().max(t.area.top() + ROI_LABEL_INSET);
-            Some(egui::pos2(r.center().x, y))
         }
-    };
+    }
 
     // Handle glyphs (silx `HandleBasedROI` markers): one per `roi.handles()`.
     // A PointROI's own symbol doubles as its handle (silx `PointROI` is a single
     // marker, not a `HandleBasedROI`), so it is not drawn over again.
     if !matches!(roi, Roi::Point { .. }) {
-        draw_roi_handles(painter, t, roi, color, mode);
+        let symbols = handle_symbols(roi, mode, handles.closed_ends);
+        draw_handle_glyphs(painter, t, handles.shown, color, &symbols);
     }
 
-    if let (Some(name), Some(anchor)) = (appearance.name.filter(|s| !s.is_empty()), label_anchor) {
+    // silx draws the name as the plain-text label of a marker in the ROI colour
+    // (no background), at the ROI's label handle or its line marker.
+    if let (Some(name), Some((attach, anchor))) = (
+        appearance.name.filter(|s| !s.is_empty()),
+        roi_label_placement(painter, roi, appearance.editable, t),
+    ) {
         draw_marker_label(
             painter,
-            anchor,
-            TextAnchor::Bottom,
-            (0.0, 3.0),
-            name,
-            color,
-            Some(style.readout_bg),
+            &MarkerLabel {
+                attach,
+                anchor,
+                text: name,
+                color: appearance.label_color.unwrap_or(color),
+                bg: appearance.label_background,
+                font: None,
+            },
+            (3.0, 3.0),
         );
     }
 }
 
+/// Draw only the name label of `roi` in `color`, where silx hangs it (the plain
+/// marker text of a profile ROI's line marker, `rois.py` `setName("Profile")`).
+pub fn draw_roi_name(painter: &Painter, t: &Transform, roi: &Roi, name: &str, color: Color32) {
+    if name.is_empty() {
+        return;
+    }
+    if let Some((attach, anchor)) = roi_label_placement(painter, roi, false, t) {
+        draw_marker_label(
+            painter,
+            &MarkerLabel {
+                attach,
+                anchor,
+                text: name,
+                color,
+                bg: None,
+                font: None,
+            },
+            (3.0, 3.0),
+        );
+    }
+}
+
+/// Where silx puts a ROI's name and how the text hangs from that point
+/// (`BackendOpenGL._renderItems` marker text): a label handle or point marker
+/// hangs below-right of its point (above-right when the Y axis is inverted); a
+/// horizontal line's marker sits above its right end; a vertical line's, and a
+/// vertical range's (`HorizontalRangeROI._updateText`: the min marker, or the
+/// centre marker while editable), at the right of its top end.
+fn roi_label_placement(
+    painter: &Painter,
+    roi: &Roi,
+    editable: bool,
+    t: &Transform,
+) -> Option<(Pos2, TextAnchor)> {
+    let area = t.area;
+    let px = |x: f64| overlay_px(painter, t, x, t.y.min).x;
+    let py = |y: f64| overlay_px(painter, t, t.x.min, y).y;
+    if let Some((x, y)) = roi.label_position() {
+        let anchor = if t.y.inverted {
+            TextAnchor::BottomLeft
+        } else {
+            TextAnchor::TopLeft
+        };
+        return Some((pos2(px(x), py(y)), anchor));
+    }
+    match roi {
+        Roi::HLine { y } => Some((pos2(area.right(), py(*y)), TextAnchor::BottomRight)),
+        Roi::VLine { x } => Some((pos2(px(*x), area.top()), TextAnchor::TopLeft)),
+        Roi::VRange { x } => {
+            let x = if editable {
+                (x.0 + x.1) * 0.5
+            } else {
+                x.0.min(x.1)
+            };
+            Some((pos2(px(x), area.top()), TextAnchor::TopLeft))
+        }
+        Roi::HRange { y } => {
+            let y = if editable {
+                (y.0 + y.1) * 0.5
+            } else {
+                y.0.min(y.1)
+            };
+            Some((pos2(area.right(), py(y)), TextAnchor::BottomRight))
+        }
+        _ => None,
+    }
+}
+
 /// Draw a polyline `path` honoring a [`LineStyle`]: solid for `Solid`, dashes
-/// (via egui's dashed-line builder) for the dashed styles, nothing for `None`.
-/// When `gap_color` is set on a dashed line, the gaps are first filled with a
-/// solid line in that color (silx `gapcolor`), then the dashes drawn on top.
-fn draw_styled_line(
+/// for the dashed styles, nothing for `None`. The gaps of a dashed line take
+/// `gap_color` when it is set (silx `gapcolor`).
+///
+/// The pixels are those of the curve shader: silx draws overlay lines with the
+/// same program (`GLLines2D`, GLPlotCurve.py:457, 490), each segment of the
+/// strip on its own.
+pub(crate) fn draw_styled_line(
     painter: &Painter,
     path: Vec<Pos2>,
     color: Color32,
@@ -1423,31 +2105,266 @@ fn draw_styled_line(
     if path.len() < 2 || !line_style.draws_line() {
         return;
     }
-    let stroke = Stroke::new(width, color);
-    match line_style.painter_dashes(width) {
-        None => {
-            painter.add(egui::Shape::line(path, stroke));
-        }
-        Some((dashes, gaps, offset)) => {
-            if let Some(gc) = gap_color {
-                painter.add(egui::Shape::line(path.clone(), Stroke::new(width, gc)));
+    let ppp = painter.ctx().pixels_per_point();
+    let path = gl_line_raster(&path, ppp);
+    // `width` is in points: silx `glLineWidth(width / 72 * dpi)`
+    // (GLPlotCurve.py:490), where `dpi` includes the device pixel ratio.
+    let width = points_to_px(width, dots_per_inch(painter.ctx()));
+    let half = 0.5 * gl_smooth_line_width(width * ppp);
+    let clip = painter.clip_rect() * ppp;
+    // The dash pattern and distance are in logical px and keep the unrounded
+    // width (GLPlotCurve.py:422). The distance runs on from one segment to the
+    // next (`distancesFromArrays`, GLPlotCurve.py:136).
+    let dash = line_style.dash_lengths(width);
+    let mut distance = dash.map_or(0.0, |(offset, _)| offset);
+    let mut mesh = egui::Mesh::default();
+    for edge in path.windows(2) {
+        let (a, b) = (edge[0], edge[1]);
+        // The fragment shader picks dash or gap by the distance at the pixel
+        // centre (GLPlotCurve.py:337-345); `along` is in device px.
+        let color_at = |along: f32| {
+            let Some((_, [on, off, on2, off2])) = dash else {
+                return Some(color);
+            };
+            let phase = (distance + along / ppp).rem_euclid(on + off + on2 + off2);
+            if dash_on(phase, [on, off, on2, off2]) {
+                Some(color)
+            } else {
+                gap_color
             }
-            for shape in egui::Shape::dashed_line_with_offset(&path, stroke, &dashes, &gaps, offset)
-            {
-                painter.add(shape);
+        };
+        let ends = [(a.to_vec2() * ppp), (b.to_vec2() * ppp)];
+        add_gl_segment(&mut mesh, ends, half, clip, ppp, color_at);
+        distance += (b - a).length();
+    }
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// Whether `phase`, a distance within one dash period, is on a dash. silx's gap
+/// test is strict (GLPlotCurve.py:342): a dash includes both its ends.
+fn dash_on(phase: f32, [on, off, on2, _]: [f32; 4]) -> bool {
+    phase <= on || (phase >= on + off && phase <= on + off + on2)
+}
+
+/// The width a silx GL_LINE_SMOOTH line of `width_px` is drawn at, as
+/// `render::gpu_curve` rounds it: to 0.125 px, at least 0.5.
+fn gl_smooth_line_width(width_px: f32) -> f32 {
+    ((width_px * 8.0).round() / 8.0).max(0.5)
+}
+
+// `gl_cross_coverage`, `gl_thin_line_end_covers` and `gl_line_coverage` are
+// those of `render/shaders/gl_line.wgsl`: silx only requests the smoothing
+// (GLPlotCurve.py:457, 490), and the rules are raw-GL measurements on the
+// reference driver (NVIDIA 620.70.06).
+
+/// Coverage across the line, `dist` px off its centre: the covered area in 16
+/// steps, under 1/16 left blank.
+fn gl_cross_coverage(half: f32, dist: f32) -> f32 {
+    let area = (half + 0.5 - dist.abs()).clamp(0.0, 1.0);
+    let step16 = (area * 16.0).floor().min(15.0);
+    (step16 + if step16 >= 8.0 { 0.5 } else { 0.0 }) / 15.5
+}
+
+/// Up to this width a smooth line keeps the ends of an aliased one.
+const GL_THIN_LINE_PX: f32 = 2.0;
+
+/// A wider line reaches this far past each endpoint, covered by area in 16ths.
+const GL_WIDE_LINE_END_PX: f32 = 0.125;
+
+/// Whether a thin line from `a` to `b` draws the pixel centred on `p`: it takes
+/// whole columns (rows if y-major), those whose pixel diamond the centre line
+/// leaves after `a` and no later than `b`. y points up, as in GL.
+fn gl_thin_line_end_covers(a: Vec2, b: Vec2, p: Vec2) -> bool {
+    let x_major = (b.x - a.x).abs() >= (b.y - a.y).abs();
+    let major_first = |v: Vec2| if x_major { v } else { vec2(v.y, v.x) };
+    let (a, b, p) = (major_first(a), major_first(b), major_first(p));
+    let along = (b.x - a.x).signum();
+    // Minor-axis step per pixel travelled, in [-1, 1].
+    let m = (b.y - a.y) / (b.x - a.x).abs();
+    // The centre line's offset in this column from the centre of its pixel.
+    let d = (a.y + m * along * (p.x - a.x) - p.y + 0.5).rem_euclid(1.0) - 0.5;
+    let u = if d >= -0.5 * m {
+        (0.5 - d) / (1.0 + m)
+    } else {
+        (0.5 + d) / (1.0 - m)
+    };
+    let leaves = along * p.x + u;
+    along * a.x < leaves && leaves <= along * b.x
+}
+
+/// Coverage of the pixel centred on `p` by the line from `a` to `b`, in device
+/// px with y down.
+fn gl_line_coverage(half: f32, a: Vec2, b: Vec2, p: Vec2) -> f32 {
+    let length = (b - a).length();
+    let dir = (b - a) / length;
+    let across = gl_cross_coverage(half, dir.x * (p.y - a.y) - dir.y * (p.x - a.x));
+    if 2.0 * half <= GL_THIN_LINE_PX {
+        let up = |v: Vec2| vec2(v.x, -v.y);
+        let covers = gl_thin_line_end_covers(up(a), up(b), up(p));
+        return if covers { across } else { 0.0 };
+    }
+    let s = (p - a).dot(dir);
+    let inside = (s + 0.5).min(length + GL_WIDE_LINE_END_PX) - (s - 0.5).max(-GL_WIDE_LINE_END_PX);
+    let step16 = (inside.clamp(0.0, 1.0) * 16.0).round_ties_even();
+    across * if step16 >= 16.0 { 1.0 } else { step16 / 15.5 }
+}
+
+/// Add to `mesh` one quad for each pixel within `clip` that the segment `ends`
+/// covers, all in device px. `color_at` takes the pixel's distance along the
+/// segment and returns `None` for a pixel it leaves blank.
+fn add_gl_segment(
+    mesh: &mut egui::Mesh,
+    [a, b]: [Vec2; 2],
+    half: f32,
+    clip: Rect,
+    ppp: f32,
+    color_at: impl Fn(f32) -> Option<Color32>,
+) {
+    let delta = b - a;
+    let length = delta.length();
+    if !length.is_finite() || length <= 1e-6 {
+        return;
+    }
+    // Walk the major axis: `swap` maps (major, minor) to (x, y) and back.
+    let x_major = delta.x.abs() >= delta.y.abs();
+    let swap = |v: Vec2| if x_major { v } else { vec2(v.y, v.x) };
+    let (a2, d2) = (swap(a), swap(delta));
+    let (lo, hi) = (swap(clip.min.to_vec2()), swap(clip.max.to_vec2()));
+    let reach = half + 1.0;
+    let across = reach * length / d2.x.abs();
+    let first = (a2.x.min(a2.x + d2.x) - reach).max(lo.x).floor() as i64;
+    let last = (a2.x.max(a2.x + d2.x) + reach).min(hi.x).ceil() as i64;
+    for major in first..last {
+        let major = major as f32 + 0.5;
+        let centre = a2.y + d2.y / d2.x * (major - a2.x);
+        let from = (centre - across).max(lo.y).floor() as i64;
+        let to = (centre + across).min(hi.y).ceil() as i64;
+        for minor in from..to {
+            let p = swap(vec2(major, minor as f32 + 0.5));
+            let coverage = gl_line_coverage(half, a, b, p);
+            if coverage <= 0.0 {
+                continue;
+            }
+            if let Some(color) = color_at((p - a).dot(delta) / length) {
+                let corner = ((p - Vec2::splat(0.5)) / ppp).to_pos2();
+                mesh.add_colored_rect(
+                    Rect::from_min_size(corner, Vec2::splat(1.0 / ppp)),
+                    color.gamma_multiply(coverage),
+                );
             }
         }
     }
 }
 
-/// Draw one marker symbol centered at `c` with full extent `size` (logical
-/// points). Filled glyphs use `color`; the stroked glyphs (+ × lines ticks
-/// carets) use a line weight scaled from the size. Covers the full silx
-/// `_SUPPORTED_SYMBOLS` catalog ([`Symbol`]) — markers share it with curve
-/// vertices (silx `Marker` is a `SymbolMixIn`); the on-plot sizing here is the
-/// backend analogue of [`crate::widget::high_level`]'s legend-icon painter,
-/// which uses fixed-size geometry instead.
-fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, color: Color32) {
+/// silx's `local_smoothstep` (GLSL 1.20 has no reversed-edge `smoothstep`).
+fn gl_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// silx `alphaSymbol` (GLPlotCurve.py:612-745) for the point sprite of half
+/// extent `half` device px, at the pixel centred `d` device px from its centre,
+/// y down. The same rule as `markers.wgsl`, which draws curve symbols.
+fn gl_symbol_coverage(symbol: Symbol, half: f32, d: Vec2) -> f32 {
+    let uv = d / half;
+    let (x, y) = (d.x, d.y);
+    let hard = |inside: bool| f32::from(u8::from(inside));
+    let stroke = |distance: f32| gl_smoothstep(1.5, 0.5, distance);
+    let tick = |blank: bool, distance: f32| if blank { 0.0 } else { stroke(distance) };
+    let caret = |side: bool, wedge: f32| {
+        if side && wedge >= -0.1 {
+            gl_smoothstep(-0.1, 0.1, wedge)
+        } else {
+            0.0
+        }
+    };
+    match symbol {
+        Symbol::Circle | Symbol::Point => (half * (1.0 - uv.length())).clamp(0.0, 1.0),
+        Symbol::Square | Symbol::Pixel => 1.0,
+        Symbol::Diamond => (half * (1.0 - uv.x.abs() - uv.y.abs())).clamp(0.0, 1.0),
+        Symbol::Cross => {
+            let size = 2.0 * half;
+            let cell = |v: f32| (size * (v * 0.5 + 0.5)).floor() + 0.5;
+            let (cx, cy) = (cell(uv.x), cell(uv.y));
+            stroke((cx - cy).abs().min((cx + cy - size).abs()))
+        }
+        Symbol::Plus => stroke(x.abs().min(y.abs())),
+        Symbol::Triangle => {
+            let edge = |a: Vec2, b: Vec2| (b - a).x * (uv - a).y - (b - a).y * (uv - a).x;
+            let [a, b, c] = [vec2(0.0, -1.0), vec2(-0.866, 0.5), vec2(0.866, 0.5)];
+            let sides = [edge(a, b), edge(b, c), edge(c, a)];
+            hard(sides.iter().all(|&e| e >= 0.0) || sides.iter().all(|&e| e <= 0.0))
+        }
+        Symbol::VerticalLine => stroke(x.abs()),
+        Symbol::HorizontalLine => stroke(y.abs()),
+        Symbol::TickLeft => tick(x > 0.5, y.abs()),
+        Symbol::TickRight => tick(x < -0.5, y.abs()),
+        Symbol::TickUp => tick(y > 0.5, x.abs()),
+        Symbol::TickDown => tick(y < -0.5, x.abs()),
+        Symbol::CaretLeft => caret(x > 0.5, x.abs() - y.abs()),
+        Symbol::CaretRight => caret(x < 0.5, x.abs() - y.abs()),
+        Symbol::CaretUp => caret(y > 0.5, y.abs() - x.abs()),
+        Symbol::CaretDown => caret(y < 0.5, y.abs() - x.abs()),
+        Symbol::Heart => {
+            let p = uv * 0.75 + vec2(0.0, 0.25);
+            let h = (p.x.atan2(-p.y) / std::f32::consts::PI).abs();
+            let rim = (13.0 * h - 22.0 * h * h + 10.0 * h * h * h) / (6.0 - 5.0 * h);
+            gl_smoothstep(0.1, 0.001, (p.length() - rim).clamp(0.0, 1.0))
+        }
+    }
+}
+
+/// Draw the point sprite silx's `Points2D` rasterises for `symbol` at `c`, with
+/// `size` in points: one quad for each device pixel it covers.
+fn draw_gl_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, color: Color32) {
+    let ppp = painter.ctx().pixels_per_point();
+    let half = 0.5 * symbol.render_size_px(size, dots_per_inch(painter.ctx()), ppp);
+    let c = c.to_vec2() * ppp;
+    // The sprite's pixels are those of the curve marker quad, which sits the
+    // GL tie shift down (device px); the glyph is sampled unshifted.
+    let shift = GL_TIE_SHIFT as f32;
+    let clip = painter.clip_rect();
+    let span = |at: f32, lo: f32, hi: f32| {
+        let first = (at - half - 0.5).ceil().max((lo * ppp).floor());
+        let end = (at + half - 0.5).ceil().min((hi * ppp).ceil());
+        first as i64..end as i64
+    };
+    let mut mesh = egui::Mesh::default();
+    for row in span(c.y + shift, clip.top(), clip.bottom()) {
+        for col in span(c.x, clip.left(), clip.right()) {
+            let p = vec2(col as f32 + 0.5, row as f32 + 0.5);
+            let coverage = gl_symbol_coverage(symbol, half, p - c);
+            if coverage > 0.0 {
+                mesh.add_colored_rect(
+                    Rect::from_min_size(
+                        (p - Vec2::splat(0.5)).to_pos2() / ppp,
+                        Vec2::splat(1.0 / ppp),
+                    ),
+                    color.gamma_multiply(coverage),
+                );
+            }
+        }
+    }
+    painter.add(mesh);
+}
+
+/// Draw one marker symbol as silx's matplotlib backend look: egui shapes of full
+/// extent `size` (points) centred at `c`. Filled glyphs use `color`; the
+/// stroked glyphs (+ × lines ticks carets) use a line weight scaled from the
+/// size. Covers the full silx `_SUPPORTED_SYMBOLS` catalog ([`Symbol`]).
+fn draw_matplotlib_marker_symbol(
+    painter: &Painter,
+    c: Pos2,
+    symbol: Symbol,
+    size: f32,
+    color: Color32,
+) {
+    // `size` is in points; `render_size_px` applies silx's per-symbol overrides
+    // and the points-to-pixels conversion.
+    let ppp = painter.ctx().pixels_per_point();
+    let size = symbol.render_size_px(size, dots_per_inch(painter.ctx()), ppp) / ppp;
     let r = (size * 0.5).max(1.0);
     let stroke = Stroke::new((size * 0.18).max(1.0), color);
     // Apex-then-arms helper for the open carets (mirrors the legend painter).
@@ -1460,11 +2377,11 @@ fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, col
             painter.add(egui::Shape::circle_filled(c, r, color));
         }
         Symbol::Point => {
-            painter.add(egui::Shape::circle_filled(c, (r * 0.4).max(1.5), color));
+            painter.add(egui::Shape::circle_filled(c, r, color));
         }
         Symbol::Pixel => {
             painter.add(egui::Shape::rect_filled(
-                Rect::from_center_size(c, vec2(1.0, 1.0)),
+                Rect::from_center_size(c, vec2(size, size)),
                 egui::CornerRadius::ZERO,
                 color,
             ));
@@ -1576,30 +2493,199 @@ fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, col
 /// galley's rect is positioned so the named anchor ([`TextAnchor::rect_offset`])
 /// lands on that shifted point. The painter call itself is GPU/UI and so is not
 /// covered by those tests.
-fn draw_marker_label(
-    painter: &Painter,
-    attach: Pos2,
-    anchor: TextAnchor,
-    pixel_padding: (f32, f32),
-    text: &str,
-    color: Color32,
-    bg: Option<Color32>,
-) {
-    let font = FontId::proportional(11.0);
-    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
-    let size = galley.size();
-    let (ox, oy) = anchor.pixel_offset(pixel_padding);
-    let (rx, ry) = anchor.rect_offset((size.x, size.y));
-    let top_left = attach + vec2(ox + rx, oy + ry);
-    let rect = Rect::from_min_size(top_left, size);
-    if let Some(bg) = bg {
-        painter.rect_filled(
-            rect.expand2(vec2(3.0, 1.0)),
-            egui::CornerRadius::same(2),
-            bg,
-        );
+/// silx `BackendOpenGL._TEXT_MARKER_PADDING`: the marker-label quad's padding.
+const MARKER_TEXT_PADDING: f32 = 4.0;
+
+fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: (f32, f32)) {
+    let MarkerLabel {
+        attach,
+        anchor,
+        text,
+        color,
+        bg,
+        font: marker_font,
+    } = *label;
+    // silx's default `QFont` is 10 pt (BackendOpenGL.py:1196).
+    let dpi = dots_per_inch(painter.ctx());
+    let text_px =
+        marker_font.map_or_else(|| plot_font::text_px(dpi), |f| points_to_px(f.size_pt, dpi));
+    let mut font = plot_font::font_id(painter.ctx(), text_px);
+    if marker_font.is_some_and(|f| f.monospace) {
+        font.family = egui::FontFamily::Monospace;
     }
-    painter.galley(rect.min, galley, color);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.trim_matches('\n').to_owned(), font, color);
+    job.sections[0].format.italics = marker_font.is_some_and(|f| f.italic);
+    let galley = painter.layout_job(job);
+    // silx's offsets are device px (BackendOpenGL.py:491). Its `Text2D` quad is
+    // the rasterised plain-text image plus `int(4 * dpr)` device px of padding
+    // on every side (GLText.py render, `_TEXT_MARKER_PADDING`), aligned to the
+    // anchor as a whole.
+    let ppp = painter.ctx().pixels_per_point();
+    let Some(image) = TextImage::of(painter, &galley, Raster::Plain) else {
+        return;
+    };
+    let pad_dev = (MARKER_TEXT_PADDING * ppp).trunc();
+    let quad = vec2(image.width + 2.0 * pad_dev, image.height + 2.0 * pad_dev) / ppp;
+    let (ox, oy) = anchor.pixel_offset((pixel_padding.0 / ppp, pixel_padding.1 / ppp));
+    let (rx, ry) = anchor.rect_offset((quad.x, quad.y));
+    let quad_rect = Rect::from_min_size(attach + vec2(ox + rx, oy + ry), quad);
+    if let Some(bg) = bg {
+        painter.rect_filled(quad_rect, egui::CornerRadius::same(2), bg);
+    }
+    image.paint(painter, quad_rect.min, pad_dev, galley, color);
+}
+
+/// Matplotlib's default dpi: the size of a point in `BackendMatplotlib`.
+const MPL_DPI: f32 = 100.0;
+
+/// Baseline of line `k` of a 10 pt text, in device pixels below a `va="top"`
+/// anchor: matplotlib 3.11 `Text._get_layout` at 100 dpi. A first line with ink
+/// ("Min") has its own ascent, 11; below empty lines it is 11.94 + 16.67 `k`.
+fn mpl_baseline(k: usize) -> f32 {
+    match k {
+        0 => 11.0,
+        k => 11.943 + 16.669 * k as f32,
+    }
+}
+
+/// One line of `em` device pixels as matplotlib's Agg renderer draws it, from
+/// the pen origin `pen` (device px, on the baseline): each outline is moved by
+/// the origin's 26.6 value after hinting and its bitmap blitted on whole pixels
+/// (`backend_agg.py` `_draw_text_glyphs_and_boxes`, `_backend_agg.h`
+/// `draw_text_image`).
+fn draw_agg_text(
+    painter: &Painter,
+    pen: Pos2,
+    em: f32,
+    galley: std::sync::Arc<egui::Galley>,
+    color: Color32,
+) {
+    let ppp = painter.ctx().pixels_per_point();
+    let Some(row) = galley.rows.first() else {
+        return;
+    };
+    let Some(first) = row.glyphs.first() else {
+        return;
+    };
+    let origin = pen / ppp - vec2(first.pos.x, row.pos.y + first.pos.y);
+    // Room for ink above the baseline and left of the pen.
+    let margin = vec2(em.ceil(), 2.0 * em.ceil());
+    let corner = pen.floor() - margin;
+    let Some(image) = plot_font::glyph_image(
+        Raster::Plain,
+        galley.text(),
+        em,
+        MPL_DPI,
+        (f64::from(pen.x - corner.x), f64::from(pen.y - corner.y)),
+    ) else {
+        painter.galley(origin, galley, color);
+        return;
+    };
+    let rect = Rect::from_min_size(
+        corner + vec2(image.left as f32, 0.0),
+        vec2(image.width as f32, image.height as f32),
+    );
+    let uv = [
+        pos2(0.0, 0.0),
+        pos2(1.0, 0.0),
+        pos2(1.0, 1.0),
+        pos2(0.0, 1.0),
+    ];
+    let rect = Rect::from_min_max(rect.min / ppp, rect.max / ppp);
+    paint_coverage(painter, &image, &galley, rect, uv, color);
+    #[cfg(test)]
+    record_text(painter.ctx(), TextShape::new(origin, galley, color));
+}
+
+/// A vertical marker as silx's matplotlib backend draws it
+/// (`BackendMatplotlib.addMarker`): `axvline` of `linewidth` 1 pt (1.39 px at
+/// 100 dpi, antialiased, centred on its pixel), and `_TextWithOffset(x, 1.0,
+/// text, ha="left", va="top")` with pixel offset (5, 3) from 1 % of the half
+/// span below the top (`updateMarkerText`); matplotlib keeps every `\n` as a
+/// line, unlike the OpenGL backend's `strip("\n")`.
+fn draw_matplotlib_vline(painter: &Painter, area: Rect, px: f32, m: &Marker) {
+    let ppp = painter.ctx().pixels_per_point();
+    let centre = (px * ppp + 1e-3).floor() + 0.5;
+    let line_px = m.line_width * MPL_DPI / 72.0;
+    let side = ((line_px - 1.0) / 2.0).clamp(0.0, 1.0);
+    let colour = |alpha: f32| {
+        let [r, g, b, a] = m.color.to_srgba_unmultiplied();
+        Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha).round() as u8)
+    };
+    let mut mesh = egui::Mesh::default();
+    for (x, alpha) in [(-1.0, side), (0.0, 1.0), (1.0, side)] {
+        let r = Rect::from_min_max(
+            pos2((centre + x - 0.5) / ppp, area.top()),
+            pos2((centre + x + 0.5) / ppp, area.bottom()),
+        );
+        mesh.add_colored_rect(r, colour(alpha));
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    let Some(text) = &m.text else { return };
+    let em = 10.0 * MPL_DPI / 72.0;
+    let top = (area.top() + 0.005 * area.height()) * ppp + 3.0;
+    // Agg takes the label's unsnapped position, unlike the line.
+    let x = px * ppp + 5.0;
+    for (k, line) in text.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let font = plot_font::font_id(painter.ctx(), em / ppp);
+        let galley = painter.layout_no_wrap(line.to_owned(), font, m.color);
+        draw_agg_text(painter, pos2(x, top + mpl_baseline(k)), em, galley, m.color);
+    }
+}
+
+/// silx `GLPlotFrame.dataToPixel` truncates to an integer device pixel
+/// (GLPlotFrame.py:758); markers are placed at that pixel, not at the exact
+/// data position.
+fn snap_device_px(v: f32, ppp: f32) -> f32 {
+    (v * ppp).floor() / ppp
+}
+
+/// [`snap_device_px`] on both axes: the one rule for every overlay item
+/// (markers, shapes, ROIs, lines). Curves, images and triangles go through the
+/// GPU matrix in silx and stay unsnapped.
+fn snap_pos(p: Pos2, ppp: f32) -> Pos2 {
+    pos2(snap_device_px(p.x, ppp), snap_device_px(p.y, ppp))
+}
+
+/// silx draws every stroked overlay item (markers, shapes, ROIs, lines) with
+/// `GLLines2D`: `GL_LINE_SMOOTH` (GLPlotCurve.py:457), so the coverage is
+/// analytic, and each vertex sits on the boundary of its truncated device
+/// pixel (`GLPlotFrame.dataToPixel`, GLPlotFrame.py:758). Takes and returns
+/// logical pixels. The frame, grid and ticks are not smooth lines and keep
+/// [`vline_span`] and [`hline_span`].
+fn gl_line_raster(path: &[Pos2], ppp: f32) -> Vec<Pos2> {
+    path.iter()
+        .map(|p| {
+            pos2(
+                (p.x * ppp + 1e-3).floor() / ppp,
+                (p.y * ppp + 1e-3).floor() / ppp,
+            )
+        })
+        .collect()
+}
+
+fn snap_all(pts: Vec<Pos2>, painter: &Painter) -> Vec<Pos2> {
+    let ppp = painter.ctx().pixels_per_point();
+    pts.into_iter().map(|p| snap_pos(p, ppp)).collect()
+}
+
+fn overlay_px(painter: &Painter, t: &Transform, x: f64, y: f64) -> Pos2 {
+    snap_pos(t.data_to_pixel(x, y), painter.ctx().pixels_per_point())
+}
+
+/// A full-width line at `y`. silx's GL path starts at the widget's left edge,
+/// `origin.x` (`(0, width)`), so its dash phase does too.
+fn hline_path(origin: Pos2, area: Rect, y: f32) -> Vec<Pos2> {
+    vec![pos2(origin.x, y), pos2(area.right(), y)]
+}
+
+/// [`hline_path`] for a full-height line, from the widget's top edge.
+fn vline_path(origin: Pos2, area: Rect, x: f32) -> Vec<Pos2> {
+    vec![pos2(x, origin.y), pos2(x, area.bottom())]
 }
 
 /// Draw each marker over the data area (silx `addMarker`): point markers as a
@@ -1612,89 +2698,234 @@ pub fn draw_markers(
     t_right: Option<&Transform>,
     markers: &[Marker],
 ) {
+    let mut labels = Vec::new();
     for m in markers {
+        draw_marker(
+            painter,
+            BackendLook::OpenGl,
+            t_left.area.min,
+            t_left,
+            t_right,
+            m,
+            &mut labels,
+        );
+    }
+    draw_marker_labels(painter, &labels);
+}
+
+/// A marker label held back until every overlay item is drawn (silx
+/// `_renderItems` collects them and draws them after the loop).
+struct MarkerLabel<'a> {
+    attach: Pos2,
+    anchor: TextAnchor,
+    text: &'a str,
+    color: Color32,
+    bg: Option<Color32>,
+    font: Option<MarkerFont>,
+}
+
+/// Each label with the plot area its marker was scissored to.
+fn draw_marker_labels(painter: &Painter, labels: &[(Rect, MarkerLabel<'_>)]) {
+    for (area, l) in labels {
+        let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
+        draw_marker_label(&clipped, l, (3.0, 3.0));
+    }
+}
+
+/// Draw one marker's symbol or line now and push its label onto `labels`.
+fn draw_marker<'a>(
+    painter: &Painter,
+    look: BackendLook,
+    origin: Pos2,
+    t_left: &Transform,
+    t_right: Option<&Transform>,
+    m: &'a Marker,
+    labels: &mut Vec<(Rect, MarkerLabel<'a>)>,
+) {
+    let ppp = painter.ctx().pixels_per_point();
+    {
         let t = match (m.y_axis, t_right) {
             (YAxis::Right, Some(tr)) => tr,
             _ => t_left,
         };
         let area = t.area;
+        // silx scissors the overlay to the plot area.
+        let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
         match m.kind {
             MarkerKind::Point { symbol, size, .. } => {
                 let pos = m.screen_point(t).expect("point marker has a screen point");
                 if !area.contains(pos) {
-                    continue;
+                    return;
                 }
-                draw_marker_symbol(painter, pos, symbol, size, m.color);
+                let pos = snap_pos(pos, ppp);
+                match (symbol, look) {
+                    (Some(symbol), BackendLook::OpenGl) => {
+                        draw_gl_marker_symbol(painter, pos, symbol, size, m.color);
+                    }
+                    (Some(symbol), BackendLook::Matplotlib) => {
+                        draw_matplotlib_marker_symbol(painter, pos, symbol, size, m.color);
+                    }
+                    (None, _) => {}
+                }
                 if let Some(text) = &m.text {
-                    // silx point pixel_offset is a fixed (10, 3); widen the X
-                    // pad by the symbol radius so the label clears larger glyphs.
-                    draw_marker_label(
-                        painter,
-                        pos,
-                        m.text_anchor,
-                        (size * 0.5 + 3.0, 3.0),
-                        text,
-                        m.color,
-                        m.bgcolor,
-                    );
+                    // silx GL offsets the label a fixed 3 device px, symbol or not.
+                    labels.push((
+                        area,
+                        MarkerLabel {
+                            attach: pos,
+                            anchor: m.text_anchor,
+                            text,
+                            color: m.color,
+                            bg: m.bgcolor,
+                            font: m.font,
+                        },
+                    ));
                 }
             }
             MarkerKind::VLine { .. } => {
                 let px = m.screen_x(t).expect("vline marker has a screen x");
-                if px < area.left() || px > area.right() {
-                    continue;
+                if !(area.left()..=area.right()).contains(&px) {
+                    return;
+                }
+                if look == BackendLook::Matplotlib {
+                    draw_matplotlib_vline(&clipped, area, px, m);
+                    return;
                 }
                 draw_styled_line(
-                    painter,
-                    vec![pos2(px, area.top()), pos2(px, area.bottom())],
+                    &clipped,
+                    vline_path(origin, area, px),
                     m.color,
                     m.line_width,
                     &m.line_style,
                     None,
                 );
+                let px = snap_device_px(px, ppp);
                 if let Some(text) = &m.text {
                     // silx XMarker: text at the top of the line, ha="left",
                     // va="top", pixel_offset (5, 3).
                     draw_marker_label(
-                        painter,
-                        pos2(px, area.top()),
-                        m.text_anchor,
-                        (5.0, 3.0),
-                        text,
-                        m.color,
-                        m.bgcolor,
+                        &clipped,
+                        &MarkerLabel {
+                            attach: pos2(px, area.top()),
+                            anchor: m.text_anchor,
+                            text,
+                            color: m.color,
+                            bg: m.bgcolor,
+                            font: m.font,
+                        },
+                        (3.0, 3.0),
                     );
                 }
             }
             MarkerKind::HLine { .. } => {
                 let py = m.screen_y(t).expect("hline marker has a screen y");
-                if py < area.top() || py > area.bottom() {
-                    continue;
+                if !(area.top()..=area.bottom()).contains(&py) {
+                    return;
                 }
                 draw_styled_line(
-                    painter,
-                    vec![pos2(area.left(), py), pos2(area.right(), py)],
+                    &clipped,
+                    hline_path(origin, area, py),
                     m.color,
                     m.line_width,
                     &m.line_style,
                     None,
                 );
+                let py = snap_device_px(py, ppp);
                 if let Some(text) = &m.text {
-                    // silx YMarker: text at the right edge of the line,
-                    // ha="right", va="top", pixel_offset (5, 3).
+                    // silx OpenGL YMarker: text at the right edge of the line,
+                    // right-aligned above it, pixelOffset 3.
                     draw_marker_label(
-                        painter,
-                        pos2(area.right(), py),
-                        m.text_anchor,
-                        (5.0, 3.0),
-                        text,
-                        m.color,
-                        m.bgcolor,
+                        &clipped,
+                        &MarkerLabel {
+                            attach: pos2(area.right(), py),
+                            anchor: m.text_anchor,
+                            text,
+                            color: m.color,
+                            bg: m.bgcolor,
+                            font: m.font,
+                        },
+                        (3.0, 3.0),
                     );
                 }
             }
         }
     }
+}
+
+/// The overlay layer (silx `_renderItems(overlay=True)`): every overlay shape,
+/// line, marker and ROI.
+pub struct OverlayItems<'a> {
+    pub shapes: &'a [Shape],
+    pub lines: &'a [Line],
+    pub markers: &'a [Marker],
+    pub rois: &'a [ManagedRoi],
+    pub(crate) look: BackendLook,
+    /// The widget's top-left corner, where full-span lines start.
+    pub(crate) frame: Rect,
+}
+
+/// Draw `items` back to front by z, then insertion order ([`DrawSeq`]), marker labels
+/// after all of them. Non-overlay shapes and lines belong to the base layer and
+/// are skipped.
+pub fn draw_overlay_items(
+    painter: &Painter,
+    t_left: &Transform,
+    t_right: Option<&Transform>,
+    items: &OverlayItems<'_>,
+    roi_color: Color32,
+    style: &Style,
+) {
+    enum Entry<'a> {
+        Shape(&'a Shape),
+        Line(&'a Line),
+        Marker(&'a Marker),
+        Roi(&'a ManagedRoi),
+    }
+    let mut entries: Vec<(DrawSeq, Entry<'_>)> = Vec::new();
+    entries.extend(
+        items
+            .shapes
+            .iter()
+            .filter(|s| s.is_overlay)
+            .map(|s| (s.seq, Entry::Shape(s))),
+    );
+    entries.extend(
+        items
+            .lines
+            .iter()
+            .filter(|l| l.is_overlay)
+            .map(|l| (l.seq, Entry::Line(l))),
+    );
+    entries.extend(items.markers.iter().map(|m| (m.seq, Entry::Marker(m))));
+    entries.extend(items.rois.iter().map(|r| (r.seq, Entry::Roi(r))));
+    entries.sort_by(|a, b| a.0.cmp_stack(b.0));
+    let mut labels = Vec::new();
+    for (_, entry) in &entries {
+        match entry {
+            Entry::Shape(s) => {
+                draw_shapes_from(painter, items.frame, t_left, std::slice::from_ref(*s), true)
+            }
+            Entry::Line(l) => draw_lines(painter, t_left, std::slice::from_ref(*l), true),
+            Entry::Marker(m) => draw_marker(
+                painter,
+                items.look,
+                items.frame.min,
+                t_left,
+                t_right,
+                m,
+                &mut labels,
+            ),
+            Entry::Roi(r) => draw_rois_from(
+                painter,
+                items.frame.min,
+                t_left,
+                std::slice::from_ref(*r),
+                roi_color,
+                style,
+            ),
+        }
+    }
+    draw_marker_labels(painter, &labels);
 }
 
 /// Draw each per-vertex-colored triangle mesh in the data layer (silx
@@ -1708,6 +2939,60 @@ pub fn draw_triangles(painter: &Painter, t: &Transform, triangles: &[Triangles])
             continue;
         }
         painter.add(egui::Shape::mesh(tris.mesh(t)));
+    }
+}
+
+/// Hatch the polygon `pts` (even-odd) as silx's OpenGL `FilledShape2D` does:
+/// the whole device pixels whose centre is inside and where `gl_FragCoord.x -
+/// gl_FragCoord.y` is a multiple of 20, y up from the bottom of the widget
+/// `frame`.
+pub(crate) fn hatch_polygon(painter: &Painter, frame: Rect, pts: &[Pos2], color: Color32) {
+    const HATCH_STEP: i64 = 20;
+    let ppp = painter.ctx().pixels_per_point();
+    let origin = (frame.min.to_vec2() * ppp).round();
+    let height = (frame.height() * ppp).round() as i64;
+    // Device pixels from the widget's top-left.
+    let px: Vec<Pos2> = pts
+        .iter()
+        .map(|p| pos2(p.x * ppp, p.y * ppp) - origin)
+        .collect();
+    let bounds = Rect::from_points(&px);
+    let clip = painter.clip_rect();
+    let clip = Rect::from_min_max(
+        pos2(clip.min.x * ppp, clip.min.y * ppp) - origin,
+        pos2(clip.max.x * ppp, clip.max.y * ppp) - origin,
+    );
+    let visible = bounds.intersect(clip);
+    let mut mesh = egui::Mesh::default();
+    for row in visible.top().floor() as i64..visible.bottom().ceil() as i64 {
+        let y = row as f32 + 0.5;
+        let mut xs: Vec<f32> = Vec::new();
+        for (i, a) in px.iter().enumerate() {
+            let b = px[(i + 1) % px.len()];
+            if (a.y < y) != (b.y < y) {
+                xs.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
+            }
+        }
+        xs.sort_by(f32::total_cmp);
+        for &[x0, x1] in xs.as_chunks::<2>().0 {
+            let first = (x0.max(visible.left()) - 0.5).ceil() as i64;
+            let end = x1.min(visible.right());
+            let mut col = first + (height - 1 - row - first).rem_euclid(HATCH_STEP);
+            while (col as f32 + 0.5) < end {
+                let min = pos2(col as f32, row as f32) + origin;
+                mesh.add_colored_rect(
+                    Rect::from_min_size(
+                        pos2(min.x / ppp, min.y / ppp),
+                        egui::Vec2::splat(1.0 / ppp),
+                    ),
+                    color,
+                );
+                col += HATCH_STEP;
+            }
+        }
+    }
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
     }
 }
 
@@ -1747,17 +3032,28 @@ fn fill_polygon(painter: &Painter, pts: &[Pos2], color: Color32) {
 /// (`overlay = true`) belong to the overlay layer drawn on top of the chrome
 /// (silx `_drawOverlays` / `set_animated`). The caller drives the two passes.
 pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: bool) {
+    draw_shapes_from(painter, t.area, t, shapes, overlay);
+}
+
+/// [`draw_shapes`] in the widget `frame`.
+pub(crate) fn draw_shapes_from(
+    painter: &Painter,
+    frame: Rect,
+    t: &Transform,
+    shapes: &[Shape],
+    overlay: bool,
+) {
     let painter = painter.with_clip_rect(t.area);
     let area = t.area;
     for s in shapes.iter().filter(|s| s.is_overlay == overlay) {
         match s.kind {
             ShapeKind::Polygon | ShapeKind::Rectangle => {
-                let pts = s.screen_points(t);
+                let pts = snap_all(s.screen_points(t), &painter);
                 if pts.len() < 2 {
                     continue;
                 }
                 if s.fill {
-                    fill_polygon(&painter, &pts, s.color);
+                    hatch_polygon(&painter, frame, &pts, s.color);
                 }
                 // Close the outline back to the first vertex.
                 let mut path = pts;
@@ -1774,7 +3070,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             ShapeKind::Polyline => {
                 draw_styled_line(
                     &painter,
-                    s.screen_points(t),
+                    snap_all(s.screen_points(t), &painter),
                     s.color,
                     s.line_width,
                     &s.line_style,
@@ -1783,13 +3079,13 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             }
             ShapeKind::HLine => {
                 for &yv in &s.y {
-                    let py = t.data_to_pixel(t.x.min, yv).y;
-                    if py < area.top() || py > area.bottom() {
+                    let py = overlay_px(&painter, t, t.x.min, yv).y;
+                    if !(area.top()..=area.bottom()).contains(&py) {
                         continue;
                     }
                     draw_styled_line(
                         &painter,
-                        vec![pos2(area.left(), py), pos2(area.right(), py)],
+                        hline_path(frame.min, area, py),
                         s.color,
                         s.line_width,
                         &s.line_style,
@@ -1799,13 +3095,13 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             }
             ShapeKind::VLine => {
                 for &xv in &s.x {
-                    let px = t.data_to_pixel(xv, t.y.min).x;
-                    if px < area.left() || px > area.right() {
+                    let px = overlay_px(&painter, t, xv, t.y.min).x;
+                    if !(area.left()..=area.right()).contains(&px) {
                         continue;
                     }
                     draw_styled_line(
                         &painter,
-                        vec![pos2(px, area.top()), pos2(px, area.bottom())],
+                        vline_path(frame.min, area, px),
                         s.color,
                         s.line_width,
                         &s.line_style,
@@ -1842,8 +3138,8 @@ pub fn draw_lines(painter: &Painter, t: &Transform, lines: &[Line], overlay: boo
     for line in lines.iter().filter(|l| l.is_overlay == overlay) {
         if let Some((a, b)) = line.clipped_segment(bounds) {
             // `a`/`b` are data coordinates; map to pixels.
-            let pa = t.data_to_pixel(a.x as f64, a.y as f64);
-            let pb = t.data_to_pixel(b.x as f64, b.y as f64);
+            let pa = overlay_px(&painter, t, a.x as f64, a.y as f64);
+            let pb = overlay_px(&painter, t, b.x as f64, b.y as f64);
             draw_styled_line(
                 &painter,
                 vec![pa, pb],
@@ -1897,25 +3193,65 @@ fn crosshair_label(
     format!("{}, {}", x_str, format_coord(y, y_range.0, y_range.1))
 }
 
-/// Draw a crosshair through `pos` (clipped to the data area) and a readout box
-/// with the data coordinates under the pointer (`doc/design.md` §13 C1). `pos`
-/// is expected to lie within `t.area`. The X coordinate is formatted per
-/// `x_tick_mode` (numeric, or wall-clock time of `x + x_time_offset` in
-/// `x_time_zone` under [`TickMode::TimeSeries`]) so the readout agrees with the X
-/// tick labels.
+/// How the crosshair readout formats the X coordinate: per `x_tick_mode`
+/// (numeric, or wall-clock time of `x + x_time_offset` in `x_time_zone` under
+/// [`TickMode::TimeSeries`]) so it agrees with the X tick labels.
+#[derive(Clone, Copy)]
+pub struct CrosshairReadout {
+    pub x_tick_mode: TickMode,
+    pub x_time_offset: f64,
+    pub x_time_zone: TimeZone,
+}
+
+/// Draw a crosshair through `pos` (clipped to the data area) and, when
+/// `readout` is `Some`, a box with the data coordinates under the pointer
+/// (`doc/design.md` §13 C1; silx draws no such box). `pos` is expected to lie
+/// within `t.area`.
 pub fn draw_crosshair(
     painter: &Painter,
     t: &Transform,
     pos: Pos2,
     style: &Style,
-    x_tick_mode: TickMode,
-    x_time_offset: f64,
-    x_time_zone: TimeZone,
+    readout: Option<CrosshairReadout>,
+    cursor: &GraphCursor,
 ) {
     let area = t.area;
-    let line = Stroke::new(1.0_f32, style.axis);
-    painter.vline(pos.x, area.y_range(), line);
-    painter.hline(area.x_range(), pos.y, line);
+    // silx draws with a raw `glLineWidth(linewidth)` (device pixels) through
+    // `mouse_device_pixel + 0.5`, where the Qt mouse position is an integer
+    // logical pixel (BackendOpenGL.py:298-303, 798-818).
+    let ppp = painter.ctx().pixels_per_point();
+    let (x, xw) = span_stroke(vline_span(pos.x * ppp + 0.5, cursor.linewidth), ppp);
+    let (y, yw) = span_stroke(hline_span(pos.y * ppp + 0.5, cursor.linewidth), ppp);
+    let width = cursor.linewidth / ppp;
+    if cursor.linestyle.draws_line() {
+        let lines = [
+            ([pos2(area.left(), y), pos2(area.right(), y)], yw),
+            ([pos2(x, area.top()), pos2(x, area.bottom())], xw),
+        ];
+        for (path, w) in lines {
+            let stroke = Stroke::new(w, cursor.color);
+            match cursor.linestyle.painter_dashes(width) {
+                None => {
+                    painter.line_segment(path, stroke);
+                }
+                Some((dashes, gaps, offset)) => {
+                    for shape in
+                        egui::Shape::dashed_line_with_offset(&path, stroke, &dashes, &gaps, offset)
+                    {
+                        painter.add(shape);
+                    }
+                }
+            }
+        }
+    }
+    let Some(CrosshairReadout {
+        x_tick_mode,
+        x_time_offset,
+        x_time_zone,
+    }) = readout
+    else {
+        return;
+    };
 
     let (x, y) = t.pixel_to_data(pos);
     let label = crosshair_label(
@@ -1968,75 +3304,1471 @@ pub(crate) fn clamp_label_center(center: f32, lo_edge: f32, hi_edge: f32, half: 
     }
 }
 
-/// Draw a vertical colorbar matching `cmap` (top = vmax, bottom = vmin), with a
-/// border and value labels on its right edge.
-pub fn draw_colorbar(painter: &Painter, rect: Rect, cmap: &Colormap, style: &Style) {
-    // Fill with horizontal strips top→bottom; the +0.5 height overlap avoids
-    // hairline gaps from rounding strip boundaries to pixels.
-    let n = 64usize;
-    let strip_h = rect.height() / n as f32;
-    for i in 0..n {
-        // i = 0 at the top maps to LUT 255 (vmax); i = n-1 to LUT 0 (vmin).
-        let lut_idx = (255 * (n - 1 - i) / (n - 1)).min(255);
-        let c = cmap.lut[lut_idx];
-        let y0 = rect.top() + i as f32 * strip_h;
-        let strip = Rect::from_min_max(
-            pos2(rect.left(), y0),
-            pos2(rect.right(), y0 + strip_h + 0.5),
-        );
-        painter.rect_filled(
-            strip,
-            egui::CornerRadius::ZERO,
-            Color32::from_rgb(c[0], c[1], c[2]),
-        );
-    }
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::ZERO,
-        Stroke::new(1.0_f32, style.axis),
-        egui::StrokeKind::Inside,
-    );
-
-    let font = FontId::proportional(11.0);
-    let axis = Stroke::new(1.0_f32, style.axis);
-    if cmap.vmax <= cmap.vmin {
-        return;
-    }
-    // Ticks and their labels follow the normalization, like the data axes:
-    // decade ticks under log, nice ticks otherwise. Each tick is placed at the
-    // bar fraction the image colors that value at (`Colormap::normalize`), so
-    // the colorbar matches the image under any normalization (`doc/design.md` §5).
-    let labeled: Vec<(f64, String)> = match cmap.normalization {
-        Normalization::Log => log_decade_ticks(cmap.vmin, cmap.vmax)
-            .into_iter()
-            .map(|v| (v, format_log_tick(v)))
-            .collect(),
-        _ => {
-            let (ticks, step) = nice_ticks(cmap.vmin, cmap.vmax, 6);
-            ticks
-                .into_iter()
-                .map(|v| (v, format_tick(v, step)))
-                .collect()
-        }
-    };
-    for (v, label) in labeled {
-        let frac = cmap.normalize(v); // 0 at vmin, 1 at vmax, under the normalization
-        let py = rect.bottom() - frac * rect.height(); // vmin at bottom
-        painter.line_segment([pos2(rect.right(), py), pos2(rect.right() + 3.0, py)], axis);
-        // Keep the whole label within the bar's vertical span: the extreme
-        // labels are centered on the bar edges and would otherwise overhang into
-        // a gutter that may be clipped (see `clamp_label_center`).
-        let galley = painter.layout_no_wrap(label, font.clone(), style.text);
-        let half_h = galley.size().y * 0.5;
-        let cy = clamp_label_center(py, rect.top(), rect.bottom(), half_h);
-        painter.galley(pos2(rect.right() + 5.0, cy - half_h), galley, style.text);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    /// The pixel quads of the line meshes in `out`: the device pixel and its
+    /// colour.
+    fn line_pixels(out: &egui::FullOutput) -> Vec<((i32, i32), Color32)> {
+        let ppp = out.pixels_per_point;
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .flat_map(|mesh| mesh.vertices.as_chunks::<4>().0)
+            .map(|quad| {
+                let corner = quad[0].pos * ppp;
+                let pixel = (corner.x.round() as i32, corner.y.round() as i32);
+                (pixel, quad[0].color)
+            })
+            .collect()
+    }
+
+    /// The coverage summed down device column `x`, in pixels.
+    fn column_sum(pixels: &[((i32, i32), Color32)], x: i32) -> f32 {
+        pixels
+            .iter()
+            .filter(|((px, _), _)| *px == x)
+            .map(|(_, c)| f32::from(c.a()) / 255.0)
+            .sum()
+    }
+
+    #[test]
+    fn a_dash_includes_both_its_ends() {
+        let pattern = [4.0, 2.0, 1.0, 2.0];
+        for on in [0.0, 4.0, 6.0, 6.5, 7.0] {
+            assert!(super::dash_on(on, pattern), "dash at {on}");
+        }
+        for gap in [4.25, 5.75, 7.25, 8.75] {
+            assert!(!super::dash_on(gap, pattern), "gap at {gap}");
+        }
+    }
+
+    /// silx's `getDotsPerInch` includes the device pixel ratio, so a line's GL
+    /// width doubles at 2x and its width in logical pixels does not change.
+    #[test]
+    fn a_line_keeps_its_logical_width_at_2x() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("root viewport")
+            .native_pixels_per_point = Some(2.0);
+        let out = ctx.run_headless(raw, |ui| {
+            assert_eq!(ui.ctx().pixels_per_point(), 2.0);
+            draw_styled_line(
+                ui.painter(),
+                vec![pos2(0.0, 10.0), pos2(100.0, 10.0)],
+                Color32::WHITE,
+                1.0,
+                &LineStyle::Solid,
+                None,
+            );
+        });
+        // 2.667 device px, drawn as 2.625.
+        let sum = column_sum(&line_pixels(&out), 50);
+        assert!((sum - 2.625).abs() < 0.15, "{sum}");
+    }
+
+    /// silx draws overlay lines with `GL_LINE_SMOOTH` (GLPlotCurve.py:457): the
+    /// vertex sits on the truncated device pixel's boundary.
+    #[test]
+    fn gl_line_raster_puts_vertices_on_device_pixel_boundaries() {
+        let line = [pos2(10.4, 0.0), pos2(10.4, 50.0)];
+        assert_eq!(
+            gl_line_raster(&line, 1.0),
+            vec![pos2(10.0, 0.0), pos2(10.0, 50.0)]
+        );
+        assert_eq!(
+            gl_line_raster(&[pos2(10.6, 0.0)], 2.0),
+            vec![pos2(10.5, 0.0)]
+        );
+        let flat = [pos2(0.0, 306.9), pos2(50.0, 306.9)];
+        assert_eq!(gl_line_raster(&flat, 1.0)[0].y, 306.0);
+    }
+
+    /// `GL_LINE_STRIP` with `GL_LINE_SMOOTH` (GLPlotCurve.py:457, 490) rasterises
+    /// every segment as its own antialiased line: no miter at a vertex, and
+    /// the dashes of a corner are separate segments too.
+    #[test]
+    fn a_polyline_is_drawn_as_separate_segments_without_joins() {
+        let ctx = egui::Context::default();
+        let corner = vec![pos2(0.0, 0.0), pos2(40.0, 0.0), pos2(40.0, 40.0)];
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_styled_line(
+                ui.painter(),
+                corner.clone(),
+                Color32::WHITE,
+                1.0,
+                &LineStyle::Solid,
+                None,
+            );
+        });
+        // Pixel (39, 0) is on both edges and blends twice.
+        let shared = line_pixels(&out)
+            .iter()
+            .filter(|(pixel, _)| *pixel == (39, 0))
+            .count();
+        assert_eq!(shared, 2);
+    }
+
+    /// The dash shader tests each fragment's pixel centre and discards it, so
+    /// a dash on an axis-aligned edge starts and ends on pixel boundaries
+    /// (GLPlotCurve.py:337-345). A 1 pt "--" line at 101.6 dpi from x = 137:
+    /// dash 5.22 px covers centres 137.5..141.5, the next dash begins at 7.48
+    /// and takes the centre at 144.5.
+    #[test]
+    fn a_dashed_edge_is_cut_at_pixel_centres() {
+        let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_styled_line(
+                ui.painter(),
+                vec![pos2(137.0, 302.0), pos2(200.0, 302.0)],
+                Color32::WHITE,
+                1.0,
+                &LineStyle::Dashed,
+                None,
+            );
+        });
+        let lit: Vec<i32> = line_pixels(&out)
+            .iter()
+            .filter(|((_, y), _)| *y == 302)
+            .map(|((x, _), _)| *x)
+            .take(16)
+            .collect();
+        let want: Vec<i32> = (137..142).chain(144..150).chain(152..157).collect();
+        assert_eq!(lit, want);
+    }
+
+    /// The shader discards by distance along the line, so a diagonal dash ends
+    /// hard, on the pixels whose centre lies in it
+    /// (GLPlotCurve.py:337-345, :457).
+    #[test]
+    fn a_diagonal_dash_ends_square_without_feathering() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_styled_line(
+                ui.painter(),
+                vec![pos2(10.0, 10.0), pos2(70.0, 90.0)],
+                Color32::WHITE,
+                2.0,
+                &LineStyle::Dashed,
+                None,
+            );
+        });
+        let width = crate::core::items::points_to_px(2.0, 96.0);
+        let (offset, pattern) = LineStyle::Dashed.dash_lengths(width).unwrap();
+        assert_eq!(offset, 0.0);
+        let [on, off, ..] = pattern;
+        let pixels = line_pixels(&out);
+        assert!(!pixels.is_empty());
+        for ((x, y), _) in pixels {
+            let d = pos2(x as f32 + 0.5, y as f32 + 0.5) - pos2(10.0, 10.0);
+            let along = d.dot(vec2(0.6, 0.8));
+            assert!(along.rem_euclid(on + off) < on + 1e-3, "{along}");
+        }
+    }
+
+    #[test]
+    fn gl_line_raster_moves_a_diagonal_on_both_axes() {
+        let line = [pos2(1.9, 2.9), pos2(8.2, 9.1)];
+        let moved = gl_line_raster(&line, 1.0);
+        assert_eq!(moved, vec![pos2(1.0, 2.0), pos2(8.0, 9.0)]);
+    }
+
+    /// The dash pattern is scaled by the unrounded line width (GLPlotCurve.py:422):
+    /// a 1 pt "--" line at 101.6 dpi has 3.7 * 1.411 = 5.22 px dashes.
+    #[test]
+    fn a_dashed_line_scales_its_pattern_by_the_gl_width() {
+        let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_styled_line(
+                ui.painter(),
+                vec![pos2(0.0, 10.0), pos2(100.0, 10.0)],
+                Color32::WHITE,
+                1.0,
+                &LineStyle::Dashed,
+                None,
+            );
+        });
+        let pixels = line_pixels(&out);
+        // 3.7 * 1.411 = 5.22 px dashes take 5 pixel centres; 1.411 px is drawn
+        // as 1.375, two 11/16 pixels on a boundary.
+        let first_dash = (0..7).filter(|x| column_sum(&pixels, *x) > 0.0).count();
+        assert_eq!(first_dash, 5);
+        let sum = column_sum(&pixels, 2);
+        assert!((sum - 1.482).abs() < 1e-2, "{sum}");
+    }
+
+    /// silx's full-width and full-height GL lines run from the widget's edge
+    /// (BackendOpenGL.py `(0, width)` / `(0, height)`), so dashes start there,
+    /// not at the plot area.
+    #[test]
+    fn full_span_lines_dash_from_the_widget_edge() {
+        use crate::RoiLineStyle;
+        use crate::core::shape::DrawSeq;
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let width = crate::core::items::points_to_px(1.0, 96.0);
+        let [on, off, ..] = LineStyle::Dashed.dash_lengths(width).unwrap().1;
+        let dashed_marker = |m: Marker| m.with_line_style(LineStyle::Dashed);
+        let dashed_shape = |s: Shape| s.with_line_style(LineStyle::Dashed);
+        let dashed_roi = |roi: Roi| {
+            let mut r = ManagedRoi::new(roi);
+            r.line_style = RoiLineStyle::Dashed;
+            r.editable = false;
+            r.seq = DrawSeq::stamped(0);
+            r
+        };
+        let (h, v) = ([true, false], [false, true]);
+        let cases = [
+            (vec![dashed_marker(Marker::hline(0.5))], vec![], vec![], h),
+            (vec![dashed_marker(Marker::vline(0.5))], vec![], vec![], v),
+            (
+                vec![],
+                vec![dashed_shape(Shape::hlines(vec![0.5]))],
+                vec![],
+                h,
+            ),
+            (
+                vec![],
+                vec![dashed_shape(Shape::vlines(vec![0.5]))],
+                vec![],
+                v,
+            ),
+            (vec![], vec![], vec![dashed_roi(Roi::HLine { y: 0.5 })], h),
+            (vec![], vec![], vec![dashed_roi(Roi::VLine { x: 0.5 })], v),
+            (
+                vec![],
+                vec![],
+                vec![dashed_roi(Roi::Cross { center: (0.5, 0.5) })],
+                [true, true],
+            ),
+        ];
+        for (i, (markers, shapes, rois, [horizontal, vertical])) in cases.into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_overlay_items(
+                    ui.painter(),
+                    &t,
+                    None,
+                    &OverlayItems {
+                        shapes: &[],
+                        lines: &[],
+                        markers: &markers,
+                        rois: &rois,
+                        look: BackendLook::OpenGl,
+                        frame: Rect::ZERO,
+                    },
+                    Color32::WHITE,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                );
+                draw_shapes_from(ui.painter(), Rect::ZERO, &t, &shapes, false);
+            });
+            // The line through the area centre runs along the pixel row or
+            // column there; the pixels at the crossing are on both.
+            let centre = (area.center().x as i32, area.center().y as i32);
+            let (mut xs, mut ys) = (Vec::new(), Vec::new());
+            for ((x, y), _) in line_pixels(&out) {
+                match ((x - centre.0).abs() < 3, (y - centre.1).abs() < 3) {
+                    (false, true) => xs.push(x),
+                    (true, false) => ys.push(y),
+                    _ => {}
+                }
+            }
+            assert_eq!(!xs.is_empty(), horizontal, "case {i}");
+            assert_eq!(!ys.is_empty(), vertical, "case {i}");
+            for at in xs.iter().chain(&ys) {
+                let phase = (*at as f32 + 0.5).rem_euclid(on + off);
+                assert!(phase < on, "case {i}: dash at {at}");
+            }
+            for s in &out.shapes {
+                if matches!(s.shape, egui::Shape::Mesh(_)) {
+                    assert!(area.contains_rect(s.clip_rect), "case {i}: unclipped");
+                }
+            }
+        }
+    }
+
+    /// A highlighted ROI is drawn at 2 pt (silx `_roi_base.py:251`).
+    #[test]
+    fn a_selected_roi_line_is_two_points_wide() {
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let mut m = crate::core::roi::ManagedRoi::new(Roi::HLine { y: 0.5 });
+        m.selected = true;
+        let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_rois(
+                ui.painter(),
+                &t,
+                std::slice::from_ref(&m),
+                Color32::RED,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+            )
+        });
+        // 2.82 px, drawn as 2.875.
+        let sum = column_sum(&line_pixels(&out), 100);
+        assert!((sum - 2.875).abs() < 0.15, "{sum}");
+    }
+
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    /// silx lays the x ticks over the frame-line span, data width + 1 device px
+    /// (GLPlotFrame.py:907-911, `_PlotAxis.py:452`): 481 px for 0..10 over 480 px
+    /// gives 7 ticks, step 1, and tick `v` sits at `left - 0.5 + v/10 * 481`.
+    #[test]
+    fn ticks_span_the_frame_lines_not_the_data_width() {
+        let t = Transform::new(
+            0.0,
+            10.0,
+            0.0,
+            10.0,
+            Rect::from_min_size(pos2(47.0, 20.0), egui::vec2(480.0, 300.0)),
+        );
+        let (xticks, _) = axis_tick_lists(
+            &t,
+            None,
+            None,
+            TickMode::Numeric,
+            TimeZone::Utc,
+            0.0,
+            &egui::Context::default(),
+        );
+        assert_eq!(xticks.len(), 11, "step 1 over 0..10");
+        assert!((tick_x(&t, 1.0, 1.0) - (46.5 + 48.1)).abs() < 1e-3);
+        assert!((tick_x(&t, 10.0, 1.0) - (527.5)).abs() < 1e-3);
+        assert!((tick_y(&t, 10.0, 2.0) - (20.0 - 0.25)).abs() < 1e-3);
+    }
+
+    /// silx counts ticks from the logical length over the logical dpi (the dpr
+    /// cancels, `_PlotAxis.py:452-461`): the same plot draws the same grid at
+    /// any pixels_per_point.
+    #[test]
+    fn grid_ticks_do_not_depend_on_pixels_per_point() {
+        let grid_lines_at = |ppp: f32| {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let out = ctx.run_headless(raw, |ui| {
+                assert_eq!(ui.ctx().pixels_per_point(), ppp);
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0)),
+                );
+                draw_grid_with_x_tick_mode(
+                    ui.painter(),
+                    &t,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                    GraphGrid::Major,
+                    None,
+                    None,
+                    TickMode::Numeric,
+                    TimeZone::Utc,
+                    0.0,
+                );
+            });
+            out.shapes.len()
+        };
+        assert_eq!(grid_lines_at(1.0), grid_lines_at(2.0));
+    }
+
+    /// silx draws no coordinate readout beside the crosshair (BackendOpenGL
+    /// `_renderOverlayGL` draws only the two lines), so the readout box is opt-in.
+    #[test]
+    fn crosshair_readout_is_drawn_only_when_requested() {
+        let texts_with = |readout: bool| {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0)),
+                );
+                draw_crosshair(
+                    ui.painter(),
+                    &t,
+                    pos2(200.0, 100.0),
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                    readout.then_some(CrosshairReadout {
+                        x_tick_mode: TickMode::Numeric,
+                        x_time_offset: 0.0,
+                        x_time_zone: TimeZone::Utc,
+                    }),
+                    &crate::core::plot::GraphCursor::default(),
+                );
+            });
+            out.shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::epaint::Shape::Text(_)))
+                .count()
+        };
+        assert_eq!(texts_with(false), 0);
+        assert_eq!(texts_with(true), 1);
+        assert!(!crate::core::plot::Plot::new(0).crosshair_readout);
+    }
+
+    /// silx `setGraphCursor(flag, color, linewidth, linestyle)`: the GL backend
+    /// draws the two lines with a raw `glLineWidth(linewidth)` (device pixels,
+    /// not points) centred on the pixel under the mouse, `+ 0.5`
+    /// (BackendOpenGL.py:798-799).
+    #[test]
+    fn crosshair_uses_cursor_colour_and_device_pixel_width() {
+        use crate::core::plot::GraphCursor;
+        let ppp = 2.0;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let cyan = Color32::from_rgb(0, 255, 255);
+        let out = ctx.run_headless(raw, |ui| {
+            let t = Transform::new(
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0)),
+            );
+            draw_crosshair(
+                ui.painter(),
+                &t,
+                pos2(200.0, 100.5),
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                None,
+                &GraphCursor {
+                    color: cyan,
+                    linewidth: 3.0,
+                    linestyle: LineStyle::Solid,
+                },
+            );
+        });
+        let segs: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::LineSegment { points, stroke } => Some((*points, *stroke)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(segs.len(), 2);
+        for (_, stroke) in &segs {
+            assert_eq!(stroke.color, cyan);
+            assert_eq!(stroke.width, 1.5); // 3 device px at ppp 2
+        }
+        // Device pointer (400, 201) + 0.5, 3 px wide: columns 399-401, rows 200-202.
+        let v = segs.iter().find(|(p, _)| p[0].x == p[1].x).unwrap().0;
+        assert_eq!(v[0].x, 200.25);
+        let h = segs.iter().find(|(p, _)| p[0].y == p[1].y).unwrap().0;
+        assert_eq!(h[0].y, 100.75);
+    }
+
+    /// The y2 and stacked extra Y axes count their ticks from the axis length
+    /// like the left axis (silx `_PlotAxis.py:452-461`), not a fixed 6.
+    #[test]
+    fn secondary_y_axes_tick_count_follows_axis_length() {
+        let ticks_drawn = |height: f32, extra: bool, cap: Option<usize>| {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
+                );
+                let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
+                if extra {
+                    draw_extra_y_ticks(
+                        ui.painter(),
+                        &t,
+                        AxisSide::Right,
+                        460.0,
+                        500.0,
+                        None,
+                        &style,
+                        cap,
+                    );
+                } else {
+                    draw_y2_ticks(ui.painter(), &t, &style, cap);
+                }
+            });
+            out.shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::epaint::Shape::LineSegment { .. }))
+                .count()
+        };
+        for height in [150.0_f32, 300.0, 900.0] {
+            let want = {
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
+                );
+                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0, 96.0), 4.0).len()
+            };
+            assert_eq!(
+                ticks_drawn(height, false, None),
+                want,
+                "y2, height {height}"
+            );
+            // A user-set cap applies to every vertical axis.
+            let capped = {
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
+                );
+                axis_ticks(&t.y, 2, 4.0).len()
+            };
+            assert_eq!(ticks_drawn(height, false, Some(2)), capped, "y2 cap");
+            assert_eq!(ticks_drawn(height, true, Some(2)), capped + 1, "extra cap");
+            // The extra axis also draws its spine (one vline segment).
+            assert_eq!(
+                ticks_drawn(height, true, None),
+                want + 1,
+                "extra, height {height}"
+            );
+        }
+    }
+
+    /// silx marker labels use the default `QFont` of 10 pt (BackendOpenGL.py:1196),
+    /// i.e. `points_to_px(10)` logical pixels, not a fixed 11 px.
+    #[test]
+    fn marker_label_font_is_ten_points() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_marker_label(
+                ui.painter(),
+                &MarkerLabel {
+                    attach: pos2(100.0, 100.0),
+                    anchor: TextAnchor::default(),
+                    text: "hline",
+                    color: Color32::BLUE,
+                    bg: None,
+                    font: None,
+                },
+                (0.0, 0.0),
+            );
+        });
+        let size = painted_texts(&ctx)
+            .first()
+            .map(|t| t.galley.job.sections[0].format.font_id.size)
+            .expect("label text drawn");
+        assert_eq!(size, points_to_px(10.0, 96.0));
+    }
+
+    /// silx `Marker.setFont`: the label takes the marker font's size, family
+    /// and slant instead of the 10 pt plot font.
+    #[test]
+    fn marker_label_uses_the_marker_font() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_marker_label(
+                ui.painter(),
+                &MarkerLabel {
+                    attach: pos2(100.0, 100.0),
+                    anchor: TextAnchor::default(),
+                    text: "peak",
+                    color: Color32::BLUE,
+                    bg: None,
+                    font: Some(MarkerFont {
+                        size_pt: 18.0,
+                        monospace: true,
+                        italic: true,
+                    }),
+                },
+                (0.0, 0.0),
+            );
+        });
+        let format = painted_texts(&ctx)
+            .first()
+            .map(|t| t.galley.job.sections[0].format.clone())
+            .expect("label text drawn");
+        assert_eq!(format.font_id.size, points_to_px(18.0, 96.0));
+        assert_eq!(format.font_id.family, egui::FontFamily::Monospace);
+        assert!(format.italics);
+    }
+
+    /// The text drawn by the axes, y2 and extra ticks, labels and a marker label,
+    /// after the font family is active (egui applies `add_font` next pass).
+    fn plot_texts() -> Vec<std::sync::Arc<egui::Galley>> {
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let area = Rect::from_min_max(pos2(60.0, 40.0), pos2(460.0, 320.0));
+                let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+                let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
+                let p = ui.painter();
+                draw_axes(p, &t, &style, None, None);
+                draw_y2_ticks(p, &t, &style, None);
+                draw_extra_y_ticks(
+                    p,
+                    &t,
+                    AxisSide::Right,
+                    480.0,
+                    500.0,
+                    Some("e"),
+                    &style,
+                    None,
+                );
+                let labels = Labels {
+                    title: Some("t"),
+                    x: Some("x"),
+                    y: Some("y"),
+                    y2: Some("y2"),
+                };
+                draw_labels(p, area.expand(50.0), area, &labels, true, &style);
+                draw_marker_label(
+                    p,
+                    &MarkerLabel {
+                        attach: pos2(100.0, 100.0),
+                        anchor: TextAnchor::default(),
+                        text: "m",
+                        color: Color32::BLUE,
+                        bg: None,
+                        font: None,
+                    },
+                    (0.0, 0.0),
+                );
+            });
+        }
+        let texts: Vec<_> = painted_texts(&ctx)
+            .iter()
+            .map(|t| t.galley.clone())
+            .collect();
+        assert!(texts.len() >= 10, "{} texts", texts.len());
+        texts
+    }
+
+    /// silx's left axis runs at `margins.left - 0.5` and the Y title's quad
+    /// ends on `int()` of that x plus `-3 * left // 4`
+    /// (`GLPlotFrame.py:596,910`, `_PlotAxis.getVerticesAndLabels`).
+    #[test]
+    fn y_title_hangs_from_the_half_pixel_left_axis() {
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0));
+        let area = Rect::from_min_max(pos2(100.0, 60.0), pos2(700.0, 500.0));
+        let ctx = egui::Context::default();
+        let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
+        let labels = Labels {
+            y: Some("Rows"),
+            ..Default::default()
+        };
+        let mut right = None;
+        for _ in 0..3 {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_labels(ui.painter(), full, area, &labels, false, &style);
+            });
+            right = out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds().right())
+                }
+                _ => None,
+            });
+        }
+        assert_eq!(right, Some(100.0 - 75.0 - 1.0));
+    }
+
+    /// silx puts the main title's bottom at `margins.top - 5`
+    /// (`GLPlotFrame.py:335`), the data area's top edge less 5 px, centred on the
+    /// plot; its quad keeps one blank row under the ink.
+    #[test]
+    fn title_bottom_sits_five_px_above_the_plot_area() {
+        let area = Rect::from_min_max(pos2(120.0, 60.0), pos2(720.0, 510.0));
+        let ctx = egui::Context::default();
+        let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
+        let labels = Labels {
+            title: Some("T"),
+            x: None,
+            y: None,
+            y2: None,
+        };
+        for _ in 0..2 {
+            // The bundled font registers on the first pass.
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_labels(
+                    ui.painter(),
+                    area.expand(60.0),
+                    area,
+                    &labels,
+                    false,
+                    &style,
+                );
+            });
+        }
+        let t = painted_texts(&ctx).into_iter().next().unwrap();
+        let (ink, _) = ink_box(&t);
+        assert_eq!(ink.bottom(), area.top() - 5.0 - 1.0);
+        let (quad_left, quad_right) = quad_span(&t, Raster::Plain);
+        let width = quad_right - quad_left;
+        assert_eq!(quad_left, area.center().x + (-width / 2.0).floor());
+    }
+
+    /// silx skips a marker whose coordinate is invalid on its axis scale
+    /// (BackendOpenGL.py:627, `axis_scale.isValid`). On a log axis 0 maps to NaN,
+    /// which no `<`/`>` range test rejects.
+    #[test]
+    fn line_markers_at_zero_on_a_log_axis_are_not_drawn() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let mut t = Transform::new(1.0, 100.0, 1.0, 100.0, area);
+        t.x.scale = Scale::Log10;
+        t.y.scale = Scale::Log10;
+        for (marker, want_drawn) in [
+            (Marker::hline(0.0), false),
+            (Marker::vline(0.0), false),
+            (Marker::hline(10.0), true),
+        ] {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+            });
+            assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", marker.kind);
+        }
+        // The HLine / VLine shapes take the same range test.
+        for (shape, want_drawn) in [
+            (Shape::hlines(vec![0.0]), false),
+            (Shape::vlines(vec![0.0]), false),
+            (Shape::hlines(vec![10.0]), true),
+            (Shape::vlines(vec![10.0]), true),
+        ] {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let shapes = std::slice::from_ref(&shape);
+                draw_shapes_from(ui.painter(), Rect::ZERO, &t, shapes, false);
+            });
+            assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", shape.kind);
+        }
+    }
+
+    /// The row count of silx's `rasterMathText` images, logged from a real
+    /// plot2d_image run at 101.6 dpi (`Text2D.render` `tex` shapes). Widths are
+    /// listed only where egui's ink agrees: "label", "Ag", "xmark" and the
+    /// tick "0" come out one column off silx's hinted ink.
+    #[test]
+    fn text_images_have_silx_row_counts() {
+        let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.clear();
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let font = plot_font::text_font(ui.ctx());
+                for (t, raster) in [
+                    ("label", Raster::Plain),
+                    ("Ag", Raster::Plain),
+                    ("xmark", Raster::Plain),
+                    ("ymark", Raster::Plain),
+                    ("Columns", Raster::Plain),
+                    ("Rows", Raster::Plain),
+                    ("0", Raster::Math),
+                    ("50", Raster::Math),
+                    ("100", Raster::Math),
+                ] {
+                    let g = ui
+                        .painter()
+                        .layout_no_wrap(t.into(), font.clone(), Color32::WHITE);
+                    let i = TextImage::of(ui.painter(), &g, raster).expect("ink");
+                    got.push((t, i.height, i.width));
+                }
+            });
+        }
+        let rows = [15.0, 16.0, 15.0, 17.0, 15.0, 15.0, 14.0, 14.0, 14.0];
+        for (g, r) in got.iter().zip(rows) {
+            assert_eq!(g.1, r, "{} rows", g.0);
+        }
+        for (t, w) in [
+            ("label", 35.0),
+            ("Ag", 19.0),
+            ("xmark", 46.0),
+            ("ymark", 46.0),
+            ("Columns", 63.0),
+            ("Rows", 37.0),
+            ("0", 9.0),
+            ("50", 18.0),
+            ("100", 27.0),
+        ] {
+            let g = got.iter().find(|g| g.0 == t).unwrap();
+            assert_eq!(g.2, w, "{t} columns");
+        }
+    }
+
+    /// A point marker without a symbol draws only its text. silx puts a
+    /// `Text2D` quad at the point + 3 device px (BackendOpenGL.py:491, 710-727)
+    /// and the glyphs sit `int(4 * dpr)` device px inside that quad
+    /// (GLText.py `Text2D.render`, `_TEXT_MARKER_PADDING`).
+    #[test]
+    fn symbol_less_point_marker_draws_only_its_text() {
+        for ppp in [1.0_f32, 2.0] {
+            let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+            let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
+            let marker = Marker::point(5.0, 5.0).with_symbol(None).with_text("label");
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let _ = ctx.run_headless(raw, |ui| {
+                draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+            });
+            let at = snap_pos(t.data_to_pixel(5.0, 5.0), ppp);
+            // silx rasterises the label (plain text) into an image with one
+            // blank column before the ink and the baseline
+            // `text_rows` below its top, inset by the quad padding.
+            let em = points_to_px(10.0, 96.0) * ppp;
+            let to_baseline = plot_font::text_rows(Raster::Plain, "label", em, 96.0)
+                .baseline
+                .round();
+            let want_baseline = at.y + (3.0 + 4.0 * ppp + to_baseline) / ppp;
+            let want_x = at.x + (3.0 + 4.0 * ppp + 1.0) / ppp;
+            let texts = painted_texts(&ctx);
+            assert_eq!(texts.len(), 1);
+            let (ink, baseline) = ink_box(&texts[0]);
+            assert!(
+                (ink.left() - want_x).abs() < 1e-3,
+                "ppp {ppp}: x {}",
+                ink.left()
+            );
+            assert!(
+                (baseline - want_baseline).abs() < 1e-3,
+                "ppp {ppp}: baseline {baseline} vs {want_baseline}"
+            );
+        }
+    }
+
+    /// silx rasterises marker text with `text.strip("\n")`
+    /// (`utils/matplotlib.py rasterMathText`), so the ColormapDialog's
+    /// `"\n\nMax"` draws as "Max": a newline is never a glyph.
+    #[test]
+    fn marker_text_drops_its_leading_and_trailing_newlines() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
+        let marker = Marker::vline(5.0).with_text("\n\nMax\n");
+        let ctx = egui::Context::default();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+        });
+        let texts: Vec<String> = painted_texts(&ctx)
+            .iter()
+            .map(|tx| tx.galley.text().to_owned())
+            .collect();
+        assert_eq!(texts, ["Max"]);
+    }
+
+    #[test]
+    fn matplotlib_marker_text_sits_on_the_agg_baseline_whatever_its_glyphs() {
+        for text in ["\n\nMax", "\n\nxxx"] {
+            let (texts, _) = matplotlib_vline(text);
+            let row = &texts[0].galley.rows[0];
+            let baseline = texts[0].pos.y + row.pos.y + row.glyphs[0].pos.y;
+            let want = 105.0_f32 + 1.0 + 3.0 + 45.281;
+            assert!((baseline - want).abs() < 1e-3, "{text:?}: {baseline}");
+        }
+    }
+
+    /// The text shapes and the `(left, alpha)` line columns of a matplotlib
+    /// vline marker at x = 31.7 on the ColormapDialog histogram area.
+    fn matplotlib_vline(text: &str) -> (Vec<TextShape>, Vec<(f32, u8)>) {
+        let area = Rect::from_min_max(pos2(32.0, 105.0), pos2(342.0, 305.0));
+        let t = Transform::new(0.0, 310.0, 0.0, 10.0, area);
+        let marker = Marker::vline(31.7).with_text(text);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_overlay_items(
+                ui.painter(),
+                &t,
+                None,
+                &OverlayItems {
+                    shapes: &[],
+                    lines: &[],
+                    markers: std::slice::from_ref(&marker),
+                    rois: &[],
+                    look: BackendLook::Matplotlib,
+                    frame: Rect::ZERO,
+                },
+                Color32::WHITE,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+            );
+        });
+        let mut columns = Vec::new();
+        for s in &out.shapes {
+            if let egui::epaint::Shape::Mesh(m) = &s.shape
+                && m.texture_id == egui::TextureId::default()
+            {
+                for q in m.vertices.chunks(4) {
+                    let x0 = q.iter().map(|v| v.pos.x).fold(f32::MAX, f32::min);
+                    columns.push((x0, q[0].color.a()));
+                }
+            }
+        }
+        columns.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (painted_texts(&ctx), columns)
+    }
+
+    /// A marker of silx's matplotlib backend (the ColormapDialog histogram,
+    /// whose PlotWidget takes the default backend): a 1 pt line at 100 dpi
+    /// (1.39 px, antialiased, centred on its pixel), text at pixel offset
+    /// (5, 3) below `ymax - 1 %` of the half span in 10 pt (13.89 px) with
+    /// every `\n` a line.
+    #[test]
+    fn matplotlib_marker_draws_line_and_text_as_the_agg_backend() {
+        let (texts, columns) = matplotlib_vline("\n\nMax");
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].galley.text(), "Max");
+        let pen = texts[0].pos.x + texts[0].galley.rows[0].glyphs[0].pos.x;
+        assert!((pen - 68.7).abs() < 1e-3, "pen {pen}");
+        assert!(
+            (texts[0].galley.job.sections[0].format.font_id.size - 100.0 / 72.0 * 10.0).abs()
+                < 1e-3
+        );
+        assert_eq!(columns, [(62.0, 50), (63.0, 255), (64.0, 50)]);
+    }
+
+    /// The red channel silx's matplotlib backend leaves of a blue "\n\nMax" on
+    /// white, from the ColormapDialog histogram: the label's pen is at (284,
+    /// 49.28) on a canvas at (32, 105).
+    #[test]
+    fn matplotlib_marker_text_has_the_agg_pixels() {
+        #[rustfmt::skip]
+        let silx: [(usize, [u8; 26]); 3] = [
+            (146, [255, 255, 255, 95, 69, 30, 181, 255, 255, 201, 16, 83, 71, 255, 255, 146, 71, 71, 90, 146, 250, 255, 255, 234, 77, 183]),
+            (153, [255, 255, 255, 95, 71, 255, 255, 255, 255, 255, 255, 91, 71, 255, 255, 130, 7, 60, 29, 70, 8, 175, 255, 227, 17, 143]),
+            (154, [255, 255, 255, 210, 204, 255, 255, 255, 255, 255, 255, 209, 204, 255, 255, 255, 225, 190, 215, 255, 187, 233, 255, 220, 186, 254]),
+        ];
+        let area = Rect::from_min_max(pos2(32.0, 105.0), pos2(342.0, 305.0));
+        let t = Transform::new(0.0, 310.0, 0.0, 10.0, area);
+        let marker = Marker::vline(279.0).with_text("\n\nMax");
+        let ctx = egui::Context::default();
+        // `run_headless` drops the texture uploads this test reads.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw_matplotlib_vline(ui.painter(), area, t.data_to_pixel(279.0, 0.0).x, &marker);
+        });
+        let (id, quad) = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some((m.texture_id, m.calc_bounds()))
+                }
+                _ => None,
+            })
+            .expect("the label is a texture");
+        let image = out
+            .textures_delta
+            .set
+            .iter()
+            .filter(|(set, _)| **set == id)
+            .flat_map(|(_, deltas)| deltas.iter())
+            .map(|delta| {
+                let egui::ImageData::Color(image) = &delta.image;
+                image.clone()
+            })
+            .next()
+            .expect("uploaded this pass");
+        out.textures_delta.clear();
+        for (y, want) in silx {
+            for (x, want) in (314..).zip(want) {
+                let (c, r) = (x as f32 - quad.left(), y as f32 - quad.top());
+                let inside = c >= 0.0 && r >= 0.0 && c < quad.width() && r < quad.height();
+                let alpha = if inside {
+                    image[(c as usize, r as usize)].a()
+                } else {
+                    0
+                };
+                let red = 255 - alpha;
+                assert!(red.abs_diff(want) <= 2, "({x}, {y}): {red} vs {want}");
+            }
+        }
+    }
+
+    /// Left and right edge of silx's text image for a text shape: the ink
+    /// box shifted by the columns before the ink, `width` wide.
+    fn quad_span(t: &TextShape, raster: Raster) -> (f32, f32) {
+        let (ink, _) = ink_box(t);
+        let em = plot_font::text_px(96.0);
+        let c = plot_font::text_columns(raster, t.galley.text(), em, 96.0).unwrap();
+        let left = ink.left() - c.ink_x;
+        (left, left + c.width)
+    }
+
+    /// The ink box of a text shape, from its glyphs' bitmaps, and the baseline.
+    fn ink_box(t: &TextShape) -> (Rect, f32) {
+        let mut ink: Option<Rect> = None;
+        let mut baseline = 0.0;
+        for g in t.galley.rows.iter().flat_map(|r| r.row.glyphs.iter()) {
+            if g.uv_rect.is_nothing() {
+                continue;
+            }
+            baseline = t.pos.y + g.pos.y;
+            let r = Rect::from_min_size(t.pos + g.pos.to_vec2() + g.uv_rect.offset, g.uv_rect.size);
+            ink = Some(ink.map_or(r, |i| i.union(r)));
+        }
+        (ink.expect("inked text"), baseline)
+    }
+
+    /// silx's `Text2D` quad is the ink with one blank column either side
+    /// (`rasterMathText`) and sits on `int(anchor)`, the anchor being 5 px from
+    /// the frame line (`_PlotAxis.getVerticesAndLabels`: `x = xPixel -
+    /// xTickLength`): a right-aligned label's ink ends 2 px short of it, a
+    /// left-aligned one starts 1 px past it, and a top-aligned label's baseline
+    /// is [`plot_font::text_rows`] below it. The frame line is the pixel outside the
+    /// data area on the left and top, the area's own edge pixel on the right
+    /// and bottom.
+    #[test]
+    fn tick_labels_are_quads_five_px_from_the_frame_line() {
+        let area = Rect::from_min_max(pos2(100.0, 20.0), pos2(460.0, 320.0));
+        let texts = |draw: &dyn Fn(&Painter, &Transform, &Style)| {
+            let ctx = egui::Context::default();
+            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+            let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw(ui.painter(), &t, &style)
+            });
+            // The bundled font registers on the first pass.
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw(ui.painter(), &t, &style)
+            });
+            painted_texts(&ctx)
+        };
+        let em = plot_font::text_px(96.0);
+        let to_baseline = plot_font::text_rows(Raster::Math, "0", em, 96.0)
+            .baseline
+            .round();
+        let all = texts(&|p, t, s| draw_axes(p, t, s, None, None));
+        let (x_labels, y_labels): (Vec<_>, Vec<_>) =
+            all.iter().partition(|t| t.pos.y > area.bottom());
+        assert!(!x_labels.is_empty() && !y_labels.is_empty());
+        for t in &x_labels {
+            let (_, baseline) = ink_box(t);
+            assert_eq!(
+                baseline,
+                (area.bottom() + TICK_LENGTH).trunc() + to_baseline
+            );
+        }
+        for t in &y_labels {
+            assert_eq!(
+                quad_span(t, Raster::Math).1,
+                area.left() - 1.0 - TICK_LENGTH
+            );
+        }
+        let y2 = texts(&|p, t, s| draw_y2_ticks(p, t, s, None));
+        assert!(!y2.is_empty());
+        for t in &y2 {
+            assert_eq!(quad_span(t, Raster::Math).0, area.right() + TICK_LENGTH);
+        }
+        for (side, base) in [(AxisSide::Right, 480.0), (AxisSide::Left, 80.0)] {
+            let e = texts(&|p, t, s| draw_extra_y_ticks(p, t, side, base, base, None, s, None));
+            assert!(!e.is_empty());
+            for t in &e {
+                let (left, right) = quad_span(t, Raster::Math);
+                match side {
+                    AxisSide::Right => assert_eq!(left, base + TICK_LENGTH),
+                    AxisSide::Left => assert_eq!(right, base - TICK_LENGTH),
+                }
+            }
+        }
+    }
+
+    /// silx strokes the frame, axis and tick marks with `glLineWidth(1)` (device
+    /// pixels, GLPlotFrame.py:372); a tick is 5 * devicePixelRatio device pixels
+    /// long, i.e. 5 logical px (GLPlotFrame.py:70, _PlotAxis.py:224), and sits on
+    /// the truncated tick pixel like the grid.
+    #[test]
+    fn frame_and_tick_marks_are_one_device_pixel_and_five_logical_long() {
+        let ppp = 2.0;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let out = ctx.run_headless(raw, |ui| {
+            let area = Rect::from_min_max(pos2(60.3, 20.3), pos2(460.3, 320.3));
+            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+            let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
+            let p = ui.painter();
+            draw_axes(p, &t, &style, None, None);
+            draw_y2_ticks(p, &t, &style, None);
+            draw_extra_y_ticks(p, &t, AxisSide::Right, 480.3, 500.0, None, &style, None);
+        });
+        let (mut ticks, mut frames) = (0, 0);
+        for s in &out.shapes {
+            match &s.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    frames += 1;
+                    assert_eq!(r.stroke.width, 1.0 / ppp);
+                }
+                egui::epaint::Shape::LineSegment { points, stroke } => {
+                    assert_eq!(stroke.width, 1.0 / ppp);
+                    let d = points[1] - points[0];
+                    if d.x == 0.0 && d.y > 100.0 {
+                        continue; // the extra axis' spine
+                    }
+                    ticks += 1;
+                    assert!((d.length() - 5.0).abs() < 1e-3, "{points:?}");
+                    // Along the axis the mark is on `floor(v) + 0.5` device px.
+                    let along = if d.x == 0.0 { points[0].x } else { points[0].y };
+                    assert_eq!((along * ppp).fract(), 0.5, "{points:?}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(frames, 1);
+        assert!(ticks >= 12, "{ticks} tick marks");
+    }
+
+    /// silx tick marks start on the frame line and point into the data area:
+    /// x `(0, -5)`, y `(5, 0)`, y2 `(-5, 0)` times dpr (GLPlotFrame.py:442,460,475,
+    /// `_PlotAxis.py:223-246`).
+    #[test]
+    fn tick_marks_point_into_the_data_area() {
+        for ppp in [1.0_f32, 2.0] {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+            let one = 1.0 / ppp;
+            let segs = |f: &dyn Fn(&Painter, &Transform, &Style)| {
+                let out = ctx.run_headless(raw.clone(), |ui| {
+                    let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+                    f(
+                        ui.painter(),
+                        &t,
+                        &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                    );
+                });
+                out.shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::epaint::Shape::LineSegment { points, .. } => Some(*points),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let main = segs(&|p, t, s| draw_axes(p, t, s, None, None));
+            let xt: Vec<_> = main.iter().filter(|p| p[0].x == p[1].x).collect();
+            let yt: Vec<_> = main.iter().filter(|p| p[0].y == p[1].y).collect();
+            assert!(!xt.is_empty() && !yt.is_empty());
+            for p in xt {
+                assert_eq!(
+                    (p[0].y, p[1].y),
+                    (area.bottom() + one, area.bottom() + one - 5.0)
+                );
+            }
+            for p in yt {
+                assert_eq!(
+                    (p[0].x, p[1].x),
+                    (area.left() - one, area.left() - one + 5.0)
+                );
+            }
+            for p in segs(&|p, t, s| draw_y2_ticks(p, t, s, None)) {
+                assert_eq!(
+                    (p[0].x, p[1].x),
+                    (area.right() + one, area.right() + one - 5.0)
+                );
+            }
+        }
+    }
+
+    /// A one-pixel GL line exactly on a pixel boundary lights the column before
+    /// it (vertical) or the row after it (horizontal, y down).
+    #[test]
+    fn axis_aligned_lines_follow_the_gl_tie_rule() {
+        assert_eq!(vline_pos(240.0, 1.0), 239.5);
+        assert_eq!(vline_pos(240.3, 1.0), 240.5);
+        assert_eq!(hline_pos(240.0, 1.0), 240.5);
+        assert_eq!(hline_pos(240.3, 1.0), 240.5);
+        assert_eq!(vline_pos(120.0, 2.0), 239.5 / 2.0);
+    }
+
+    /// silx draws the crosshair at the device pointer `+ 0.5` with a raw
+    /// `glLineWidth` (BackendOpenGL.py:798-818): the pointer is not snapped to a
+    /// logical pixel, and a wide line on a pixel boundary follows GL's tie rule.
+    #[test]
+    fn crosshair_covers_the_gl_pixels_of_the_device_pointer() {
+        let ppp = 2.0;
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let lines = |pos: Pos2| {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let cursor = GraphCursor {
+                linewidth: 3.0,
+                ..GraphCursor::default()
+            };
+            let out = ctx.run_headless(raw, |ui| {
+                let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
+                draw_crosshair(ui.painter(), &t, pos, &style, None, &cursor);
+            });
+            let (mut cols, mut rows) = (None, None);
+            for s in &out.shapes {
+                if let egui::epaint::Shape::LineSegment { points, stroke } = &s.shape {
+                    // (first device pixel, count)
+                    if points[0].x == points[1].x {
+                        cols = Some(((points[0].x - stroke.width / 2.0) * ppp, stroke.width * ppp));
+                    } else {
+                        rows = Some(((points[0].y - stroke.width / 2.0) * ppp, stroke.width * ppp));
+                    }
+                }
+            }
+            (cols.unwrap(), rows.unwrap())
+        };
+        // Pointer at device (698, 231): centre 698.5 / 231.5 is a pixel centre.
+        assert_eq!(lines(pos2(349.0, 115.5)), ((697.0, 3.0), (230.0, 3.0)));
+        // Pointer at device (698.5, 230.5): centre 699 / 231 is a boundary; the
+        // column interval is [c-1.5, c+1.5), the row one (c-1.5, c+1.5].
+        assert_eq!(lines(pos2(349.25, 115.25)), ((697.0, 3.0), (230.0, 3.0)));
+    }
+
+    /// silx stacks every overlay item (shapes, lines, markers, ROIs) in one
+    /// list by z, then insertion order (not construction order, not by kind).
+    #[test]
+    fn overlay_items_draw_in_insertion_order_across_kinds() {
+        let red = Color32::from_rgb(255, 0, 0);
+        let blue = Color32::from_rgb(0, 0, 255);
+        let green = Color32::from_rgb(0, 255, 0);
+        // Built in the reverse of the order they are added below.
+        let marker_b = Marker::hline(0.5).with_color(green);
+        let shape = Shape::rectangle(0.1, 0.1, 0.9, 0.9)
+            .with_color(blue)
+            .with_overlay(true);
+        let marker_a = Marker::vline(0.5).with_color(red);
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.add_marker(marker_a);
+        plot.add_shape(shape);
+        plot.add_marker(marker_b);
+        let t = Transform::new(
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+            Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0)),
+        );
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_overlay_items(
+                ui.painter(),
+                &t,
+                None,
+                &OverlayItems {
+                    shapes: &plot.shapes,
+                    lines: &[],
+                    markers: &plot.markers,
+                    rois: &[],
+                    look: BackendLook::OpenGl,
+                    frame: Rect::ZERO,
+                },
+                Color32::WHITE,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+            );
+        });
+        let colours: Vec<Color32> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+                egui::epaint::Shape::Path(p) => match &p.stroke.color {
+                    egui::epaint::ColorMode::Solid(c) => Some(*c),
+                    _ => None,
+                },
+                egui::Shape::Mesh(m) => m.vertices.first().map(|v| v.color.to_opaque()),
+                _ => None,
+            })
+            .collect();
+        // Each edge of the rectangle is its own segment.
+        let mut colours = colours;
+        colours.dedup();
+        assert_eq!(colours, vec![red, blue, green]);
+    }
+
+    /// A tick without a label (log sub-ticks) is half as long
+    /// (`_PlotAxis.py:227-228`, `tickScale = 0.5`).
+    #[test]
+    fn unlabeled_log_ticks_are_half_length() {
+        let ctx = egui::Context::default();
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let log = Axis {
+            min: 1.0,
+            max: 100.0,
+            scale: Scale::Log10,
+            inverted: false,
+        };
+        let t = Transform::with_axes(log, Axis::linear(0.0, 1.0), area);
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_axes(
+                ui.painter(),
+                &t,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                None,
+                None,
+            );
+        });
+        let lens: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    Some((points[1].y - points[0].y).abs())
+                }
+                _ => None,
+            })
+            .collect();
+        let half = lens.iter().filter(|l| (**l - 2.5).abs() < 1e-3).count();
+        let full = lens.iter().filter(|l| (**l - 5.0).abs() < 1e-3).count();
+        assert_eq!(full, 3, "{lens:?}"); // 1, 10, 100
+        assert_eq!(half, minor_ticks(&t.x).len(), "{lens:?}");
+    }
+
+    /// y2 and extra axes draw their unlabeled log sub-ticks half length too.
+    #[test]
+    fn unlabeled_log_ticks_are_half_length_on_y2_and_extra_axes() {
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let log = Axis {
+            min: 1.0,
+            max: 100.0,
+            scale: Scale::Log10,
+            inverted: false,
+        };
+        let t = Transform::with_axes(Axis::linear(0.0, 1.0), log, area);
+        let lens = |draw: &dyn Fn(&Painter, &Transform, &Style)| {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw(
+                    ui.painter(),
+                    &t,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                )
+            });
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    // The outline is a GL line of 1.33 px; the handles are 1.5 px.
+                    egui::epaint::Shape::LineSegment { points, stroke }
+                        if stroke.width == 1.0 && points[0].y == points[1].y =>
+                    {
+                        Some((points[1].x - points[0].x).abs())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<f32>>()
+        };
+        let n_minor = minor_ticks(&t.y).len();
+        assert!(n_minor > 0);
+        for l in [
+            lens(&|p, t, s| draw_y2_ticks(p, t, s, None)),
+            lens(&|p, t, s| draw_extra_y_ticks(p, t, AxisSide::Right, 480.0, 500.0, None, s, None)),
+            lens(&|p, t, s| draw_extra_y_ticks(p, t, AxisSide::Left, 40.0, 20.0, None, s, None)),
+        ] {
+            let half = l.iter().filter(|v| (**v - 2.5).abs() < 1e-3).count();
+            assert_eq!(half, n_minor, "{l:?}");
+        }
+    }
+
+    /// silx draws every plot text in DejaVu Sans (BackendOpenGL.py:1187): tick
+    /// labels of all axes, axis labels, title and marker labels.
+    #[test]
+    fn plot_text_uses_the_dejavu_family() {
+        for g in plot_texts() {
+            assert_eq!(
+                g.job.sections[0].format.font_id.family,
+                crate::widget::plot_font::family()
+            );
+        }
+    }
+
+    /// The same text is 10 pt, silx's default `QFont` (BackendOpenGL.py:1196); the
+    /// title uses the axes font too (GLPlotFrame.py:339).
+    #[test]
+    fn plot_text_is_ten_points() {
+        for g in plot_texts() {
+            assert_eq!(
+                g.job.sections[0].format.font_id.size,
+                points_to_px(10.0, 96.0)
+            );
+        }
+    }
+
+    /// silx draws the grid with `glLineWidth(1)` (device pixels) through vertices
+    /// at `int(dataToPixel)`; a one-pixel GL line on the integer coordinate `X`
+    /// lands on pixel `X - 1` (GLPlotFrame.py:372, 758).
+    #[test]
+    fn grid_lines_are_one_device_pixel_on_the_truncated_pixel() {
+        let ppp = 2.0;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let out = ctx.run_headless(raw, |ui| {
+            let t = Transform::new(
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                Rect::from_min_max(pos2(60.3, 20.3), pos2(460.3, 320.3)),
+            );
+            draw_grid_with_x_tick_mode(
+                ui.painter(),
+                &t,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                GraphGrid::Major,
+                None,
+                None,
+                TickMode::Numeric,
+                TimeZone::Utc,
+                0.0,
+            );
+        });
+        let mut n = 0;
+        for s in &out.shapes {
+            let egui::epaint::Shape::LineSegment { points, stroke } = &s.shape else {
+                continue;
+            };
+            n += 1;
+            assert_eq!(stroke.width, 1.0 / ppp);
+            let c = if points[0].x == points[1].x {
+                points[0].x
+            } else {
+                points[0].y
+            };
+            assert_eq!((c * ppp).fract(), 0.5, "line at {c}");
+            // A tick on the data-area edge (here data 0 and 1) draws no line:
+            // silx puts it on the frame, outside the viewport.
+            assert!(
+                ![60.3, 460.3, 20.3, 320.3]
+                    .iter()
+                    .any(|e| (c - e).abs() < 1.0),
+                "edge line at {c}"
+            );
+        }
+        assert_eq!(n, 8); // 4 interior ticks per axis (0.2 .. 0.8)
+    }
 
     #[test]
     fn label_cull_drops_overlapping_and_keeps_spaced() {
@@ -2056,6 +4788,357 @@ mod tests {
         assert!(c.admit(90.0, 100.0));
         assert!(!c.admit(85.0, 95.0));
         assert!(c.admit(70.0, 80.0));
+    }
+
+    /// The meshes a marker sprite paints: egui shapes no larger than one.
+    fn sprites(out: &egui::FullOutput) -> Vec<egui::Mesh> {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Mesh(mesh) => {
+                    let size = mesh.calc_bounds().size();
+                    (size.x <= 12.0 && size.y <= 12.0).then(|| (**mesh).clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Check that drawing `m` paints exactly the silx handle markers
+    /// `expected`, each a data position and its symbol.
+    fn assert_handle_markers(m: &crate::core::roi::ManagedRoi, expected: &[((f64, f64), Symbol)]) {
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let drawn = sprites(&egui::Context::default().run_headless(
+            egui::RawInput::default(),
+            |ui| {
+                draw_rois(
+                    ui.painter(),
+                    &t,
+                    std::slice::from_ref(m),
+                    Color32::RED,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                )
+            },
+        ));
+        let wanted = sprites(&egui::Context::default().run_headless(
+            egui::RawInput::default(),
+            |ui| {
+                for &((x, y), symbol) in expected {
+                    let p = snap_pos(overlay_px(ui.painter(), &t, x, y), 1.0);
+                    let half = Color32::from_rgba_unmultiplied(255, 0, 0, 128);
+                    draw_gl_marker_symbol(ui.painter(), p, symbol, 6.0, half);
+                }
+            },
+        ));
+        assert_eq!(drawn.len(), wanted.len(), "{expected:?}");
+        for (mesh, marker) in wanted.iter().zip(expected) {
+            assert!(drawn.contains(mesh), "no marker {marker:?}");
+        }
+    }
+
+    /// silx `ArcROI._interactiveModeUpdated`: the weight handle is `"d"`, the
+    /// arc handles `"s"` in ThreePointMode and `"o"` in PolarMode, and the
+    /// start and end of a closed arc `"x"`.
+    #[test]
+    fn draw_rois_draws_the_silx_arc_symbols_of_each_mode() {
+        use crate::core::roi::ManagedRoi;
+        use RoiInteractionMode::{ArcPolar, ArcThreePoint};
+        use Symbol::{Circle, Cross, Diamond, Plus, Square};
+        let arc = |mode, end_angle: f64| {
+            let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
+                center: (0.5, 0.5),
+                radius: 0.3,
+                weight: 0.1,
+                start_angle: 0.0,
+                end_angle,
+            }));
+            assert!(m.set_interaction_mode(mode));
+            m.editable = true;
+            m
+        };
+        let half = std::f64::consts::PI;
+        // start, mid, end, weight, centre
+        let open = [(0.8, 0.5), (0.5, 0.8), (0.2, 0.5), (0.5, 0.85), (0.5, 0.5)];
+        // A closed arc: end on start, mid opposite, weight a quarter turn on.
+        let closed = [(0.8, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.85), (0.5, 0.5)];
+        for (mode, end_angle, at, symbols) in [
+            (ArcThreePoint, half, open, [Square, Square, Square]),
+            (ArcPolar, half, open, [Circle, Circle, Circle]),
+            (ArcThreePoint, 2.0 * half, closed, [Cross, Square, Cross]),
+            (ArcPolar, 2.0 * half, closed, [Cross, Circle, Cross]),
+        ] {
+            let [start, mid, end] = symbols;
+            let symbols = [start, mid, end, Diamond, Plus];
+            let expected: Vec<_> = at.into_iter().zip(symbols).collect();
+            assert_handle_markers(&arc(mode, end_angle), &expected);
+        }
+    }
+
+    /// silx `ArcROI.handleDragFinished`: the end handles change symbol when
+    /// the drag ends, not when the arc closes or opens under it.
+    #[test]
+    fn draw_rois_keeps_an_arcs_end_symbols_until_the_drag_ends() {
+        use crate::core::roi::ManagedRoi;
+        use Symbol::{Cross, Diamond, Plus, Square};
+        let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
+            center: (0.5, 0.5),
+            radius: 0.3,
+            weight: 0.1,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        }));
+        assert!(m.set_interaction_mode(RoiInteractionMode::ArcThreePoint));
+        m.editable = true;
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let check = |m: &ManagedRoi, [start, mid, end]: [Symbol; 3]| {
+            let expected: Vec<_> = interaction::shown_handles(m)
+                .iter()
+                .map(|h| (h.pos[0], h.pos[1]))
+                .zip([start, mid, end, Diamond, Plus])
+                .collect();
+            assert_handle_markers(m, &expected);
+        };
+        let start = crate::core::roi::RoiEdge::Vertex(0);
+        // Close the arc, then open it again.
+        for (to, during, after) in [
+            ((0.2, 0.5), [Square; 3], [Cross, Square, Cross]),
+            ((0.5, 0.2), [Cross, Square, Cross], [Square; 3]),
+        ] {
+            let press = interaction::arc_control_points(&m.roi);
+            interaction::roi_apply_edge_drag(&mut m, press, &t, start, to, false);
+            check(&m, during);
+            interaction::roi_finish_edge_drag(&mut m, start);
+            check(&m, after);
+        }
+    }
+
+    /// silx `BandROI` draws its two width handles as `"d"`.
+    #[test]
+    fn draw_rois_draws_a_bands_width_handles_as_diamonds() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Band {
+            begin: (0.2, 0.5),
+            end: (0.8, 0.5),
+            width: 0.2,
+        });
+        m.editable = true;
+        assert_handle_markers(
+            &m,
+            &[
+                ((0.2, 0.5), Symbol::Square),
+                ((0.8, 0.5), Symbol::Square),
+                ((0.5, 0.6), Symbol::Diamond),
+                ((0.5, 0.4), Symbol::Diamond),
+                ((0.5, 0.5), Symbol::Plus),
+            ],
+        );
+    }
+
+    /// silx `ArcROI._interactiveModeUpdated`: in translation mode only the mid
+    /// handle and the centre remain, both `"+"`.
+    #[test]
+    fn draw_rois_arc_translation_mode_shows_only_the_mid_and_centre_plus_handles() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
+            center: (0.5, 0.5),
+            radius: 0.3,
+            weight: 0.1,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        }));
+        assert!(m.set_interaction_mode(RoiInteractionMode::ArcTranslation));
+        m.editable = true;
+        let mid = (0.5, 0.8);
+        assert_handle_markers(&m, &[(mid, Symbol::Plus), ((0.5, 0.5), Symbol::Plus)]);
+    }
+
+    /// silx draws no handle on a non-editable ROI, and on an editable
+    /// rectangle `"s"` corners around a `"+"` centre (`items/roi.py:524-528`).
+    #[test]
+    fn draw_rois_draws_the_silx_handle_markers_of_an_editable_roi() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Rect {
+            x: (0.2, 0.6),
+            y: (0.2, 0.5),
+        });
+        m.editable = false;
+        assert_handle_markers(&m, &[]);
+        m.editable = true;
+        assert_handle_markers(
+            &m,
+            &[
+                ((0.2, 0.2), Symbol::Square),
+                ((0.6, 0.2), Symbol::Square),
+                ((0.2, 0.5), Symbol::Square),
+                ((0.6, 0.5), Symbol::Square),
+                ((0.4, 0.35), Symbol::Plus),
+            ],
+        );
+    }
+
+    #[test]
+    fn draw_rois_draws_a_range_as_silx_line_markers() {
+        use crate::core::roi::ManagedRoi;
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        // The positions across the range of everything drawn; each shape must
+        // be thin that way (no outline side, fill or handle glyph).
+        let lines = |roi: Roi, editable: bool| {
+            let upright = matches!(roi, Roi::VRange { .. });
+            let mut m = ManagedRoi::new(roi);
+            m.editable = editable;
+            m.fill = true;
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_rois(
+                    ui.painter(),
+                    &t,
+                    std::slice::from_ref(&m),
+                    Color32::RED,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                )
+            });
+            let mut at: Vec<f32> = out
+                .shapes
+                .iter()
+                .map(|s| {
+                    let r = s.shape.visual_bounding_rect();
+                    let across = if upright { r.width() } else { r.height() };
+                    assert!(across < 4.0, "not a line along the range: {r:?}");
+                    let c = r.center();
+                    (if upright { c.x } else { c.y } / 5.0).round() * 5.0
+                })
+                .collect();
+            at.sort_by(f32::total_cmp);
+            at.dedup();
+            at
+        };
+        let v = Roi::VRange { x: (0.25, 0.75) };
+        assert_eq!(lines(v.clone(), false), [160.0, 360.0]);
+        assert_eq!(lines(v, true), [160.0, 260.0, 360.0]);
+        let h = Roi::HRange { y: (0.2, 0.6) };
+        assert_eq!(lines(h.clone(), false), [140.0, 260.0]);
+        assert_eq!(lines(h, true), [140.0, 200.0, 260.0]);
+    }
+
+    #[test]
+    fn roi_label_style_colours_the_text_and_paints_its_background() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Rect {
+            x: (0.2, 0.6),
+            y: (0.2, 0.5),
+        });
+        m.name = "label".into();
+        m.label_color = Some(Color32::BLACK);
+        let tint = Color32::from_rgba_unmultiplied(255, 255, 255, 0x60);
+        m.label_background = Some(tint);
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_rois(
+                ui.painter(),
+                &t,
+                std::slice::from_ref(&m),
+                Color32::RED,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+            )
+        });
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::epaint::Shape::Rect(r) if r.fill == tint))
+        );
+        assert!(
+            painted_texts(&ctx)
+                .iter()
+                .any(|t| t.override_text_color == Some(Color32::BLACK)
+                    || t.fallback_color == Color32::BLACK)
+        );
+    }
+
+    #[test]
+    fn roi_name_is_plain_text_right_of_and_below_its_label_point() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Rect {
+            x: (0.2, 0.6),
+            y: (0.2, 0.5),
+        });
+        m.name = "Initial ROI".into();
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let ctx = egui::Context::default();
+        let bg = Color32::from_gray(27);
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_rois(
+                ui.painter(),
+                &t,
+                std::slice::from_ref(&m),
+                Color32::RED,
+                &Style::new(Color32::WHITE, bg, None),
+            )
+        });
+        // Bottom-left corner of the rectangle on screen.
+        let (cx, cy) = (60.0 + 0.2 * 400.0, 320.0 - 0.2 * 300.0);
+        let text = painted_texts(&ctx)
+            .first()
+            .map(|t| t.pos)
+            .expect("label text");
+        assert!(
+            text.x >= cx + 3.0 && text.y >= cy + 3.0,
+            "{text:?} vs ({cx}, {cy})"
+        );
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::epaint::Shape::Rect(r) if r.fill == bg)),
+            "silx's ROI label marker has no background"
+        );
+    }
+
+    #[test]
+    fn roi_label_placement_follows_each_silx_marker() {
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let ctx = egui::Context::default();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let at = |roi: Roi, editable: bool, t: &Transform| {
+                roi_label_placement(ui.painter(), &roi, editable, t)
+            };
+            assert_eq!(
+                at(Roi::HLine { y: 0.5 }, false, &t),
+                Some((pos2(460.0, 170.0), TextAnchor::BottomRight))
+            );
+            assert_eq!(
+                at(Roi::VLine { x: 0.5 }, false, &t),
+                Some((pos2(260.0, 20.0), TextAnchor::TopLeft))
+            );
+            let range = Roi::VRange { x: (0.5, 0.25) };
+            assert_eq!(
+                at(range.clone(), false, &t),
+                Some((pos2(160.0, 20.0), TextAnchor::TopLeft))
+            );
+            assert_eq!(
+                at(range, true, &t),
+                Some((pos2(210.0, 20.0), TextAnchor::TopLeft))
+            );
+            let rect = Roi::Rect {
+                x: (0.2, 0.6),
+                y: (0.2, 0.5),
+            };
+            assert_eq!(
+                at(rect.clone(), false, &t).map(|p| p.1),
+                Some(TextAnchor::TopLeft)
+            );
+            let mut inv = t;
+            inv.y.inverted = true;
+            assert_eq!(
+                at(rect, false, &inv).map(|p| p.1),
+                Some(TextAnchor::BottomLeft)
+            );
+        });
     }
 
     #[test]
@@ -2119,6 +5202,143 @@ mod tests {
         }
     }
 
+    /// Expected values come from silx's `PlotAxisCore._ticksGenerator` with
+    /// `scale="asinh"`, dpi 100 and the axis `inches` long. The last two cases
+    /// take silx's linear-in-asinh fallback, whose labels are matplotlib's, so
+    /// only their positions are compared.
+    #[test]
+    fn asinh_ticks_match_silx() {
+        type Case = (f64, f64, f64, &'static [(f64, &'static str)]);
+        let cases: &[Case] = &[
+            (
+                -1000.0,
+                1000.0,
+                4.0,
+                &[
+                    (-1000.0, "-1e3"),
+                    (-10.0, "-1e1"),
+                    (0.0, "0"),
+                    (10.0, "1e1"),
+                    (1000.0, "1e3"),
+                ],
+            ),
+            (
+                -5.0,
+                2000.0,
+                4.0,
+                &[(0.0, "0"), (10.0, "1e1"), (100.0, "1e2"), (1000.0, "1e3")],
+            ),
+            (
+                1.0,
+                1e6,
+                4.0,
+                &[
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                    (1000.0, "1e3"),
+                    (10000.0, "1e4"),
+                    (1e6, "1e6"),
+                ],
+            ),
+            (
+                -1e5,
+                -1.0,
+                4.0,
+                &[
+                    (-1e5, "-1e5"),
+                    (-1e4, "-1e4"),
+                    (-1000.0, "-1e3"),
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                ],
+            ),
+            (
+                -1e-3,
+                1e-3,
+                3.0,
+                &[(-1e-3, "-1e-3"), (0.0, "0"), (1e-3, "1e-3")],
+            ),
+            (
+                -100.0,
+                100.0,
+                8.0,
+                &[
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                    (0.0, "0"),
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                ],
+            ),
+            (
+                0.0,
+                1e4,
+                5.0,
+                &[
+                    (0.0, "0"),
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                    (1000.0, "1e3"),
+                ],
+            ),
+            (
+                -1e4,
+                0.0,
+                5.0,
+                &[
+                    (-1000.0, "-1e3"),
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                    (0.0, "0"),
+                ],
+            ),
+            (
+                0.001,
+                0.002,
+                3.0,
+                &[
+                    (0.001, ""),
+                    (0.0012499998671878236, ""),
+                    (0.0014999998125004568, ""),
+                    (0.0017499998515628603, ""),
+                    (0.002, ""),
+                ],
+            ),
+            (
+                -3.0,
+                7.0,
+                2.0,
+                &[
+                    (-3.0, ""),
+                    (-0.33699716650642975, ""),
+                    (1.4322731612405086, ""),
+                    (7.0, ""),
+                ],
+            ),
+        ];
+        for &(lo, hi, inches, want) in cases {
+            let mut axis = Axis::linear(lo, hi);
+            axis.scale = Scale::Asinh;
+            let got = asinh_ticks(&axis, inches);
+            assert_eq!(got.len(), want.len(), "{lo}..{hi}: {got:?}");
+            for ((gv, gl), (wv, wl)) in got.iter().zip(want) {
+                assert!(
+                    (gv - wv).abs() <= 1e-12 * wv.abs().max(1e-300),
+                    "{lo}..{hi}: {gv} vs {wv}"
+                );
+                if !wl.is_empty() {
+                    assert_eq!(gl, wl, "{lo}..{hi}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn degenerate_or_inverted_range_yields_no_ticks() {
         assert!(nice_ticks(5.0, 5.0, 8).0.is_empty());
@@ -2175,6 +5395,18 @@ mod tests {
         assert_eq!(format_axis_log_tick(1e9), "1e+09");
         assert_eq!(format_axis_log_tick(1e-6), "1e-06");
         assert_eq!(format_axis_log_tick(1e12), "1e+12");
+    }
+
+    #[test]
+    fn linear_axis_has_no_minor_ticks() {
+        // silx `_PlotAxis._ticksGenerator` emits sub-ticks only on log axes.
+        let linear = Axis {
+            min: 0.0,
+            max: 10.0,
+            scale: Scale::Linear,
+            inverted: false,
+        };
+        assert!(minor_ticks(&linear).is_empty());
     }
 
     #[test]
@@ -2265,13 +5497,6 @@ mod tests {
     }
 
     #[test]
-    fn format_log_tick_plain_in_range_scientific_outside() {
-        assert_eq!(format_log_tick(10.0), "10");
-        assert_eq!(format_log_tick(0.01), "0.01");
-        assert_eq!(format_log_tick(1e8), "1e8");
-    }
-
-    #[test]
     fn axis_ticks_time_series_yields_datetime_labels() {
         // A one-week window in epoch seconds (2021-01-04 .. 2021-01-11 UTC).
         let min = crate::core::dtime_ticks::DateTime::from_civil(2021, 1, 4, 0, 0, 0, 0)
@@ -2284,7 +5509,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!ticks.is_empty(), "time-series ticks empty");
         // The week window selects the Days unit -> ISO date labels "YYYY-MM-DD".
         for (_, label) in &ticks {
@@ -2321,7 +5546,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!ticks.is_empty(), "time-series ticks empty");
         for (pos, label) in &ticks {
             assert!(
@@ -2352,7 +5577,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let abs = axis_ticks_with_mode(&abs_axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let abs = axis_ticks_with_mode(&abs_axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         // Relative layout: the X values are epoch - offset (start at 0); the offset
         // is supplied so the labels still read absolute.
         let rel_axis = Axis {
@@ -2361,7 +5586,14 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let rel = axis_ticks_with_mode(&rel_axis, 8, TickMode::TimeSeries, TimeZone::Utc, offset);
+        let rel = axis_ticks_with_mode(
+            &rel_axis,
+            8,
+            4.0,
+            TickMode::TimeSeries,
+            TimeZone::Utc,
+            offset,
+        );
         assert_eq!(abs.len(), rel.len());
         assert!(!rel.is_empty());
         for ((abs_pos, abs_label), (rel_pos, rel_label)) in abs.iter().zip(&rel) {
@@ -2394,8 +5626,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let few = axis_ticks_with_mode(&axis, 5, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let many = axis_ticks_with_mode(&axis, 15, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let few = axis_ticks_with_mode(&axis, 5, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let many = axis_ticks_with_mode(&axis, 15, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(
             many.len() > few.len(),
             "TimeSeries must honor max_ticks: 15 -> {} ticks vs 5 -> {} ticks",
@@ -2414,8 +5646,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let numeric = axis_ticks_with_mode(&axis, 8, TickMode::Numeric, TimeZone::Utc, 0.0);
-        let default_path = axis_ticks(&axis, 8);
+        let numeric = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
+        let default_path = axis_ticks(&axis, 8, 4.0);
         assert_eq!(numeric, default_path);
         // And the labels are plain numbers, not dates (no '-' separators after a
         // possible leading sign).
@@ -2437,8 +5669,8 @@ mod tests {
             scale: Scale::Log10,
             inverted: false,
         };
-        let ts = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let log = axis_ticks_with_mode(&axis, 8, TickMode::Numeric, TimeZone::Utc, 0.0);
+        let ts = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let log = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
         assert_eq!(ts, log, "log axis should ignore TimeSeries");
     }
 
@@ -2460,8 +5692,9 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let jst_ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, jst, 0.0);
-        let utc_ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let jst_ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, jst, 0.0);
+        let utc_ticks =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!jst_ticks.is_empty(), "zoned ticks empty");
         // Every tick sits at local midnight in the zone, and the first label is
         // the zone-local ISO date.
@@ -2576,45 +5809,29 @@ mod tests {
     }
 
     #[test]
-    fn layout_interactive_colorbar_reserves_wider_gutter() {
+    fn layout_histogram_colorbar_is_pinned_to_the_data_area() {
         let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 300.0));
-        let static_bar = layout(
+        let plain = layout(full, &ChromeRequest::default());
+        let with_bar = layout(
             full,
             &ChromeRequest {
                 colorbar: true,
                 ..Default::default()
             },
         );
-        let interactive = layout(
-            full,
-            &ChromeRequest {
-                colorbar: true,
-                colorbar_interactive: true,
-                ..Default::default()
-            },
-        );
-        let s = static_bar.colorbar.expect("static colorbar rect");
-        let i = interactive.colorbar.expect("interactive colorbar rect");
-        // The interactive bar's rect spans the whole HistogramColorBar width
-        // (histogram + strip + labels), so it is much wider than the static strip
-        // and leaves a correspondingly narrower data area.
-        assert!(i.width() > s.width());
+        let i = with_bar.colorbar.expect("colorbar rect");
         assert!((i.width() - CBAR_INTERACTIVE_WIDTH).abs() < 1e-3);
-        assert!(interactive.data_area.right() < static_bar.data_area.right());
-        // Both still pin the bar vertically to the data area (shared frame).
-        assert_eq!(i.top(), interactive.data_area.top());
-        assert_eq!(i.bottom(), interactive.data_area.bottom());
+        assert!(with_bar.data_area.right() < plain.data_area.right());
+        assert_eq!(i.top(), with_bar.data_area.top());
+        assert_eq!(i.bottom(), with_bar.data_area.bottom());
     }
 
     #[test]
-    fn layout_reserves_right_gutter_for_y2_without_colorbar() {
+    fn layout_y2_axis_is_drawn_inside_the_margins() {
+        // silx draws the y2 axis in the same right margin: the data area is the
+        // same with or without it, and no colorbar rect appears.
         let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
-        let plain = layout(
-            full,
-            &ChromeRequest {
-                ..Default::default()
-            },
-        );
+        let plain = layout(full, &ChromeRequest::default());
         let with_y2 = layout(
             full,
             &ChromeRequest {
@@ -2622,10 +5839,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        // A y2 axis narrows the data area (right gutter holds y2 labels) but
-        // adds no colorbar rect.
         assert!(with_y2.colorbar.is_none());
-        assert!(with_y2.data_area.right() < plain.data_area.right());
+        assert_eq!(with_y2.data_area, plain.data_area);
     }
 
     #[test]
@@ -2650,10 +5865,8 @@ mod tests {
             ..Default::default()
         };
         let l = layout(full, &req);
-        // Extra right axes narrow the data area on the right, the left one on the
-        // left, beyond the plain gutters.
-        assert!(l.data_area.right() < plain.data_area.right());
-        assert!(l.data_area.left() > plain.data_area.left());
+        // Extra axes are drawn inside the margins: the data area is unchanged.
+        assert_eq!(l.data_area, plain.data_area);
         assert_eq!(l.extra.len(), 3);
         // Two right axes stack outward (second baseline is further right), and the
         // left axis sits left of the data area.
@@ -2685,111 +5898,79 @@ mod tests {
     }
 
     #[test]
-    fn layout_grows_each_gutter_for_its_label() {
-        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
-        let base = layout(full, &ChromeRequest::default()).data_area;
-
-        let titled = layout(
-            full,
-            &ChromeRequest {
-                title: true,
-                ..Default::default()
-            },
-        )
-        .data_area;
-        assert!(titled.top() > base.top(), "title grows the top gutter");
-
-        let xlab = layout(
-            full,
-            &ChromeRequest {
-                x_label: true,
-                ..Default::default()
-            },
-        )
-        .data_area;
-        assert!(
-            xlab.bottom() < base.bottom(),
-            "x label grows the bottom gutter"
+    fn layout_margins_are_int_truncated_ratios_of_the_plot_rect() {
+        // silx `GLPlotFrame.margins`: int(ratio * size) per side.
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(615.0, 470.0));
+        let l = layout(full, &ChromeRequest::default());
+        assert_eq!(l.plot, full);
+        assert_eq!(
+            l.data_area,
+            Rect::from_min_max(pos2(92.0, 47.0), pos2(554.0, 400.0))
         );
-
-        let ylab = layout(
+        let custom = layout(
             full,
             &ChromeRequest {
-                y_label: true,
+                margins: Margins {
+                    left: 0.2,
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.5,
+                },
                 ..Default::default()
             },
-        )
-        .data_area;
-        assert!(ylab.left() > base.left(), "y label grows the left gutter");
-
-        // A y2 label only claims space when the y2 axis is present.
-        let y2lab = layout(
-            full,
-            &ChromeRequest {
-                y2: true,
-                y2_label: true,
-                ..Default::default()
-            },
-        )
-        .data_area;
-        let y2_only = layout(
-            full,
-            &ChromeRequest {
-                y2: true,
-                ..Default::default()
-            },
-        )
-        .data_area;
-        assert!(
-            y2lab.right() < y2_only.right(),
-            "y2 label grows the right gutter"
+        );
+        assert_eq!(
+            custom.data_area,
+            Rect::from_min_max(pos2(123.0, 0.0), pos2(615.0, 235.0))
         );
     }
 
-    /// A rotated axis label must land its *visual* center exactly at the target
-    /// gutter point — for both the left (−90°) and right/y2 (+90°) turns, at any
-    /// label length. Guards the [`draw_rotated_label`] correction: epaint's
-    /// `with_angle_and_anchor(_, CENTER_CENTER)` otherwise offsets the center by
-    /// `+galley_center`, which pushes a long y2 label out of the clip rect.
+    /// silx's `Rows` title at 101.6 dpi (`Text2D` log: anchor (21.5, 220.5),
+    /// `ROTATE_270`, centre / bottom, image 15 x 37): the quad spans screen
+    /// x 6..21 and y 202..239, so the baseline is at x = 6 + 13 and the first
+    /// ink column (image column 1) starts at y = 238.
     #[test]
-    fn rotated_label_visual_center_lands_at_target() {
-        use egui::epaint::TextShape;
-
+    fn the_rotated_label_is_silxs_rotated_quad() {
         let ctx = egui::Context::default();
-        let mut galley = None;
-        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-            galley = Some(ui.painter().layout_no_wrap(
-                "Temperature [\u{b0}C]".to_owned(),
-                FontId::proportional(12.0),
-                Color32::WHITE,
-            ));
-        });
-        let galley = galley.expect("run closure executes once");
-        // A non-trivial label so the offset is large enough to matter.
-        assert!(galley.rect.width() > 40.0, "fixture label should be wide");
-
-        let target = Pos2::new(1124.0, 456.0);
-        for angle in [std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2] {
-            // Corrected placement (mirrors `draw_rotated_label`).
-            let pos = target - galley.rect.center().to_vec2();
-            let fixed = TextShape::new(pos, galley.clone(), Color32::WHITE)
-                .with_angle_and_anchor(angle, Align2::CENTER_CENTER);
-            let c = fixed.visual_bounding_rect().center();
-            assert!(
-                (c.x - target.x).abs() < 1.0 && (c.y - target.y).abs() < 1.0,
-                "angle={angle}: corrected center {c:?} should equal target {target:?}"
-            );
-
-            // The naive placement (pos == target) is offset by +galley_center
-            // (here ~half the label width, tens of px), i.e. it does NOT land at
-            // the target — that was the rendered bug.
-            let naive = TextShape::new(target, galley.clone(), Color32::WHITE)
-                .with_angle_and_anchor(angle, Align2::CENTER_CENTER);
-            let nc = naive.visual_bounding_rect().center();
-            assert!(
-                (nc - target).length() > 10.0,
-                "angle={angle}: naive center {nc:?} must be offset from target {target:?}"
-            );
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
+        let mut quad = None;
+        for _ in 0..3 {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let font = plot_font::text_font(ui.ctx());
+                draw_rotated_label(
+                    ui.painter(),
+                    pos2(21.5, 220.5),
+                    VAlign::Bottom,
+                    "Rows",
+                    font,
+                    Color32::WHITE,
+                    400.0,
+                );
+            });
+            quad = out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m)
+                }
+                _ => None,
+            });
         }
+        let texts = painted_texts(&ctx);
+        let quad = quad.expect("a text quad");
+        let xs = quad.vertices.iter().map(|v| v.pos.x);
+        let ys = quad.vertices.iter().map(|v| v.pos.y);
+        assert_eq!(xs.clone().fold(f32::MAX, f32::min), 6.0);
+        assert_eq!(xs.fold(f32::MIN, f32::max), 21.0);
+        assert_eq!(ys.clone().fold(f32::MAX, f32::min), 202.0);
+        assert_eq!(ys.fold(f32::MIN, f32::max), 239.0);
+        let t = &texts[0];
+        let g = t.galley.rows[0]
+            .row
+            .glyphs
+            .iter()
+            .find(|g| !g.uv_rect.is_nothing())
+            .expect("ink");
+        assert_eq!(t.pos.x + g.pos.y, 6.0 + 13.0, "baseline column");
+        let ink_start = t.pos.y - (g.pos.x + g.uv_rect.offset.x);
+        assert_eq!(ink_start, 238.0, "first ink column");
     }
 }

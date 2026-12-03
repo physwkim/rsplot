@@ -96,16 +96,8 @@ pub fn nice_numbers(vmin: f64, vmax: f64, n_ticks: usize) -> (f64, f64, f64, usi
     (graph_min, graph_max, spacing, nfrac)
 }
 
-/// silx tick label density: "1.3 labels per 92 pixels, i.e. 1.3 labels per inch
-/// on a 92 dpi screen" (silx `GLPlotFrame.py:418-420`).
+/// silx tick label density: 1.3 labels per inch (`_PlotAxis.py:452-461`).
 pub const TICK_LABELS_PER_INCH: f64 = 1.3;
-
-/// Reference screen DPI for [`adaptive_n_ticks`]. silx reads the widget's
-/// `dotsPerInch` from Qt but hardcodes **92** as the fallback when no screen is
-/// attached (`GLPlotFrame.py:197`). egui exposes a device-pixel ratio
-/// (`pixels_per_point`) but no logical/physical DPI, so the density is pinned to
-/// silx's own fallback constant rather than the actual screen.
-pub const REFERENCE_DPI: f64 = 92.0;
 
 /// Reduced label density silx applies to a time axis in the microseconds
 /// regime: `1.0` label per inch instead of [`TICK_LABELS_PER_INCH`]
@@ -113,30 +105,27 @@ pub const REFERENCE_DPI: f64 = 92.0;
 /// `bestUnit(span) == MICRO_SECONDS`, before `calcTicksAdaptive`).
 pub const TICK_LABELS_PER_INCH_MICROSECONDS: f64 = 1.0;
 
-/// silx `ticklayout.niceNumbersAdaptative` tick count (`ticklayout.py:174-192`
-/// deployed at `GLPlotFrame.py:414-425`): the number of ticks adapts to the
-/// axis's physical pixel length instead of a fixed count. Uses the default
-/// [`TICK_LABELS_PER_INCH`] density; see [`adaptive_n_ticks_density`] for the
-/// density-parameterized form (time-axis microseconds regime).
-pub fn adaptive_n_ticks(physical_len_px: f64) -> usize {
-    adaptive_n_ticks_density(physical_len_px, TICK_LABELS_PER_INCH)
+/// silx `ticklayout.niceNumbersAdaptative` tick count (`_PlotAxis.py:452-461`):
+/// the number of ticks adapts to the axis length instead of a fixed count. Uses
+/// the default [`TICK_LABELS_PER_INCH`] density; see
+/// [`adaptive_n_ticks_density`] for the density-parameterized form (time-axis
+/// microseconds regime).
+pub fn adaptive_n_ticks(logical_len: f64, dpi: f32) -> usize {
+    adaptive_n_ticks_density(logical_len, TICK_LABELS_PER_INCH, dpi)
 }
 
 /// As [`adaptive_n_ticks`] but with an explicit label density (labels per inch),
 /// so the time-axis microseconds regime can request the reduced
 /// [`TICK_LABELS_PER_INCH_MICROSECONDS`] density silx uses there.
 ///
-/// silx computes `nbPixels = physical_len / devicePixelRatio` (logical px) and
-/// `tickDensity = labels_per_inch·devicePixelRatio / dpi`; their product is
-/// `labels_per_inch·physical_len / dpi`, so the `devicePixelRatio` cancels.
-/// `physical_len_px` is therefore the axis length in device pixels (in egui:
-/// logical points × `pixels_per_point`). At least 2 ticks, matching silx's
-/// `max(2, …)`.
-pub fn adaptive_n_ticks_density(physical_len_px: f64, labels_per_inch: f64) -> usize {
-    // `round_ties_even` matches Python's `int(round(x))` (round half to even);
-    // realistic pixel lengths never land exactly on a half, but this keeps the
-    // rounding mode identical to silx rather than round-half-away-from-zero.
-    let nticks = (labels_per_inch * physical_len_px / REFERENCE_DPI).round_ties_even();
+/// silx's `dpi` is the physical DPI times the device pixel ratio, so
+/// `round(density * logical_len * dpr / dpi)` has no dpr left:
+/// `logical_len` is the axis length in logical points, over `dpi`
+/// ([`dots_per_inch`](crate::core::items::dots_per_inch)). At least 2 ticks,
+/// matching silx's `max(2, …)`.
+pub fn adaptive_n_ticks_density(logical_len: f64, labels_per_inch: f64, dpi: f32) -> usize {
+    // `round_ties_even` matches Python's `int(round(x))` (round half to even).
+    let nticks = (labels_per_inch * logical_len / f64::from(dpi)).round_ties_even();
     nticks.max(2.0) as usize
 }
 
@@ -230,54 +219,60 @@ mod tests {
         assert_eq!(nfrac, 1);
     }
 
+    /// silx `_PlotAxis.py:357,458`: the tick count is `1.3 * length / dpi`.
     #[test]
-    fn adaptive_n_ticks_is_one_point_three_labels_per_92px() {
-        // silx `round(1.3 * physical_px / 92)`: one inch (92 px) -> round(1.3) = 1
+    fn adaptive_n_ticks_follows_the_dots_per_inch() {
+        // 1.3 * 1440 / 144 = 13.
+        assert_eq!(adaptive_n_ticks(1440.0, 144.0), 13);
+    }
+
+    #[test]
+    fn adaptive_n_ticks_is_one_point_three_labels_per_96px() {
+        // `round(1.3 * logical_px / 96)`: one inch (96 px) -> round(1.3) = 1
         // -> clamped to the floor of 2.
-        assert_eq!(adaptive_n_ticks(92.0), 2);
-        // Ten inches (920 px) -> round(13.0) = 13.
-        assert_eq!(adaptive_n_ticks(920.0), 13);
-        // 600 px -> round(1.3*600/92) = round(8.478) = 8 (the old fixed X default
-        // is what ~600 physical px happens to yield — now size-driven, not fixed).
-        assert_eq!(adaptive_n_ticks(600.0), 8);
+        assert_eq!(adaptive_n_ticks(96.0, 96.0), 2);
+        // Ten inches (960 px) -> round(13.0) = 13.
+        assert_eq!(adaptive_n_ticks(960.0, 96.0), 13);
+        // 600 px -> round(8.125) = 8.
+        assert_eq!(adaptive_n_ticks(600.0, 96.0), 8);
     }
 
     #[test]
     fn adaptive_n_ticks_floors_at_two() {
         // silx `max(2, …)`: a zero-length or tiny axis still gets 2 ticks.
-        assert_eq!(adaptive_n_ticks(0.0), 2);
-        assert_eq!(adaptive_n_ticks(10.0), 2); // round(0.14) = 0 -> 2
+        assert_eq!(adaptive_n_ticks(0.0, 96.0), 2);
+        assert_eq!(adaptive_n_ticks(10.0, 96.0), 2); // round(0.14) = 0 -> 2
     }
 
     #[test]
     fn adaptive_n_ticks_rounds_to_nearest_like_silx() {
         // silx uses `int(round(…))` (round half to even in Python, but these land
-        // clear of .5). 355 px -> 1.3*355/92 = 5.016 -> 5.
-        assert_eq!(adaptive_n_ticks(355.0), 5);
-        // 390 px -> 5.51 -> 6.
-        assert_eq!(adaptive_n_ticks(390.0), 6);
+        // clear of .5). 370 px -> 1.3*370/96 = 5.01 -> 5.
+        assert_eq!(adaptive_n_ticks(370.0, 96.0), 5);
+        // 410 px -> 5.55 -> 6.
+        assert_eq!(adaptive_n_ticks(410.0, 96.0), 6);
     }
 
     #[test]
     fn adaptive_n_ticks_density_reduces_count_in_microseconds_regime() {
         // The default 1.3 density delegates to `adaptive_n_ticks`.
         assert_eq!(
-            adaptive_n_ticks_density(920.0, TICK_LABELS_PER_INCH),
-            adaptive_n_ticks(920.0)
+            adaptive_n_ticks_density(960.0, TICK_LABELS_PER_INCH, 96.0),
+            adaptive_n_ticks(960.0, 96.0)
         );
         // silx's µs-regime density 1.0 gives fewer ticks than 1.3 for the same
-        // width: 920 px -> round(1.0*920/92) = round(10.0) = 10 vs 13.
+        // width: 960 px -> round(1.0*960/96) = round(10.0) = 10 vs 13.
         assert_eq!(
-            adaptive_n_ticks_density(920.0, TICK_LABELS_PER_INCH_MICROSECONDS),
+            adaptive_n_ticks_density(960.0, TICK_LABELS_PER_INCH_MICROSECONDS, 96.0),
             10
         );
         assert!(
-            adaptive_n_ticks_density(920.0, TICK_LABELS_PER_INCH_MICROSECONDS)
-                < adaptive_n_ticks(920.0)
+            adaptive_n_ticks_density(960.0, TICK_LABELS_PER_INCH_MICROSECONDS, 96.0)
+                < adaptive_n_ticks(960.0, 96.0)
         );
         // Still floored at 2.
         assert_eq!(
-            adaptive_n_ticks_density(10.0, TICK_LABELS_PER_INCH_MICROSECONDS),
+            adaptive_n_ticks_density(10.0, TICK_LABELS_PER_INCH_MICROSECONDS, 96.0),
             2
         );
     }

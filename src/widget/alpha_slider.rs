@@ -5,27 +5,27 @@
 //! opacity as a float in `[0.0, 1.0]` with a step of `1/255`. silx's concrete
 //! subclasses bind the value to a specific plot item:
 //! [`ActiveImageAlphaSlider`] (silx `ActiveImageAlphaSlider`, the active image)
-//! and [`NamedItemAlphaSlider`] (silx `NamedImageAlphaSlider`, an image by
-//! legend) drive a [`PlotWidget`]'s image alpha through its retained
-//! [`set_image_alpha`](PlotWidget::set_image_alpha) path. silx's curve/scatter
-//! named bindings are not mirrored: rsplot retains a re-applicable per-item
-//! alpha only for scalar images (a curve bakes opacity into its color and a
-//! scatter retains no data), so those sliders would have nothing to drive — the
-//! bindings disable when the named item is absent or carries no addressable
-//! alpha, mirroring silx's "no item → disabled" rule.
+//! and [`NamedItemAlphaSlider`] (silx `NamedItemAlphaSlider`, with its image
+//! and scatter forms) drive a [`PlotWidget`]'s per-item alpha through
+//! [`set_item_alpha`](PlotWidget::set_item_alpha). The bindings disable when
+//! the item is absent, mirroring silx's "no item → disabled" rule.
 
-use egui::{Response, Slider};
+use crate::widget::palette::FusionEnabled;
+use egui::Response;
+
+use crate::widget::fusion_slider::FusionSlider;
 
 use crate::core::backend::ItemHandle;
-use crate::widget::high_level::PlotWidget;
+use crate::widget::high_level::{PlotItemKind, PlotWidget};
 
 /// Orientation of the slider track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AlphaSliderOrientation {
-    /// Track runs left→right (egui's default).
-    #[default]
+    /// Track runs left→right.
     Horizontal,
-    /// Track runs bottom→top.
+    /// Track runs bottom→top: a `QSlider`'s default (qslider.cpp:254-257),
+    /// which silx's alpha slider keeps (AlphaSlider.py:111).
+    #[default]
     Vertical,
 }
 
@@ -101,13 +101,11 @@ impl AlphaSlider {
     /// Show the slider; returns its [`egui::Response`]. When the value changes
     /// the response reports `changed()`, matching silx's `valueChanged` signal.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Response {
+        // A bare Fusion track, as silx's QSlider: no text label, no value box.
+        let slider = FusionSlider::new(&mut self.value, 0..=255);
         match self.orientation {
-            AlphaSliderOrientation::Horizontal => {
-                ui.add(Slider::new(&mut self.value, 0..=255).text("alpha"))
-            }
-            AlphaSliderOrientation::Vertical => {
-                ui.add(Slider::new(&mut self.value, 0..=255).vertical())
-            }
+            AlphaSliderOrientation::Horizontal => ui.add(slider),
+            AlphaSliderOrientation::Vertical => ui.add(slider.vertical()),
         }
     }
 }
@@ -122,7 +120,7 @@ fn alpha_from_u8(value: u8) -> f32 {
 /// `round(255 * alpha)` (silx `round(255 * alpha)`).
 fn u8_from_alpha(alpha: f32) -> u8 {
     let clamped = alpha.clamp(0.0, 1.0);
-    (clamped * 255.0).round() as u8
+    (f64::from(clamped) * 255.0).round_ties_even() as u8
 }
 
 /// An [`AlphaSlider`] bound to a [`PlotWidget`]'s **active image** (silx
@@ -135,18 +133,19 @@ fn u8_from_alpha(alpha: f32) -> u8 {
 /// the slider disables (silx disables when `getItem()` is `None`).
 ///
 /// Immediate-mode binding: the host calls [`show`](Self::show) each frame with
-/// the plot, instead of silx connecting to `sigActiveImageChanged`. One
-/// deliberate deviation from silx: when the active image *switches* to a
-/// different image, this re-seeds the slider from the new image's alpha (so the
-/// slider always shows the bound image's opacity), whereas silx pushes the
-/// slider's current value onto the newly-activated image. The first bind and
-/// the write-on-change paths match silx.
+/// the plot, instead of silx connecting to `sigActiveImageChanged`. As in
+/// silx, only the first `show` (the constructor) seeds from the active image;
+/// when the active image later changes, the slider keeps its value and
+/// applies it to the newly activated image (`_activeImageChanged` →
+/// `_updateItem`).
 #[derive(Clone, Debug, Default)]
 pub struct ActiveImageAlphaSlider {
     slider: AlphaSlider,
-    /// The image handle the slider is currently seeded from, so a change of
-    /// active image triggers a re-seed (silx `_activeImageChanged`).
+    /// The active image last seen, so a change of active image is detected
+    /// (silx `_activeImageChanged`).
     bound: Option<ItemHandle>,
+    /// Whether the constructor-time seeding (first `show`) has happened.
+    seeded: bool,
 }
 
 impl ActiveImageAlphaSlider {
@@ -174,19 +173,26 @@ impl ActiveImageAlphaSlider {
 
     /// Show the slider bound to `plot`'s active image; returns its [`Response`].
     ///
-    /// Seeds from the bound image's alpha on (re)binding, disables when there is
-    /// no scalar active image, and on a value change applies the new opacity to
+    /// Seeds from the active image's alpha on the first call, disables when
+    /// there is no scalar active image, applies the slider's value to a newly
+    /// activated image, and on a value change applies the new opacity to
     /// the active image (silx `_updateItem` → `item.setAlpha`).
     pub fn show(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> Response {
         let item = plot.active_image_handle();
         if item != self.bound {
             self.bound = item;
+            if item.is_some() && self.seeded {
+                plot.set_active_image_alpha(self.slider.alpha());
+            }
+        }
+        if !self.seeded {
+            self.seeded = true;
             if let Some(alpha) = plot.active_image_alpha() {
                 self.slider.set_alpha(alpha);
             }
         }
         let enabled = item.is_some();
-        let response = ui.add_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
+        let response = ui.fusion_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
         if enabled && response.changed() {
             plot.set_active_image_alpha(self.slider.alpha());
         }
@@ -194,36 +200,64 @@ impl ActiveImageAlphaSlider {
     }
 }
 
-/// An [`AlphaSlider`] bound to a [`PlotWidget`]'s **image identified by legend**
-/// (silx `NamedItemAlphaSlider` / `NamedImageAlphaSlider`,
-/// `AlphaSlider.py:196-285`).
+/// An [`AlphaSlider`] bound to the item of a given kind and legend (silx
+/// `NamedItemAlphaSlider`, `AlphaSlider.py:196-285`): an image, scatter, curve
+/// or histogram, whatever carries an alpha in the plot.
 ///
-/// silx's `NamedItemAlphaSlider` is addressed by `(kind, legend)` and can target
-/// an image, scatter, or curve. rsplot retains a re-applicable per-item alpha
-/// only for scalar images, so this binds to the image carrying `legend`
-/// (silx `NamedImageAlphaSlider`); the scatter/curve named bindings are deferred
-/// (those items carry no addressable per-item alpha here). The slider disables
-/// when no image with that legend exists, mirroring silx's
-/// `_updateState`/`_onContentChanged` enable/disable on item add/remove.
-#[derive(Clone, Debug, Default)]
+/// The slider disables while no item of that kind and legend exists, and seeds
+/// from the item once, on its first look (silx `__init__`); later retargeting
+/// or item adds only enable or disable it. [`NamedImageAlphaSlider`] and
+/// [`NamedScatterAlphaSlider`] are the silx subclasses fixed to one kind; build
+/// them with [`image`](Self::image) and [`scatter`](Self::scatter).
+#[derive(Clone, Debug)]
 pub struct NamedItemAlphaSlider {
     slider: AlphaSlider,
-    /// Legend of the image whose opacity this slider controls (silx
-    /// `_item_legend`).
+    /// Kind of the controlled item (silx `_item_kind`).
+    kind: PlotItemKind,
+    /// Legend of the controlled item (silx `_item_legend`).
     legend: String,
-    /// The resolved image handle the slider is currently seeded from, so a
+    /// The resolved item handle the slider is currently seeded from, so a
     /// change of target (new legend, item add/remove) triggers a re-seed.
     bound: Option<ItemHandle>,
+    /// Whether the constructor-time seeding (first `show`) has happened.
+    seeded: bool,
 }
 
+/// silx `NamedImageAlphaSlider`: a [`NamedItemAlphaSlider`] on an image.
+pub type NamedImageAlphaSlider = NamedItemAlphaSlider;
+/// silx `NamedScatterAlphaSlider`: a [`NamedItemAlphaSlider`] on a scatter.
+pub type NamedScatterAlphaSlider = NamedItemAlphaSlider;
+
 impl NamedItemAlphaSlider {
-    /// A slider controlling the opacity of the image with `legend` (silx
-    /// `NamedImageAlphaSlider(legend=...)`).
-    pub fn new(legend: impl Into<String>) -> Self {
+    /// A slider controlling the opacity of the `kind` item with `legend`.
+    pub fn new(kind: PlotItemKind, legend: impl Into<String>) -> Self {
         Self {
             slider: AlphaSlider::default(),
+            kind,
             legend: legend.into(),
             bound: None,
+            seeded: false,
+        }
+    }
+
+    /// silx `NamedImageAlphaSlider(legend=...)`.
+    pub fn image(legend: impl Into<String>) -> Self {
+        Self::new(PlotItemKind::Image, legend)
+    }
+
+    /// silx `NamedScatterAlphaSlider(legend=...)`.
+    pub fn scatter(legend: impl Into<String>) -> Self {
+        Self::new(PlotItemKind::Scatter, legend)
+    }
+
+    /// Track the resolved target; seed the slider value from `alpha` on the
+    /// first look only.
+    fn rebind(&mut self, item: Option<ItemHandle>, alpha: Option<f32>) {
+        self.bound = item;
+        if !std::mem::replace(&mut self.seeded, true)
+            && let Some(alpha) = alpha
+        {
+            self.slider.set_alpha(alpha);
         }
     }
 
@@ -233,16 +267,26 @@ impl NamedItemAlphaSlider {
         self
     }
 
-    /// The legend of the image currently controlled by this slider (silx
-    /// `getLegend`).
+    /// The legend of the controlled item (silx `getLegend`).
     pub fn legend(&self) -> &str {
         &self.legend
     }
 
-    /// Associate a different image legend with the slider (silx `setLegend`);
-    /// the next [`show`](Self::show) re-seeds from the new target.
+    /// Associate a different item of the same kind with the slider (silx
+    /// `setLegend`).
     pub fn set_legend(&mut self, legend: impl Into<String>) {
         self.legend = legend.into();
+    }
+
+    /// The kind of the controlled item (silx `getItemKind`).
+    pub fn item_kind(&self) -> PlotItemKind {
+        self.kind
+    }
+
+    /// Associate an item of another kind, with the same legend, with the
+    /// slider (silx `setItemKind`).
+    pub fn set_item_kind(&mut self, kind: PlotItemKind) {
+        self.kind = kind;
     }
 
     /// The current opacity as a float in `[0.0, 1.0]` (silx `getAlpha`).
@@ -255,27 +299,27 @@ impl NamedItemAlphaSlider {
         self.slider.value()
     }
 
-    /// Show the slider bound to the image named [`legend`](Self::legend) in
-    /// `plot`; returns its [`Response`]. Seeds from the bound image on
-    /// (re)binding, disables when no such image exists, and applies a value
-    /// change to that image (silx `_updateItem` → `item.setAlpha`).
+    /// Show the slider bound to the item named by [`item_kind`](Self::item_kind)
+    /// and [`legend`](Self::legend) in `plot`; returns its [`Response`].
+    /// Disables when no such item exists, and applies a value change to the
+    /// item (silx `_updateItem` → `item.setAlpha`).
     pub fn show(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> Response {
-        let item = plot.image_by_legend(&self.legend);
-        if item != self.bound {
-            self.bound = item;
-            if let Some(handle) = item
-                && let Some(alpha) = plot.image_alpha(handle)
-            {
-                self.slider.set_alpha(alpha);
-            }
+        // silx kind "image" is every image item: data, RGBA, mask, complex.
+        let item = match self.kind {
+            PlotItemKind::Image => plot.image_by_legend(&self.legend),
+            kind => plot.item_by_legend_and_kind(&self.legend, kind),
+        }
+        .filter(|&handle| plot.item_alpha(handle).is_some());
+        if item != self.bound || !self.seeded {
+            self.rebind(item, item.and_then(|h| plot.item_alpha(h)));
         }
         let enabled = item.is_some();
-        let response = ui.add_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
+        let response = ui.fusion_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
         if enabled
             && response.changed()
             && let Some(handle) = item
         {
-            plot.set_image_alpha(handle, self.slider.alpha());
+            plot.set_item_alpha(handle, self.slider.alpha());
         }
         response
     }
@@ -283,6 +327,14 @@ impl NamedItemAlphaSlider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn alpha_to_u8_follows_python_round_on_float64() {
+        // Python: round(255 * 0.6098039150238037) == 155 (float64 product);
+        // an f32 product rounded half away from zero gives 156.
+        assert_eq!(u8_from_alpha(0.609_803_9), 155);
+        assert_eq!(u8_from_alpha(0.5), 128);
+    }
+
     use super::*;
 
     // --- u8 <-> f32 conversion boundaries --------------------------------
@@ -319,6 +371,24 @@ mod tests {
         assert_eq!(u8_from_alpha(0.502), 128);
     }
 
+    #[test]
+    fn named_slider_seeds_once_and_keeps_its_value_when_an_image_appears_later() {
+        let mut s = NamedItemAlphaSlider::image("img");
+        // Constructed while the image does not exist: stays opaque, disabled.
+        s.rebind(None, None);
+        assert_eq!(s.value(), 255);
+        // The image is added later with alpha 0.2: silx only enables the slider.
+        s.rebind(Some(7), Some(0.2));
+        assert_eq!(s.value(), 255);
+    }
+
+    #[test]
+    fn named_slider_seeds_from_an_existing_image() {
+        let mut s = NamedItemAlphaSlider::image("img");
+        s.rebind(Some(7), Some(0.2));
+        assert_eq!(s.value(), 51);
+    }
+
     // --- widget value/setters --------------------------------------------
 
     #[test]
@@ -326,7 +396,7 @@ mod tests {
         let s = AlphaSlider::default();
         assert_eq!(s.value(), 255);
         assert_eq!(s.alpha(), 1.0);
-        assert_eq!(s.orientation, AlphaSliderOrientation::Horizontal);
+        assert_eq!(s.orientation, AlphaSliderOrientation::Vertical);
     }
 
     #[test]
@@ -369,5 +439,47 @@ mod tests {
     fn with_orientation_sets_vertical() {
         let s = AlphaSlider::default().with_orientation(AlphaSliderOrientation::Vertical);
         assert_eq!(s.orientation, AlphaSliderOrientation::Vertical);
+    }
+
+    // silx's QSlider has neither a text label nor a value box.
+    #[test]
+    fn the_slider_shows_no_label_and_no_value_box() {
+        use egui_kittest::kittest::Queryable;
+        for orientation in [
+            AlphaSliderOrientation::Horizontal,
+            AlphaSliderOrientation::Vertical,
+        ] {
+            let mut slider = AlphaSlider::new(10).with_orientation(orientation);
+            let h = egui_kittest::Harness::new_ui(|ui| {
+                slider.ui(ui);
+            });
+            assert_eq!(
+                h.query_all_by_role(egui::accesskit::Role::SpinButton)
+                    .count(),
+                0,
+                "{orientation:?}: value box"
+            );
+            assert!(
+                h.query_by_label("alpha").is_none(),
+                "{orientation:?}: label"
+            );
+        }
+    }
+
+    /// silx's `QSlider` is Fusion's: 84 long (`sizeHint`) and 15 thick.
+    #[test]
+    fn the_slider_is_a_fusion_qslider_of_size_hint() {
+        use egui_kittest::kittest::Queryable;
+        for (orientation, size) in [
+            (AlphaSliderOrientation::Horizontal, egui::vec2(84.0, 15.0)),
+            (AlphaSliderOrientation::Vertical, egui::vec2(15.0, 84.0)),
+        ] {
+            let mut slider = AlphaSlider::new(10).with_orientation(orientation);
+            let h = egui_kittest::Harness::new_ui(|ui| {
+                slider.ui(ui);
+            });
+            let rect = h.get_by_role(egui::accesskit::Role::Slider).rect();
+            assert_eq!(rect.size(), size, "{orientation:?}");
+        }
     }
 }

@@ -19,6 +19,24 @@ pub fn window_to_ndc(win: (f32, f32), size: (f32, f32)) -> (f32, f32) {
     (2.0 * x / w - 1.0, 1.0 - 2.0 * y / h)
 }
 
+/// The scene-space point under window pixel `win` at NDC depth `ndc_z`
+/// (silx `camera.transformPoint(ndcPos, direct=False, perspectiveDivide=True)`
+/// as used by `PlanePan`), or `None` for a singular camera.
+pub fn unproject_window(
+    camera: &super::camera::Camera,
+    win: (f32, f32),
+    size: (f32, f32),
+    ndc_z: f32,
+) -> Option<Vec3> {
+    let (x, y) = window_to_ndc(win, size);
+    Some(
+        camera
+            .matrix()
+            .inverse()?
+            .transform_point(Vec3::new(x, y, ndc_z), true),
+    )
+}
+
 /// Arcball-like camera rotation. Port of `CameraSelectRotate`: a drag rotates
 /// the view direction (and orbits the position around a fixed centre) by an
 /// angle proportional to the drag distance over the smaller viewport dimension.
@@ -274,6 +292,40 @@ mod tests {
         assert!(
             (centre_radius - 5.0).abs() > 1e-3,
             "off-centre pivot must not orbit the origin (radius stayed {centre_radius})"
+        );
+    }
+
+    /// `CameraSelectRotate.drag` run on silx's `Camera` (float32 numpy): drag
+    /// (100,50) -> (130,80) in a 200x100 viewport around (1, 2, 0.5).
+    #[test]
+    fn orbit_drag_matches_silx_numbers() {
+        let mut cam = Camera::new(
+            30.0,
+            0.1,
+            20.0,
+            (200.0, 100.0),
+            Vec3::new(0.5, 0.25, 6.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let drag = OrbitDrag::begin(&cam, (100.0, 50.0), Vec3::new(1.0, 2.0, 0.5));
+        drag.update(&mut cam, (130.0, 80.0), (200.0, 100.0));
+        let close = |g: Vec3, e: [f32; 3]| {
+            for (a, b) in g.to_array().into_iter().zip(e) {
+                assert!((a - b).abs() < 2e-5, "{g:?} vs silx {e:?}");
+            }
+        };
+        close(
+            cam.extrinsic.position(),
+            [-3.757_214_5, 4.507_214, 2.655_293],
+        );
+        close(
+            cam.extrinsic.direction(),
+            [0.687_185_9, -0.687_185_9, -0.235_692_86],
+        );
+        close(
+            cam.extrinsic.up(),
+            [0.382_153_66, 0.617_846_5, -0.687_185_9],
         );
     }
 }

@@ -10,7 +10,7 @@
 //!
 //! Unlike silx — which serializes the colormap *name* and rebuilds the LUT from
 //! the (registered) name on restore — rsplot's [`Colormap`] stores a resolved
-//! 256-entry LUT and keeps no name (`Colormap::set_name` rewrites the LUT in
+//! LUT (256 entries, or 510 for twilight) and keeps no name (`Colormap::set_name` rewrites the LUT in
 //! place). The state therefore serializes the LUT itself, so the round-trip is
 //! lossless (`decode_colormap(&encode_colormap(c)) == c`) regardless of whether
 //! the LUT came from a catalog name, [`Colormap::from_colors`], or a registered
@@ -28,7 +28,7 @@
 //! percentiles <low> <high>
 //! editable <true | false>
 //! cursor_color <RRGGBBAA hex>
-//! lut <2048 hex chars — 256 RGBA entries, 8 hex digits each>
+//! lut <hex chars — any non-empty count of RGBA entries, 8 hex digits each>
 //! ```
 //!
 //! `lut` is the only required line (a colormap is its LUT); every other field
@@ -40,7 +40,7 @@
 //! (math/colormap.py:185-196). Unknown keys are ignored for forward
 //! compatibility.
 
-use crate::core::colormap::{Colormap, Normalization};
+use crate::core::colormap::{AutoscaleMode, Colormap, Normalization};
 
 /// Magic + version header of a rsplot colormap-state file.
 const COLORMAP_IO_HEADER: &str = "rsplot-colormap 1";
@@ -72,7 +72,8 @@ impl std::error::Error for ColormapIoError {}
 
 /// Serialize `colormap` to the rsplot colormap-state text format (silx
 /// `Colormap.saveState`). All of rsplot's colormap state — LUT, value range,
-/// normalization, gamma, NaN color, autoscale percentiles, and the editable
+/// normalization, gamma, NaN color, autoscale mode and percentiles, which
+/// bounds autoscale, and the editable
 /// flag — is persisted, so the round-trip is lossless.
 #[must_use]
 pub fn encode_colormap(colormap: &Colormap) -> String {
@@ -86,6 +87,17 @@ pub fn encode_colormap(colormap: &Colormap) -> String {
         "normalization",
         normalization_str(colormap.normalization),
     );
+    push_kv(
+        &mut out,
+        "vmin_auto",
+        if colormap.vmin_auto { "true" } else { "false" },
+    );
+    push_kv(
+        &mut out,
+        "vmax_auto",
+        if colormap.vmax_auto { "true" } else { "false" },
+    );
+    push_kv(&mut out, "autoscale_mode", colormap.autoscale_mode.name());
     push_kv(&mut out, "gamma", &colormap.gamma.to_string());
     push_kv(&mut out, "nan_color", &rgba_to_hex(colormap.nan_color));
     let (low, high) = colormap.autoscale_percentiles;
@@ -135,6 +147,20 @@ pub fn decode_colormap(text: &str) -> Result<Colormap, ColormapIoError> {
                 cm.normalization =
                     parse_normalization(val).ok_or(ColormapIoError::BadValue("normalization"))?
             }
+            "vmin_auto" => {
+                cm.vmin_auto = parse_bool(val).ok_or(ColormapIoError::BadValue("vmin_auto"))?
+            }
+            "vmax_auto" => {
+                cm.vmax_auto = parse_bool(val).ok_or(ColormapIoError::BadValue("vmax_auto"))?
+            }
+            "autoscale_mode" if val == "percentile_1_99" => {
+                cm.autoscale_mode = AutoscaleMode::Percentile;
+                cm.autoscale_percentiles = (1.0, 99.0);
+            }
+            "autoscale_mode" => {
+                cm.autoscale_mode = AutoscaleMode::from_name(val)
+                    .ok_or(ColormapIoError::BadValue("autoscale_mode"))?
+            }
             "gamma" => {
                 cm.gamma = val
                     .parse()
@@ -164,6 +190,20 @@ pub fn decode_colormap(text: &str) -> Result<Colormap, ColormapIoError> {
 
     if !have_lut {
         return Err(ColormapIoError::MissingField("lut"));
+    }
+    // silx `setVRange` / `setGammaNormalizationParameter` raise ValueError on
+    // restore; an autoscaled bound is `None` there and is not checked.
+    if !cm.vmin_auto && !cm.vmin.is_finite() {
+        return Err(ColormapIoError::BadValue("vmin"));
+    }
+    if !cm.vmax_auto && !cm.vmax.is_finite() {
+        return Err(ColormapIoError::BadValue("vmax"));
+    }
+    if !cm.vmin_auto && !cm.vmax_auto && cm.vmin > cm.vmax {
+        return Err(ColormapIoError::BadValue("vmin"));
+    }
+    if cm.gamma < 0.0 || !cm.gamma.is_finite() {
+        return Err(ColormapIoError::BadValue("gamma"));
     }
     Ok(cm)
 }
@@ -257,8 +297,8 @@ fn parse_bool(val: &str) -> Option<bool> {
     }
 }
 
-fn lut_to_hex(lut: &[[u8; 4]; 256]) -> String {
-    let mut s = String::with_capacity(256 * 8);
+fn lut_to_hex(lut: &[[u8; 4]]) -> String {
+    let mut s = String::with_capacity(lut.len() * 8);
     for entry in lut {
         for byte in entry {
             s.push_str(&format!("{byte:02x}"));
@@ -267,27 +307,34 @@ fn lut_to_hex(lut: &[[u8; 4]; 256]) -> String {
     s
 }
 
-fn parse_lut(val: &str) -> Option<[[u8; 4]; 256]> {
-    // 256 entries × 4 bytes × 2 hex digits.
-    if val.len() != 256 * 4 * 2 || !val.is_char_boundary(0) {
+/// Any non-empty whole number of RGBA entries (8 hex digits each); the 256-entry
+/// files written before variable-length LUTs read unchanged.
+fn parse_lut(val: &str) -> Option<Vec<[u8; 4]>> {
+    if val.is_empty() || !val.len().is_multiple_of(8) || !val.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return None;
     }
-    let bytes = val.as_bytes();
-    if !bytes.iter().all(u8::is_ascii_hexdigit) {
-        return None;
-    }
-    let mut lut = [[0u8; 4]; 256];
-    for (i, entry) in lut.iter_mut().enumerate() {
-        for (j, byte) in entry.iter_mut().enumerate() {
-            let off = (i * 4 + j) * 2;
-            *byte = u8::from_str_radix(&val[off..off + 2], 16).ok()?;
-        }
-    }
-    Some(lut)
+    let byte = |off: usize| u8::from_str_radix(&val[off..off + 2], 16).ok();
+    (0..val.len() / 8)
+        .map(|i| {
+            let o = i * 8;
+            Some([byte(o)?, byte(o + 2)?, byte(o + 4)?, byte(o + 6)?])
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn round_trips_a_510_entry_lut_and_reads_old_256_files() {
+        let mut cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        cm.lut = (0..510u32).map(|k| [(k % 256) as u8, 1, 2, 255]).collect();
+        assert_eq!(round_trip(&cm), cm);
+        let old = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
+        assert_eq!(old.lut.len(), 256);
+        assert_eq!(round_trip(&old), old);
+    }
+
     use super::*;
     use crate::core::colormap::ColormapName;
 
@@ -310,6 +357,34 @@ mod tests {
         assert!(cm.set_autoscale_percentiles(2.5, 97.5));
         cm.set_editable(false);
         assert_eq!(round_trip(&cm), cm);
+    }
+
+    /// silx saveState/_toDict persist the autoscale mode and write an
+    /// autoscale bound as `None`; both must survive a round trip.
+    #[test]
+    fn round_trips_autoscale_mode_and_auto_bounds() {
+        let mut cm = Colormap::autoscale(ColormapName::Gray);
+        assert!(cm.set_autoscale_mode(AutoscaleMode::Stddev3));
+        cm.vmax_auto = false;
+        cm.vmax = 5.0;
+        let back = round_trip(&cm);
+        assert_eq!(back.autoscale_mode, AutoscaleMode::Stddev3);
+        assert!(back.vmin_auto && !back.vmax_auto);
+        assert_eq!(back, cm);
+        // A blob without the keys decodes as silx version 1 does: minmax, pinned.
+        let old = encode_colormap(&Colormap::new(ColormapName::Gray, 0.0, 1.0))
+            .lines()
+            .filter(|l| !l.starts_with("autoscale_mode") && !l.starts_with("vmin_auto"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let back = decode_colormap(&old).unwrap();
+        assert_eq!(back.autoscale_mode, AutoscaleMode::MinMax);
+        assert!(!back.vmin_auto);
+        let bad = encode_colormap(&cm).replace("autoscale_mode stddev3", "autoscale_mode nope");
+        assert_eq!(
+            decode_colormap(&bad),
+            Err(ColormapIoError::BadValue("autoscale_mode"))
+        );
     }
 
     #[test]
@@ -378,5 +453,53 @@ mod tests {
             decode_colormap(short_lut),
             Err(ColormapIoError::BadValue("lut"))
         );
+    }
+
+    #[test]
+    fn restore_rejects_what_silx_set_vrange_and_gamma_reject() {
+        let cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        let good = encode_colormap(&cm);
+        let bad = |from: &str, to: &str| decode_colormap(&good.replace(from, to));
+        // setVRange: vmin > vmax, non-finite bound.
+        assert_eq!(
+            bad("vmin 0\n", "vmin 5\n"),
+            Err(ColormapIoError::BadValue("vmin"))
+        );
+        assert_eq!(
+            bad("vmax 1\n", "vmax NaN\n"),
+            Err(ColormapIoError::BadValue("vmax"))
+        );
+        // setGammaNormalizationParameter: negative or non-finite.
+        assert_eq!(
+            bad("gamma 2\n", "gamma -1\n"),
+            Err(ColormapIoError::BadValue("gamma"))
+        );
+        // An autoscaled bound is None in silx: its stored value is not checked.
+        let auto = good
+            .replace("vmin 0\n", "vmin 5\n")
+            .replace("vmin_auto false", "vmin_auto true");
+        assert!(decode_colormap(&auto).is_ok());
+    }
+
+    // silx restoreState -> setAutoscaleMode: the deprecated "percentile_1_99"
+    // of old states means percentile mode with the (1, 99) percentiles
+    // (colors.py:571-579).
+    #[test]
+    fn restores_the_deprecated_percentile_1_99_autoscale_mode() {
+        let mut cm = Colormap::autoscale(ColormapName::Gray);
+        assert!(cm.set_autoscale_mode(AutoscaleMode::Percentile));
+        assert!(cm.set_autoscale_percentiles(5.0, 95.0));
+        let old = encode_colormap(&cm)
+            .replace(
+                "autoscale_mode percentile",
+                "autoscale_mode percentile_1_99",
+            )
+            .lines()
+            .filter(|l| !l.starts_with("percentiles"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let back = decode_colormap(&old).unwrap();
+        assert_eq!(back.autoscale_mode, AutoscaleMode::Percentile);
+        assert_eq!(back.autoscale_percentiles, (1.0, 99.0));
     }
 }

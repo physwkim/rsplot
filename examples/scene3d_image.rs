@@ -12,10 +12,7 @@
 
 use eframe::egui;
 use rsplot::egui::Color32;
-use rsplot::{
-    Colormap, ColormapName, HeightMapData, ImageData3D, ImageRgba3D, Scene3dGeometry, SceneWidget,
-    Vec3,
-};
+use rsplot::{Colormap, ColormapName, HeightMapData, ImageData3D, ImageRgba3D, SceneWidget, Vec3};
 
 const W: usize = 20;
 
@@ -30,37 +27,38 @@ impl ImageApp {
             .as_ref()
             .expect("eframe must use the wgpu renderer");
 
-        let mut geometry = Scene3dGeometry::new();
+        let mut scene = SceneWidget::new(rs, 0);
 
         // A colormapped data image (Gaussian), flat at z = 0, to the left.
-        ImageData3D::new()
-            .with_data(&gaussian(), W, W)
-            .with_colormap(Colormap::new(ColormapName::Viridis, 0.0, 1.0))
-            .with_origin([-24.0, 0.0, 0.0])
-            .append_to(&mut geometry);
+        scene.add_item(
+            ImageData3D::new()
+                .with_data(&gaussian(), W, W)
+                .with_colormap(Colormap::new(ColormapName::Viridis, 0.0, 1.0))
+                .with_origin([-24.0, 0.0, 0.0]),
+        );
 
         // An RGBA image (colour gradient), flat at z = 0, to the right.
-        ImageRgba3D::new()
-            .with_data(&gradient(), W, W)
-            .with_origin([24.0, 0.0, 0.0])
-            .append_to(&mut geometry);
+        scene.add_item(
+            ImageRgba3D::new()
+                .with_data(&gradient(), W, W)
+                .with_origin([24.0, 0.0, 0.0]),
+        );
 
         // The same Gaussian as a height-map surface, coloured by height (magma),
         // in the centre at its natural grid coordinates.
         let bump: Vec<f32> = gaussian().iter().map(|&v| 6.0 * v as f32).collect();
         let bump64: Vec<f64> = bump.iter().map(|&h| h as f64).collect();
-        HeightMapData::new()
-            .with_data(&bump, W, W)
-            .with_colormapped_data(&bump64, W, W)
-            .with_colormap(Colormap::new(ColormapName::Magma, 0.0, 6.0))
-            .append_to(&mut geometry);
+        scene.add_item(
+            HeightMapData::new()
+                .with_data(&bump, W, W)
+                .with_colormapped_data(&bump64, W, W)
+                .with_colormap(Colormap::new(ColormapName::Magma, 0.0, 6.0)),
+        );
 
-        let mut scene = SceneWidget::new(rs, 0);
         scene.set_bounds(
             rs,
             (Vec3::new(-24.0, 0.0, 0.0), Vec3::new(44.0, W as f32, 6.0)),
         );
-        scene.set_geometry(rs, geometry);
         Self { scene }
     }
 }

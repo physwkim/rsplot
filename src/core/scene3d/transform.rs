@@ -50,6 +50,10 @@ pub struct Item3DTransform {
     /// The 3×3 part of silx `setMatrix` (`core.py:459-473`), row-major.
     matrix3: [[f32; 3]; 3],
     scale: Vec3,
+    /// Scale applied after the whole stack. Not part of silx `DataItem3D`:
+    /// it is `ScalarFieldView._outerScale`, which scales the scene node
+    /// holding the data group and the axes (`ScalarFieldView.py:884-886`).
+    outer_scale: Vec3,
 }
 
 const MATRIX3_IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -63,6 +67,7 @@ impl Default for Item3DTransform {
             rotation_center: [RotationCenter::default(); 3],
             matrix3: MATRIX3_IDENTITY,
             scale: Vec3::new(1.0, 1.0, 1.0),
+            outer_scale: Vec3::new(1.0, 1.0, 1.0),
         }
     }
 }
@@ -88,6 +93,17 @@ impl Item3DTransform {
     /// The scale set by [`set_scale`](Self::set_scale) (silx `getScale`).
     pub fn scale(&self) -> Vec3 {
         self.scale
+    }
+
+    /// Set the scale applied after the whole stack (silx
+    /// `ScalarFieldView.setOuterScale`).
+    pub fn set_outer_scale(&mut self, sx: f32, sy: f32, sz: f32) {
+        self.outer_scale = Vec3::new(sx, sy, sz);
+    }
+
+    /// The scale set by [`set_outer_scale`](Self::set_outer_scale).
+    pub fn outer_scale(&self) -> Vec3 {
+        self.outer_scale
     }
 
     /// Set the translation of the item's origin in the scene (silx
@@ -186,7 +202,9 @@ impl Item3DTransform {
         let c = self.resolve_rotation_center(data_bounds);
         let t = self.translation;
         let a = self.rotation_axis;
-        mat4_translate(t.x, t.y, t.z)
+        let o = self.outer_scale;
+        mat4_scale(o.x, o.y, o.z)
+            * mat4_translate(t.x, t.y, t.z)
             * mat4_translate(c.x, c.y, c.z)
             * mat4_rotate(self.rotation_angle_deg.to_radians(), a.x, a.y, a.z)
             * mat4_translate(-c.x, -c.y, -c.z)
@@ -205,7 +223,7 @@ impl Item3DTransform {
     }
 }
 
-/// The axis-aligned bounding box of `(min, max)`'s eight corners mapped
+/// through `m`, with the perspective divide (silx `Transform.transformBounds`).
 /// through `m` (silx `Transform.transformBounds`).
 pub fn transform_aabb(m: &Mat4, (mn, mx): (Vec3, Vec3)) -> (Vec3, Vec3) {
     let mut lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
@@ -220,7 +238,7 @@ pub fn transform_aabb(m: &Mat4, (mn, mx): (Vec3, Vec3)) -> (Vec3, Vec3) {
         Vec3::new(mn.x, mx.y, mx.z),
         Vec3::new(mx.x, mx.y, mx.z),
     ] {
-        let p = m.transform_point(corner, false);
+        let p = m.transform_point(corner, true);
         lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
         hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
     }
@@ -241,6 +259,19 @@ mod tests {
         assert!(t.is_identity());
         let p = Vec3::new(1.5, -2.0, 3.0);
         assert!(close(t.composed_matrix(None).transform_point(p, false), p));
+    }
+
+    #[test]
+    fn outer_scale_applies_after_the_translation() {
+        let mut t = Item3DTransform::new();
+        t.set_translation(10.0, 0.0, 0.0);
+        t.set_outer_scale(2.0, 3.0, 4.0);
+        assert!(!t.is_identity());
+        let m = t.composed_matrix(None);
+        assert!(close(
+            m.transform_point(Vec3::new(1.0, 1.0, 1.0), false),
+            Vec3::new(22.0, 3.0, 4.0)
+        ));
     }
 
     #[test]
@@ -350,5 +381,27 @@ mod tests {
         let raw = (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0));
         assert_eq!(id.transform_bounds(Some(raw)), Some(raw));
         assert_eq!(id.transform_bounds(None), None);
+    }
+
+    #[test]
+    fn transform_aabb_divides_by_w_like_silx_transform_bounds() {
+        use crate::core::scene3d::mat4::{mat4_look_at_dir, mat4_perspective};
+        // silx Transform.transformBounds on perspective * lookAtDir (values
+        // from silx run headless); the corners go through the perspective divide.
+        let m = mat4_perspective(35.0, 640.0, 480.0, 0.5, 40.0)
+            * mat4_look_at_dir(
+                Vec3::new(1.0, 2.0, -8.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            );
+        let (lo, hi) = transform_aabb(&m, (Vec3::new(-1.0, -2.0, 0.0), Vec3::new(1.0, 2.0, 3.0)));
+        let (lo, hi) = (lo.to_array(), hi.to_array());
+        for (got, want) in lo
+            .iter()
+            .chain(&hi)
+            .zip([0.0, -1.5858, 0.89873, 0.59467, 0.0, 0.93326])
+        {
+            assert!((got - want).abs() < 1e-3, "{lo:?} {hi:?}");
+        }
     }
 }

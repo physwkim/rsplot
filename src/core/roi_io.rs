@@ -31,7 +31,7 @@
 
 use egui::Color32;
 
-use crate::core::roi::{ManagedRoi, Roi, RoiLineStyle};
+use crate::core::roi::{ArcGeometry, ManagedRoi, Roi, RoiLineStyle};
 
 /// Magic + version header of a rsplot ROI file.
 const ROI_IO_HEADER: &str = "rsplot-roi 1";
@@ -238,13 +238,13 @@ fn roi_type_and_geom(roi: &Roi) -> (&'static str, Vec<f64>) {
             "ellipse",
             vec![center.0, center.1, radii.0, radii.1, *orientation],
         ),
-        Roi::Arc {
+        Roi::Arc(ArcGeometry::Circle {
             center,
             radius,
             weight,
             start_angle,
             end_angle,
-        } => (
+        }) => (
             "arc",
             // Store silx's (radius, weight) — lossless even when the reported
             // inner radius clamps to 0, unlike (inner, outer) (R2-15).
@@ -257,6 +257,9 @@ fn roi_type_and_geom(roi: &Roi) -> (&'static str, Vec<f64>) {
                 *end_angle,
             ],
         ),
+        Roi::Arc(ArcGeometry::Rect { start, end, weight }) => {
+            ("arc_rect", vec![start.0, start.1, end.0, end.1, *weight])
+        }
         Roi::Band { begin, end, width } => ("band", vec![begin.0, begin.1, end.0, end.1, *width]),
     }
 }
@@ -337,13 +340,21 @@ fn roi_from_type_and_geom(type_name: &str, g: &[f64]) -> Result<Roi, RoiIoError>
         }
         "arc" => {
             need(6)?;
-            Roi::Arc {
+            Roi::Arc(ArcGeometry::Circle {
                 center: (g[0], g[1]),
                 radius: g[2],
                 weight: g[3],
                 start_angle: g[4],
                 end_angle: g[5],
-            }
+            })
+        }
+        "arc_rect" => {
+            need(5)?;
+            Roi::Arc(ArcGeometry::Rect {
+                start: (g[0], g[1]),
+                end: (g[2], g[3]),
+                weight: g[4],
+            })
         }
         "band" => {
             need(5)?;
@@ -472,13 +483,18 @@ mod tests {
                 radii: (2.0, 3.0),
                 orientation: PI / 4.0,
             }),
-            ManagedRoi::new(Roi::Arc {
+            ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
                 center: (0.0, 0.0),
                 radius: 1.5,
                 weight: 1.0,
                 start_angle: 0.0,
                 end_angle: PI,
-            }),
+            })),
+            ManagedRoi::new(Roi::Arc(ArcGeometry::Rect {
+                start: (-1.0, 2.0),
+                end: (3.0, 4.0),
+                weight: 0.5,
+            })),
             ManagedRoi::new(Roi::Band {
                 begin: (0.0, 0.0),
                 end: (4.0, 0.0),

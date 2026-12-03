@@ -68,7 +68,8 @@ impl eframe::App for SyncAxesApp {
         {
             let [a, b, c, d] = &mut self.plots;
             self.sync
-                .sync(&mut [a.plot_mut(), b.plot_mut(), c.plot_mut(), d.plot_mut()]);
+                .sync(&mut [a.plot_mut(), b.plot_mut(), c.plot_mut(), d.plot_mut()])
+                .expect("limits-only sync cannot fail");
         }
 
         let half = ui.available_size() * egui::vec2(0.5, 0.5);
@@ -100,6 +101,10 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(SyncAxesApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(SyncAxesApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

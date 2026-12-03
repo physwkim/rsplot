@@ -7,13 +7,64 @@
 //! flag chooses between the data layer and a separate overlay layer
 //! (items/shape.py:54-73); [`Shape::is_overlay`] models it and the widget runs
 //! two `draw_shapes` passes: non-overlay shapes in the base data layer (under
-//! the overlay items), overlay shapes (the default) on top of the chrome like an
+//! the overlay items; the default), overlay shapes on top of the chrome like an
 //! ROI (`doc/design.md` §8).
 
 use egui::{Color32, Pos2};
 
 use crate::core::items::LineStyle;
 use crate::core::transform::Transform;
+
+/// Stacking key of an overlay item (silx `getItemsFromBackToFront`: z, then
+/// insertion order).
+///
+/// `Plot` stamps the insertion order when the item is added
+/// (`Plot::add_shape` and friends), from one counter shared by every kind, so
+/// shapes, lines, markers and ROIs stack in one list. It is stacking identity,
+/// not value: all keys compare equal, so `==` on items ignores it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrawSeq {
+    z: f32,
+    order: u64,
+}
+
+impl DrawSeq {
+    pub(crate) fn stamped(order: u64) -> Self {
+        Self { z: 0.0, order }
+    }
+
+    /// The item's position in insertion order.
+    pub fn order(self) -> u64 {
+        self.order
+    }
+
+    /// The silx z value (draw layer); higher draws later.
+    pub fn z(self) -> f32 {
+        self.z
+    }
+
+    pub(crate) fn with_z(mut self, z: f32) -> Self {
+        self.z = z;
+        self
+    }
+
+    pub(crate) fn set_z(&mut self, z: f32) {
+        self.z = z;
+    }
+
+    /// Back-to-front comparison: z, then insertion order.
+    pub fn cmp_stack(self, other: Self) -> std::cmp::Ordering {
+        self.z
+            .total_cmp(&other.z)
+            .then(self.order.cmp(&other.order))
+    }
+}
+
+impl PartialEq for DrawSeq {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 /// The geometry a [`Shape`] draws (silx `addShape` `shape`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,11 +84,10 @@ pub enum ShapeKind {
 
 /// A shape drawn over the data area (silx `BackendBase.addShape`).
 ///
-/// `fill` is honored for [`ShapeKind::Polygon`] / [`ShapeKind::Rectangle`].
-/// Concave polygons fill correctly: the widget chrome fills the polygon's
-/// ear-clipping triangulation ([`triangulate_simple_polygon`]) as a mesh rather
-/// than using egui's convex-only `Shape::convex_polygon`, matching silx's
-/// matplotlib / pygfx backends. The outline (and all line kinds) honor
+/// `fill` is honored for [`ShapeKind::Polygon`] / [`ShapeKind::Rectangle`] and
+/// draws silx's OpenGL hatch (1-px diagonal lines every 20 px inside the
+/// outline), not a solid fill. Concave polygons hatch correctly (the lines are
+/// cut at the outline's edge crossings). The outline (and all line kinds) honor
 /// `line_style` / `line_width`, with `gap_color` filling dash gaps (silx
 /// `gapcolor`).
 #[derive(Clone, Debug, PartialEq)]
@@ -64,13 +114,12 @@ pub struct Shape {
     /// `_OverlayItem.isOverlay` / `setOverlay`, `shape.py:54-73`).
     ///
     /// Honored by the renderer's two-pass split: `true` draws in the overlay
-    /// layer on top of the chrome (like an ROI), `false` in the base data layer
-    /// under the overlay items (ROIs, markers, crosshair). Defaults to `true`
-    /// (the port's historical behavior); silx's `_OverlayItem` defaults to
-    /// `False`, but rsplot's shape constructors are used as on-top annotations,
-    /// so the default is kept and callers opt into the data layer via
-    /// [`Shape::with_overlay`].
+    /// layer on top of the chrome (like an ROI), `false` (the default, as silx)
+    /// in the base data layer under the overlay items (ROIs, markers,
+    /// crosshair).
     pub is_overlay: bool,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl Shape {
@@ -116,12 +165,13 @@ impl Shape {
             kind,
             x,
             y,
-            color: Color32::WHITE,
+            color: Color32::BLACK,
             fill: false,
             line_style: LineStyle::Solid,
             line_width: 1.0,
             gap_color: None,
-            is_overlay: true,
+            is_overlay: false,
+            seq: DrawSeq::default(),
         }
     }
 
@@ -203,10 +253,10 @@ impl Shape {
 pub struct Line {
     /// Line slope (silx `slope`). Non-finite (`inf` / `NaN`) means a vertical
     /// line `x = intercept`.
-    pub slope: f64,
+    slope: f64,
     /// Line intercept (silx `intercept`). For a sloped line it is the y-intercept;
     /// for a vertical line it is the x position. silx asserts this is finite.
-    pub intercept: f64,
+    intercept: f64,
     /// Line color (silx `color`).
     pub color: Color32,
     /// Outline stroke style (silx `linestyle`).
@@ -216,8 +266,10 @@ pub struct Line {
     /// Second color filling dash gaps (silx `gapcolor`); `None` leaves them empty.
     pub gap_color: Option<Color32>,
     /// Whether the line draws in the overlay pass (silx `Line` is an
-    /// `_OverlayItem`; matches [`Shape::is_overlay`], defaulting to `true`).
+    /// `_OverlayItem`; matches [`Shape::is_overlay`], defaulting to `false`).
     pub is_overlay: bool,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl Line {
@@ -229,12 +281,45 @@ impl Line {
         Self {
             slope,
             intercept,
-            color: Color32::WHITE,
+            color: Color32::BLACK,
             line_style: LineStyle::Solid,
             line_width: 1.0,
             gap_color: None,
-            is_overlay: true,
+            is_overlay: false,
+            seq: DrawSeq::default(),
         }
+    }
+
+    /// Line slope (silx `getSlope`); non-finite for a vertical line.
+    pub fn slope(&self) -> f64 {
+        self.slope
+    }
+
+    /// Line intercept (silx `getIntercept`).
+    pub fn intercept(&self) -> f64 {
+        self.intercept
+    }
+
+    /// Set the slope (silx `setSlope`).
+    pub fn set_slope(&mut self, slope: f64) {
+        self.slope = slope;
+    }
+
+    /// Set the intercept (silx `setIntercept`). Panics if it is not finite,
+    /// like [`Line::new`].
+    pub fn set_intercept(&mut self, intercept: f64) {
+        assert!(intercept.is_finite(), "Line intercept must be finite");
+        self.intercept = intercept;
+    }
+
+    /// Set slope and intercept from two `(x, y)` points (silx
+    /// `setSlopeInterceptFromPoints`).
+    pub fn set_slope_intercept_from_points(&mut self, point0: (f64, f64), point1: (f64, f64)) {
+        let Self {
+            slope, intercept, ..
+        } = Self::from_points(point0, point1);
+        self.slope = slope;
+        self.intercept = intercept;
     }
 
     /// A line through two `(x, y)` points (silx `setSlopeInterceptFromPoints`,
@@ -455,7 +540,7 @@ mod tests {
     fn constructors_set_kind_and_defaults() {
         let p = Shape::polygon(vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 0.0]);
         assert_eq!(p.kind, ShapeKind::Polygon);
-        assert_eq!(p.color, Color32::WHITE);
+        assert_eq!(p.color, Color32::BLACK);
         assert!(!p.fill);
         assert_eq!(p.line_style, LineStyle::Solid);
         assert_eq!(p.line_width, 1.0);
@@ -501,12 +586,11 @@ mod tests {
     }
 
     #[test]
-    fn overlay_defaults_true_and_builder_toggles() {
-        // Default is the port's current behavior: shapes draw in the overlay pass.
-        assert!(Shape::rectangle(0.0, 0.0, 1.0, 1.0).is_overlay);
+    fn overlay_defaults_false_and_builder_toggles() {
+        assert!(!Shape::rectangle(0.0, 0.0, 1.0, 1.0).is_overlay);
         // The builder can opt out (silx setOverlay(False)).
-        let s = Shape::rectangle(0.0, 0.0, 1.0, 1.0).with_overlay(false);
-        assert!(!s.is_overlay);
+        let s = Shape::rectangle(0.0, 0.0, 1.0, 1.0).with_overlay(true);
+        assert!(s.is_overlay);
     }
 
     #[test]
@@ -548,10 +632,10 @@ mod tests {
         let l = Line::new(2.0, 1.0);
         assert_eq!(l.slope, 2.0);
         assert_eq!(l.intercept, 1.0);
-        assert_eq!(l.color, Color32::WHITE);
+        assert_eq!(l.color, Color32::BLACK);
         assert_eq!(l.line_style, LineStyle::Solid);
-        assert!(l.is_overlay);
-        assert!(!Line::new(0.0, 0.0).with_overlay(false).is_overlay);
+        assert!(!l.is_overlay);
+        assert!(Line::new(0.0, 0.0).with_overlay(true).is_overlay);
     }
 
     #[test]

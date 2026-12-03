@@ -30,6 +30,9 @@
 //!
 //! [`format_tick`] mirrors `bestFormatString` + `strftime` for a single tick.
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
 use crate::core::ticklayout::nice_num_generic;
 
 // Constants mirror silx dtime_ticklayout.py:49-54.
@@ -119,11 +122,39 @@ impl TimeZone {
         tzdb::tz_by_name(name).map(TimeZone::Named)
     }
 
-    /// The system's local time zone as a [`TimeZone::Named`] (silx
-    /// `setTimeZone(None)`, "interpret as local time"). Returns `None` if the
-    /// local zone cannot be determined.
+    /// The local time zone (silx `setTimeZone(None)`, "interpret as local
+    /// time"), chosen as the C `localtime` behind silx's
+    /// `datetime.fromtimestamp` chooses it (_PlotAxis.py:482): the `TZ`
+    /// environment variable if set, else the system's zone. Returns `None` if
+    /// neither names a zone.
     pub fn local() -> Option<TimeZone> {
-        tzdb::local_tz().map(TimeZone::Named)
+        match std::env::var_os("TZ") {
+            Some(tz) => TimeZone::from_tz_value(tz.to_str()?),
+            None => tzdb::local_tz().map(TimeZone::Named),
+        }
+    }
+
+    /// The zone a `TZ` value stands for: empty is UTC; otherwise a zone name,
+    /// optionally after `:`, a TZif file path or a POSIX rule.
+    fn from_tz_value(value: &str) -> Option<TimeZone> {
+        if value.is_empty() {
+            return Some(TimeZone::Utc);
+        }
+        if let Some(zone) = TimeZone::named(value.strip_prefix(':').unwrap_or(value)) {
+            return Some(zone);
+        }
+        // A zone read from a file or a rule is kept for the process lifetime,
+        // once per value, so that TimeZone stays Copy.
+        static READ: Mutex<BTreeMap<String, tz::TimeZoneRef<'static>>> =
+            Mutex::new(BTreeMap::new());
+        let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(zone) = read.get(value) {
+            return Some(TimeZone::Named(*zone));
+        }
+        let zone: &'static tz::TimeZone =
+            Box::leak(Box::new(tz::TimeZone::from_posix_tz(value).ok()?));
+        read.insert(value.to_owned(), zone.as_ref());
+        Some(TimeZone::Named(zone.as_ref()))
     }
 
     /// The UTC offset in seconds (east positive) that applies at the given UTC
@@ -283,6 +314,35 @@ impl DateTime {
         secs as f64 + self.microsecond as f64 / MICROSECONDS_PER_SECOND
     }
 
+    /// Exact microseconds since the epoch (Python `datetime` arithmetic is on
+    /// integer microseconds; `f64` epochs near 1.7e9 only resolve ~0.2 µs).
+    fn to_epoch_micros(self) -> i64 {
+        let days = days_from_civil(self.year, self.month, self.day);
+        let secs = days * (SECONDS_PER_DAY as i64)
+            + self.hour as i64 * 3600
+            + self.minute as i64 * 60
+            + self.second as i64;
+        secs * 1_000_000 + self.microsecond as i64
+    }
+
+    /// Inverse of [`Self::to_epoch_micros`].
+    fn from_epoch_micros(micros: i64) -> Self {
+        let whole = micros.div_euclid(1_000_000);
+        let microsecond = micros.rem_euclid(1_000_000) as u32;
+        let days = whole.div_euclid(SECONDS_PER_DAY as i64);
+        let sod = whole.rem_euclid(SECONDS_PER_DAY as i64);
+        let (year, month, day) = civil_from_days(days);
+        Self {
+            year,
+            month,
+            day,
+            hour: (sod / 3600) as u32,
+            minute: ((sod % 3600) / 60) as u32,
+            second: (sod % 60) as u32,
+            microsecond,
+        }
+    }
+
     /// Decompose an epoch-seconds timestamp into the wall-clock civil
     /// components of `tz` — silx `datetime.fromtimestamp(epoch, tz=...)`.
     ///
@@ -427,7 +487,9 @@ impl DateTime {
 
     /// Add a (possibly fractional) number of seconds via the epoch round-trip.
     fn add_seconds(self, seconds: f64) -> Self {
-        DateTime::from_epoch_seconds(self.to_epoch_seconds() + seconds)
+        DateTime::from_epoch_micros(
+            self.to_epoch_micros() + (seconds * MICROSECONDS_PER_SECOND).round() as i64,
+        )
     }
 }
 
@@ -475,8 +537,8 @@ pub fn best_unit(duration_seconds: f64) -> (f64, DtUnit) {
 ///
 /// Returns `(start, spacing, unit)`. `n_ticks` is the target tick count.
 fn find_start_date(d_min: DateTime, d_max: DateTime, n_ticks: usize) -> (DateTime, f64, DtUnit) {
-    let min_epoch = d_min.to_epoch_seconds();
-    let max_epoch = d_max.to_epoch_seconds();
+    let min_epoch = d_min.to_epoch_micros();
+    let max_epoch = d_max.to_epoch_micros();
     debug_assert!(max_epoch >= min_epoch, "d_min should come before d_max");
 
     if min_epoch == max_epoch {
@@ -484,7 +546,7 @@ fn find_start_date(d_min: DateTime, d_max: DateTime, n_ticks: usize) -> (DateTim
         return (d_min, 1.0, DtUnit::MicroSeconds);
     }
 
-    let length_sec = max_epoch - min_epoch;
+    let length_sec = (max_epoch - min_epoch) as f64 / MICROSECONDS_PER_SECOND;
     let (length, unit) = best_unit(length_sec);
     let nice_length = nice_date_time_element(length, unit, false);
     let nice_spacing = nice_date_time_element(nice_length / n_ticks as f64, unit, true);
@@ -528,17 +590,17 @@ fn date_range(
         step
     };
 
-    let max_epoch = d_max.to_epoch_seconds();
+    let max_epoch = d_max.to_epoch_micros();
     let mut out = Vec::new();
     let mut dt = d_min;
     // Bound the loop defensively: even a degenerate step cannot exceed the
     // theoretical tick count by much; cap to avoid an infinite loop if the
     // arithmetic ever fails to advance.
     let mut guard = 0usize;
-    while dt.to_epoch_seconds() < max_epoch {
+    while dt.to_epoch_micros() < max_epoch {
         out.push(dt);
         let next = dt.add_value(step, unit);
-        if next.to_epoch_seconds() <= dt.to_epoch_seconds() {
+        if next.to_epoch_micros() <= dt.to_epoch_micros() {
             // No forward progress (out of representable range / zero step):
             // stop to stay total.
             dt = next;
@@ -602,7 +664,8 @@ pub fn calc_ticks_adaptive_tz(
     tick_density: f64,
     tz: TimeZone,
 ) -> (Vec<f64>, f64, DtUnit) {
-    let n = (tick_density * axis_length).round() as i64;
+    // Python `int(round(x))`: ties to even.
+    let n = (tick_density * axis_length).round_ties_even() as i64;
     let n = n.max(2) as usize;
     calc_ticks_tz(min, max, n, tz)
 }
@@ -758,6 +821,148 @@ pub fn format_ticks_tz(ticks: &[f64], spacing: f64, unit: DtUnit, tz: TimeZone) 
 
 #[cfg(test)]
 mod tests {
+    /// `calcTicks` + `formatDatetimes` (UTC) reference values from silx.
+    #[test]
+    fn calc_ticks_matches_silx_reference_cases() {
+        use DtUnit::*;
+        struct Case {
+            range: (f64, f64),
+            n: usize,
+            spacing: f64,
+            unit: DtUnit,
+            count: usize,
+            ticks: (f64, f64, f64),
+            labels: (&'static str, &'static str),
+        }
+        let c = |min, max, n, spacing, unit, count, t0, t1, tl, l0, l1| Case {
+            range: (min, max),
+            n,
+            spacing,
+            unit,
+            count,
+            ticks: (t0, t1, tl),
+            labels: (l0, l1),
+        };
+        let cases = [
+            c(
+                0.0, 60.0, 5, 10.0, Seconds, 7, 0.0, 10.0, 60.0, "00:00:00", "00:00:10",
+            ),
+            c(
+                0.0, 18000.0, 5, 1.0, Hours, 6, 0.0, 3600.0, 18000.0, "00:00", "01:00",
+            ),
+            c(
+                1.6e9,
+                1600259200.0,
+                6,
+                0.5,
+                Days,
+                9,
+                1599955200.0,
+                1599998400.0,
+                1600300800.0,
+                "00:00",
+                "12:00",
+            ),
+            c(
+                1.6e9,
+                1617280000.0,
+                7,
+                2.0,
+                Months,
+                5,
+                1598918400.0,
+                1604188800.0,
+                1619827200.0,
+                "2020-09",
+                "2020-11",
+            ),
+            c(
+                1.6e9,
+                1726144000.0,
+                5,
+                1.0,
+                Years,
+                6,
+                1577836800.0,
+                1609459200.0,
+                1735689600.0,
+                "2020",
+                "2021",
+            ),
+            c(
+                1.6e9,
+                1600000000.5,
+                5,
+                100000.0,
+                MicroSeconds,
+                6,
+                1.6e9,
+                1600000000.1,
+                1600000000.5,
+                "40.0",
+                "40.1",
+            ),
+            c(
+                1.6e9,
+                1600000002.0,
+                4,
+                500000.0,
+                MicroSeconds,
+                5,
+                1.6e9,
+                1600000000.5,
+                1600000002.0,
+                "40.0",
+                "40.5",
+            ),
+            c(
+                0.0,
+                1892160000.0,
+                8,
+                10.0,
+                Years,
+                7,
+                0.0,
+                315532800.0,
+                1893456000.0,
+                "1970",
+                "1980",
+            ),
+            c(
+                1.6e9,
+                1603456000.0,
+                4,
+                14.0,
+                Days,
+                5,
+                1598918400.0,
+                1600128000.0,
+                1603756800.0,
+                "2020-09-01",
+                "2020-09-15",
+            ),
+        ];
+        for Case {
+            range: (min, max),
+            n,
+            spacing: sp,
+            unit,
+            count,
+            ticks: (t0, t1, tl),
+            labels: (l0, l1),
+        } in cases
+        {
+            let (ticks, spacing, u) = calc_ticks(min, max, n);
+            let ctx = format!("{min} {max} {n}");
+            assert_eq!((spacing, u, ticks.len()), (sp, unit, count), "{ctx}");
+            assert!((ticks[0] - t0).abs() < 1e-6, "{ctx}");
+            assert!((ticks[1] - t1).abs() < 1e-6, "{ctx}");
+            assert!((ticks[count - 1] - tl).abs() < 1e-6, "{ctx}");
+            let labels = format_ticks(&ticks, spacing, u);
+            assert_eq!((labels[0].as_str(), labels[1].as_str()), (l0, l1), "{ctx}");
+        }
+    }
+
     use super::*;
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
@@ -1121,5 +1326,82 @@ mod tests {
         // a different set of positions (their wall clock is 15:00 the prior day).
         let (utc_ticks, _, _) = calc_ticks_tz(min, max, 5, TimeZone::Utc);
         assert_ne!(ticks, utc_ticks);
+    }
+
+    #[test]
+    fn calc_ticks_adaptive_rounds_half_to_even_like_python_round() {
+        // density * length = 2.5 -> Python `round(2.5)` = 2 ticks, not 3.
+        let min = DateTime::from_civil(2021, 1, 1, 0, 0, 0, 0).to_epoch_seconds();
+        let max = DateTime::from_civil(2021, 1, 11, 0, 0, 0, 0).to_epoch_seconds();
+        assert_ne!(calc_ticks(min, max, 2), calc_ticks(min, max, 3));
+        assert_eq!(
+            calc_ticks_adaptive(min, max, 5.0, 0.5),
+            calc_ticks(min, max, 2)
+        );
+        // 3.5 -> 4.
+        assert_eq!(
+            calc_ticks_adaptive(min, max, 7.0, 0.5),
+            calc_ticks(min, max, 4)
+        );
+    }
+
+    #[test]
+    fn microsecond_ranges_use_the_exact_integer_delta_like_timedelta() {
+        // silx `(dMax - dMin).total_seconds()` is an exact microsecond count;
+        // the difference of two ~1.7e9 f64 epochs is off by ~2e-7 s, which
+        // moved 3000 µs to a different nice length. Values from silx
+        // `calcTicks` on the same datetimes.
+        let base = 1.7e9;
+        let (t, spacing, unit) = calc_ticks(base, base + 0.003, 2);
+        assert_eq!((spacing, unit), (1000.0, DtUnit::MicroSeconds));
+        let micros: Vec<i64> = t
+            .iter()
+            .map(|v| ((v - base) * 1e6).round() as i64)
+            .collect();
+        assert_eq!(micros, [0, 1000, 2000, 3000]);
+        let (t, spacing, _) = calc_ticks(base, base + 0.003, 5);
+        assert_eq!(spacing, 500.0);
+        assert_eq!(t.len(), 7);
+    }
+
+    #[test]
+    fn local_zone_follows_the_tz_variable() {
+        // The environment of a running test process must not be written, so
+        // each value is read back by a child of this test.
+        const WANT: &str = "RSPLOT_TEST_TZ_OFFSET";
+        // 2023-07-01T00:00:00Z.
+        const SUMMER: f64 = 1_688_169_600.0;
+        let offset = || match TimeZone::local() {
+            Some(zone) => zone.offset_at(SUMMER).to_string(),
+            None => "none".into(),
+        };
+        if let Ok(want) = std::env::var(WANT) {
+            assert_eq!(offset(), want, "TZ={:?}", std::env::var("TZ"));
+            return;
+        }
+        for (tz, want) in [
+            ("", "0"),
+            ("Asia/Kolkata", "19800"),
+            (":Asia/Kolkata", "19800"),
+            ("/usr/share/zoneinfo/Asia/Kolkata", "19800"),
+            ("XYZ-9", "32400"),
+            ("CET-1CEST,M3.5.0,M10.5.0/3", "7200"),
+            ("No/Such_Zone", "none"),
+        ] {
+            if tz.starts_with('/') && !std::path::Path::new(tz).exists() {
+                continue;
+            }
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "core::dtime_ticks::tests::local_zone_follows_the_tz_variable",
+                ])
+                .env("TZ", tz)
+                .env(WANT, want)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(out.contains("1 passed"), "TZ={tz:?}: {out}");
+        }
     }
 }

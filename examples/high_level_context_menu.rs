@@ -62,7 +62,7 @@ impl eframe::App for ContextMenuApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let status = self.status.clone();
             self.plot.show_toolbar_with(ui, |ui, _plot| {
-                ui.label(status);
+                ui.label(&status);
             });
             // The closure only renders entries and signals the choices; the
             // owner applies them after `show` returns (it cannot borrow
@@ -99,6 +99,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "rsplot - high-level context menu",
         options,
-        Box::new(|cc| Ok(Box::new(ContextMenuApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(ContextMenuApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

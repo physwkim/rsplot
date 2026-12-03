@@ -13,7 +13,7 @@
 struct Params {
     ortho: mat4x4<f32>,
     rect: vec4<f32>,           // data-space extent: (x0, y0, x1, y1)
-    axis_log: vec2<f32>,       // 1.0 if that axis is log10, else 0.0
+    axis_scale: vec2<u32>, // per axis: 0 linear, 1 log10, 2 asinh
     alpha: f32,
     cmap_min: f32,             // normalization transform of vmin
     cmap_one_over_range: f32,  // 1 / (norm(vmax) - norm(vmin)), or 0 if degenerate
@@ -25,19 +25,14 @@ struct Params {
     // u32s above end at 116); the Rust ImageParams adds explicit padding to match.
     nan_color: vec4<f32>,      // RGBA for non-finite samples (silx nan_color),
                                // in the target's encoding like the LUT texels
+    tie_shift_px: f32,         // GL_TIE_SHIFT in physical pixels
 };
 
 // 1 / ln(10), to turn the natural log into log10.
 const INV_LN10: f32 = 0.4342944819032518;
 
-// Map a data coordinate to the affine (transformed) space the ortho matrix
-// expects: identity for a linear axis, log10 for a log axis. Must match
-// core::transform::Axis::norm so chrome and shader agree (doc/design.md §4).
 fn apply_scale(p: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(
-        select(p.x, log(p.x) * INV_LN10, params.axis_log.x > 0.5),
-        select(p.y, log(p.y) * INV_LN10, params.axis_log.y > 0.5),
-    );
+    return axis_apply(p, params.axis_scale);
 }
 
 @group(0) @binding(0) var<storage, read> params: Params;
@@ -54,6 +49,7 @@ fn apply_scale(p: vec2<f32>) -> vec2<f32> {
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) scaled: vec2<f32>, // the vertex position in axis-scale space
 };
 
 @vertex
@@ -73,9 +69,9 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let dx = mix(params.rect.x, params.rect.z, t.x);
     let dy = mix(params.rect.y, params.rect.w, t.y);
 
-    // Note: log axes warp only the quad corners here; texels interpolate
-    // linearly across the quad, so an image under a log axis is corner-correct
-    // but interior-distorted (doc/design.md §12·§13 A3 limitation).
+    // Only the quad corners are warped here; the fragment shader undoes the
+    // scale on the interpolated position (`scaled_uv`, silx fragTransform), so
+    // the texels follow the axis scale in the interior too.
     let eff = apply_scale(vec2<f32>(dx, dy));
 
     var out: VsOut;
@@ -83,7 +79,22 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     // uv.y = 0 at the bottom vertex, so texture row 0 (data[0]) is at the
     // bottom: y increases upward (matplotlib origin='lower' / silx convention).
     out.uv = t;
+    out.scaled = eff;
     return out;
+}
+
+// Texture coordinate of a fragment: `uv` on a linear axis; on a non-linear axis
+// the interpolated scaled position is reverted to data space and located in the
+// image rect (silx GLPlotImage non_linear fragTransform).
+//
+// The GL tie shift moves the quad's coverage down; the texels are those under
+// the unshifted fragment, one `tie_shift_px` further down.
+fn scaled_uv(in: VsOut) -> vec2<f32> {
+    let scaled = in.scaled + dpdy(in.scaled) * params.tie_shift_px;
+    let linear_uv = in.uv + dpdy(in.uv) * params.tie_shift_px;
+    let pos = axis_revert(scaled, params.axis_scale);
+    let uv = (pos - params.rect.xy) / (params.rect.zw - params.rect.xy);
+    return select(linear_uv, uv, params.axis_scale != vec2<u32>(0u, 0u));
 }
 
 // Map a raw scalar to its [0, 1] LUT coordinate under the colormap
@@ -176,22 +187,29 @@ fn sample_alpha(uv: vec2<f32>) -> f32 {
     return texel_alpha(c, size);
 }
 
+// IEEE-754 NaN test on the bit pattern: exponent all ones, mantissa non-zero.
+// `v != v` is not usable — shader compilers may fold self-comparison to false.
+fn is_nan_f32(v: f32) -> bool {
+    return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // The effective opacity: global alpha times the per-pixel alpha map when one
     // is bound (silx multiplies the alpha data into every pixel, masked or not).
+    let uv = scaled_uv(in);
     var a = params.alpha;
     if (params.has_alpha_map == 1u) {
-        a = a * clamp(sample_alpha(in.uv), 0.0, 1.0);
+        a = a * clamp(sample_alpha(uv), 0.0, 1.0);
     }
-    let v = sample_data(in.uv);
+    let v = sample_data(uv);
     // Only NaN gets the colormap's nan_color (silx GLPlotImage.py:202-206 /
     // _colormap.pyx:362-376: nancolor solely for isnan). +/-inf survive the
     // normalization clamp and land on the LUT ends (+inf -> top, -inf -> bottom).
-    // NaN is the only value that fails self-equality. The nan_color is encoded
-    // on the CPU the same way the LUT texels sample (the target's encoding) so it
-    // composites identically, and its alpha is scaled by the image's global alpha.
-    if (v != v) {
+    // The nan_color is encoded on the CPU the same way the LUT texels sample (the
+    // target's encoding) so it composites identically, and its alpha is scaled by
+    // the image's global alpha.
+    if (is_nan_f32(v)) {
         return vec4<f32>(params.nan_color.rgb, params.nan_color.a * a);
     }
     let value = normalize_value(v);
@@ -199,7 +217,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // an infinite sample; fall back to the low color (LUT coord 0) so the texcoord
     // is never NaN — matches the CPU color_at saturating cast and silx's
     // degenerate-range fallback.
-    let coord = select(value, 0.0, value != value);
+    let coord = select(value, 0.0, is_nan_f32(value));
     let rgb = textureSample(lut_tex, lut_samp, vec2<f32>(coord, 0.5)).rgb;
     return vec4<f32>(rgb, a);
 }

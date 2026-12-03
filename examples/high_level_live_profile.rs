@@ -4,8 +4,9 @@
 //! profile-mode toolbar (None / Horizontal / Vertical / Line / Rectangle).
 //! While Horizontal or Vertical is active and the cursor hovers over the image,
 //! the corresponding row or column profile is extracted from the pixel data and
-//! drawn live in a companion Plot1D below.  (The shared toolbar also shows Line
-//! and Rectangle, but only the row/column modes are wired in this example.)
+//! drawn live in a companion Plot1D below.  A click or drag leaves its profile
+//! ROI and keeps the mode armed; Clear ends it.  (The shared toolbar also shows
+//! Line and Rectangle, but only the row/column modes are wired in this example.)
 //!
 //! A yellow crosshair marker stays on the image at the last profiled pixel —
 //! unlike the hover crosshair, it survives the pointer leaving the image (silx
@@ -16,7 +17,9 @@
 //! Run with: `cargo run --example high_level_live_profile`
 
 use eframe::egui;
-use rsplot::{Colormap, CurveData, ItemHandle, Plot1D, Plot2D, ProfileMode, YAxis};
+use rsplot::{
+    Colormap, CurveData, ItemHandle, Plot1D, Plot2D, PlotInteractionMode, ProfileMode, YAxis,
+};
 
 const WIDTH: u32 = 128;
 const HEIGHT: u32 = 96;
@@ -93,12 +96,21 @@ impl eframe::App for LiveProfileApp {
         // Top half: image + profile toolbar.
         let (plot_resp, mode) = ui
             .allocate_ui(half_h, |ui| {
-                let (_, mode) = self.image_plot.show_toolbar_with(ui, |ui, plot| {
-                    ui.separator();
-                    plot.show_profile_toolbar(ui)
-                });
+                self.image_plot.show_toolbar(ui);
+                let armed = self.image_plot.profile_mode();
+                let drawing = self.image_plot.interaction_mode() == PlotInteractionMode::Select;
                 let resp = self.image_plot.show(ui);
-                (resp, mode)
+                // A profile draw is single shot (silx `ProfileManager`): arm it
+                // again so the hover stays live. Clear and the toolbar disarm
+                // before `show`, and another interaction mode is not a draw.
+                if armed != ProfileMode::None
+                    && drawing
+                    && self.image_plot.profile_mode() == ProfileMode::None
+                    && !self.image_plot.profile_manager().rois().is_empty()
+                {
+                    self.image_plot.set_profile_mode(armed);
+                }
+                (resp, self.image_plot.profile_mode())
             })
             .inner;
 
@@ -125,7 +137,11 @@ impl eframe::App for LiveProfileApp {
             let label = match mode {
                 ProfileMode::Horizontal => "column",
                 ProfileMode::Vertical => "row",
-                ProfileMode::None | ProfileMode::Line | ProfileMode::Rectangle => "index",
+                ProfileMode::None
+                | ProfileMode::Line
+                | ProfileMode::DirectedLine
+                | ProfileMode::Cross
+                | ProfileMode::Rectangle => "index",
             };
             self.profile_plot.set_graph_x_label(label);
         }
@@ -163,6 +179,10 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(LiveProfileApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(LiveProfileApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

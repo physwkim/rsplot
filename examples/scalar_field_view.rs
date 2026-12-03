@@ -35,7 +35,7 @@ impl ScalarFieldApp {
         assert!(view.set_data(rs, &data, N, N, N), "cubic volume is valid");
         // silx: window.addIsosurface(default_isolevel, "#FF0000FF") — auto level
         // mean + std, opaque red.
-        view.add_auto_isosurface(rs, mean_plus_std, Color32::from_rgb(255, 0, 0));
+        view.add_auto_isosurface(mean_plus_std, Color32::from_rgb(255, 0, 0));
 
         Self { view }
     }

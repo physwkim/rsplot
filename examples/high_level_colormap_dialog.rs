@@ -5,14 +5,13 @@
 //! Run with: `cargo run --example high_level_colormap_dialog`
 
 use eframe::egui;
-use rsplot::{Colormap, ColormapDialog, Plot2D};
+use rsplot::{Colormap, Plot2D};
 
 const WIDTH: u32 = 128;
 const HEIGHT: u32 = 96;
 
 struct ColormapDialogApp {
     image_plot: Plot2D,
-    colormap_dialog: ColormapDialog,
 }
 
 impl ColormapDialogApp {
@@ -32,30 +31,17 @@ impl ColormapDialogApp {
             .try_add_default_image(WIDTH, HEIGHT, &pixels)
             .expect("image dimensions match");
 
-        let mut colormap_dialog = ColormapDialog::new().with_colormap(&initial_cmap);
-        colormap_dialog.open = true; // Show by default
+        // The plot owns the dialog; its toolbar's colormap button toggles it.
+        image_plot.set_colormap_dialog_open(true);
 
-        Self {
-            image_plot,
-            colormap_dialog,
-        }
+        Self { image_plot }
     }
 }
 
 impl eframe::App for ColormapDialogApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.vertical(|ui| {
-            // The colormap toggle sits in the plot toolbar row as a checkable
-            // action, mirroring silx ColormapAction.
-            let dialog = &mut self.colormap_dialog;
-            self.image_plot.show_toolbar_with(ui, |ui, _plot| {
-                ui.separator();
-                dialog.toggle_button(ui);
-            });
-            self.image_plot.show(ui);
-
-            // Show the colormap dialog floating window, which updates the plot colormap internally
-            self.colormap_dialog.show(ui.ctx(), &mut self.image_plot);
+            self.image_plot.show_with_toolbar(ui);
         });
     }
 }
@@ -79,6 +65,10 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(ColormapDialogApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(ColormapDialogApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

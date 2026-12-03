@@ -26,6 +26,76 @@ pub enum Scale {
     Linear,
     /// `t = (log10 v - log10 min) / (log10 max - log10 min)`; requires `min > 0`.
     Log10,
+    /// `t = (asinh v - asinh min) / (asinh max - asinh min)` (silx `"asinh"`);
+    /// defined for every finite value, linear near 0 and logarithmic far out.
+    Asinh,
+}
+
+impl Scale {
+    /// Map a data value into the scale's transformed space (silx
+    /// `axis_scale.apply`). A non-positive value on a log axis is NaN.
+    pub fn apply(self, v: f64) -> f64 {
+        match self {
+            Scale::Linear => v,
+            Scale::Log10 => {
+                if v > 0.0 {
+                    v.log10()
+                } else {
+                    f64::NAN
+                }
+            }
+            Scale::Asinh => v.asinh(),
+        }
+    }
+
+    /// Inverse of [`Scale::apply`] (silx `axis_scale.revert`).
+    pub fn revert(self, v: f64) -> f64 {
+        match self {
+            Scale::Linear => v,
+            Scale::Log10 => 10f64.powf(v),
+            Scale::Asinh => v.sinh(),
+        }
+    }
+
+    /// The float32-safe window of this scale (silx `axis_scale.safeRange`):
+    /// log keeps the lower bound strictly positive, linear and asinh do not.
+    pub fn safe_range(self) -> (f64, f64) {
+        match self {
+            Scale::Log10 => (FLOAT32_MINPOS, FLOAT32_SAFE_MAX),
+            Scale::Linear | Scale::Asinh => (FLOAT32_SAFE_MIN, FLOAT32_SAFE_MAX),
+        }
+    }
+
+    /// Whether `v` lies in [`Self::safe_range`] (silx `inSafeRange`; NaN is not).
+    pub fn in_safe_range(self, v: f64) -> bool {
+        let (lo, hi) = self.safe_range();
+        (lo..=hi).contains(&v)
+    }
+
+    /// `v` clipped into [`Self::safe_range`] (silx `clipToSafeRange`).
+    pub fn clip_to_safe(self, v: f64) -> f64 {
+        let (lo, hi) = self.safe_range();
+        v.clamp(lo, hi)
+    }
+
+    /// The code the shaders read for this scale (`axis_scale.wgsl`, silx
+    /// `GLPlotImage._SHADER_AXIS_SCALES`): 0 linear, 1 log10, 2 asinh.
+    pub fn shader_code(self) -> u32 {
+        match self {
+            Scale::Linear => 0,
+            Scale::Log10 => 1,
+            Scale::Asinh => 2,
+        }
+    }
+
+    /// Whether `v` can be placed on this scale (silx `axis_scale.isValid`).
+    pub fn is_valid(self, v: f64) -> bool {
+        v.is_finite()
+            && match self {
+                Scale::Linear | Scale::Asinh => true,
+                Scale::Log10 => v > 0.0,
+            }
+    }
 }
 
 /// Which Y axis a curve is plotted against (silx `YAxis`): the main left axis,
@@ -43,7 +113,7 @@ pub enum YAxis {
     /// curves bound here plot against `Plot::extra[index]` and its ticks/label
     /// are drawn stacked outward in the configured [`AxisSide`] gutter. A curve
     /// bound to an unknown index (or an axis with no range yet) falls back to the
-    /// left transform, mirroring the right axis' `y2 == None` fallback.
+    /// left transform.
     Extra(usize),
 }
 
@@ -74,6 +144,18 @@ pub struct Axis {
 }
 
 impl Axis {
+    /// An axis showing a stored range. A bound without a logarithm on a log
+    /// axis reads as 10^0 (GLPlotFrame.py:668-669).
+    pub fn displayed(min: f64, max: f64, scale: Scale, inverted: bool) -> Axis {
+        let bound = |v: f64| if scale.is_valid(v) { v } else { 1.0 };
+        Axis {
+            min: bound(min),
+            max: bound(max),
+            scale,
+            inverted,
+        }
+    }
+
     /// A linear, non-inverted axis over `[min, max]`.
     pub fn linear(min: f64, max: f64) -> Self {
         Self {
@@ -87,75 +169,123 @@ impl Axis {
     /// Map a data value to its normalized coordinate `t ∈ [0, 1]` (0 at the low
     /// screen edge, 1 at the high edge), applying scale and inversion.
     pub fn norm(&self, v: f64) -> f64 {
-        let t = match self.scale {
-            Scale::Linear => (v - self.min) / (self.max - self.min),
-            Scale::Log10 => (v.log10() - self.min.log10()) / (self.max.log10() - self.min.log10()),
-        };
+        let (lo, hi) = (self.scale.apply(self.min), self.scale.apply(self.max));
+        let t = (self.scale.apply(v) - lo) / (hi - lo);
         if self.inverted { 1.0 - t } else { t }
     }
 
     /// Inverse of [`Axis::norm`]: map a normalized coordinate back to data.
     pub fn denorm(&self, t: f64) -> f64 {
         let t = if self.inverted { 1.0 - t } else { t };
-        match self.scale {
-            Scale::Linear => self.min + t * (self.max - self.min),
-            Scale::Log10 => {
-                let lmin = self.min.log10();
-                let lmax = self.max.log10();
-                10f64.powf(lmin + t * (lmax - lmin))
-            }
-        }
+        let (lo, hi) = (self.scale.apply(self.min), self.scale.apply(self.max));
+        self.scale.revert(lo + t * (hi - lo))
     }
 
     /// The axis range in transformed (post-scale) space, as `(value at t = 0,
     /// value at t = 1)`. Inversion swaps the endpoints. This is the affine
     /// coordinate the orthographic matrix maps to NDC.
     fn effective_range(&self) -> (f64, f64) {
-        let (lo, hi) = match self.scale {
-            Scale::Linear => (self.min, self.max),
-            Scale::Log10 => (self.min.log10(), self.max.log10()),
-        };
+        let (lo, hi) = (self.scale.apply(self.min), self.scale.apply(self.max));
         if self.inverted { (hi, lo) } else { (lo, hi) }
     }
 }
 
-/// Expand limits so both axes share the same data-units-per-pixel, keeping
-/// data square on screen (silx `setKeepDataAspectRatio`). The axis that is too
-/// tight is widened symmetrically about its center; nothing is ever shrunk, so
-/// all originally-visible data stays visible. Linear-only — the caller must not
-/// apply this when either axis is log10. A no-op for a degenerate `area` or
-/// span.
-///
-/// This is a pure function of `(limits, area)`: the widget derives the display
-/// view from the stable requested limits every frame, so resizing never
-/// compounds the expansion (`doc/design.md` §13 A4).
-pub fn keep_aspect_limits(
+/// The dimension a keep-aspect fit leaves alone (silx `findDimToKeep`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepDim {
+    X,
+    Y,
+}
+
+/// silx `findDimToKeep`: keep X when the data is wider (in ratio) than the
+/// plot, else Y; X when either data range is unknown or degenerate.
+pub fn find_dim_to_keep(
+    width: f64,
+    height: f64,
+    x_range: Option<(f64, f64)>,
+    y_range: Option<(f64, f64)>,
+) -> KeepDim {
+    let (Some(x), Some(y)) = (x_range, y_range) else {
+        return KeepDim::X;
+    };
+    if y.1 - y.0 == 0.0 || height == 0.0 {
+        return KeepDim::X;
+    }
+    if (x.1 - x.0) / (y.1 - y.0) > width / height {
+        KeepDim::X
+    } else {
+        KeepDim::Y
+    }
+}
+
+/// The keep-aspect step of silx `PlotWidget.setLimits` (PlotWidget.py:2785-2805):
+/// grow one range about its centre to the plot ratio, so the requested box
+/// stays inside the view. A plot without a size is left alone.
+pub fn expand_to_aspect(
     (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
     area: Rect,
 ) -> (f64, f64, f64, f64) {
     let (w, h) = (area.width() as f64, area.height() as f64);
-    let (x_span, y_span) = (x_max - x_min, y_max - y_min);
-    if w <= 0.0 || h <= 0.0 || x_span <= 0.0 || y_span <= 0.0 {
+    if w <= 0.0 || h <= 0.0 {
         return (x_min, x_max, y_min, y_max);
     }
-    // Data units per pixel on each axis; equalize to the larger (zoom out the
-    // tighter axis) so the common scale shows all data.
-    let scale_x = x_span / w;
-    let scale_y = y_span / h;
-    if scale_x > scale_y {
-        let new_span = scale_x * h;
-        let cy = 0.5 * (y_min + y_max);
-        (x_min, x_max, cy - new_span / 2.0, cy + new_span / 2.0)
+    let plot_ratio = h / w;
+    let data_ratio = (y_max - y_min) / (x_max - x_min);
+    if data_ratio < plot_ratio {
+        let c = 0.5 * (y_min + y_max);
+        let half = 0.5 * (x_max - x_min) * plot_ratio;
+        (x_min, x_max, c - half, c + half)
+    } else if data_ratio > plot_ratio {
+        let c = 0.5 * (x_min + x_max);
+        let half = 0.5 * (y_max - y_min) / plot_ratio;
+        (c - half, c + half, y_min, y_max)
     } else {
-        let new_span = scale_y * w;
-        let cx = 0.5 * (x_min + x_max);
-        (cx - new_span / 2.0, cx + new_span / 2.0, y_min, y_max)
+        (x_min, x_max, y_min, y_max)
     }
 }
 
-/// Plot margins as fractions of the full widget rect, matching silx
-/// `setAxesMargins`. Insetting the full widget rect by these yields the data
-/// area that a [`Transform`] maps into.
+/// silx `ensureAspectRatio` (`backends/utils.py`): recompute the other
+/// dimension from `keep` so the data spans match the plot's pixel aspect,
+/// about the centre of the range being rewritten. Keeping X also resets the
+/// right axis to the same height; keeping Y leaves it. A plot of 2 px or less
+/// in a dimension is left alone.
+///
+/// `keep` comes from the data range, not the limits, so the result is a
+/// function of `(limits, area, keep)` that a resize can re-apply without the
+/// range drifting.
+/// `(x_min, x_max, y_min, y_max)` and the right-axis range.
+pub type AspectFit = ((f64, f64, f64, f64), (f64, f64));
+
+pub fn ensure_aspect_ratio(
+    (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
+    y2: (f64, f64),
+    area: Rect,
+    keep: KeepDim,
+) -> AspectFit {
+    let (w, h) = (area.width() as f64, area.height() as f64);
+    if w <= 2.0 || h <= 2.0 {
+        return ((x_min, x_max, y_min, y_max), y2);
+    }
+    match keep {
+        KeepDim::Y => {
+            let data_w = (y_max - y_min) * w / h;
+            let c = 0.5 * (x_min + x_max);
+            ((c - 0.5 * data_w, c + 0.5 * data_w, y_min, y_max), y2)
+        }
+        KeepDim::X => {
+            let data_h = (x_max - x_min) * h / w;
+            let c = 0.5 * (y_min + y_max);
+            let c2 = 0.5 * (y2.0 + y2.1);
+            let y2 = (c2 - 0.5 * data_h, c2 + 0.5 * data_h);
+            ((x_min, x_max, c - 0.5 * data_h, c + 0.5 * data_h), y2)
+        }
+    }
+}
+
+/// Plot margins as fractions of the plot rect, silx `setAxesMargins`
+/// (left, top, right, bottom). The data area is the plot rect inset by
+/// `int(ratio * size)` pixels, as silx `GLPlotFrame.margins`; the title, axis
+/// labels and ticks are drawn inside that inset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Margins {
     pub left: f32,
@@ -164,8 +294,21 @@ pub struct Margins {
     pub bottom: f32,
 }
 
+impl Default for Margins {
+    /// silx `PlotWidget` default `setAxesMargins(0.15, 0.1, 0.1, 0.15)`.
+    fn default() -> Self {
+        Margins {
+            left: 0.15,
+            top: 0.1,
+            right: 0.1,
+            bottom: 0.15,
+        }
+    }
+}
+
 impl Margins {
-    /// No margins: the data area is the whole widget rect.
+    /// No margins: the data area is the whole plot rect (silx
+    /// `setAxesDisplayed(False)`).
     pub const ZERO: Margins = Margins {
         left: 0.0,
         top: 0.0,
@@ -173,15 +316,18 @@ impl Margins {
         bottom: 0.0,
     };
 
-    /// Inset `full` by these fractions to get the data area.
+    /// Inset `full` by `int(ratio * size)` pixels per side to get the data area.
     pub fn data_area(&self, full: Rect) -> Rect {
         let w = full.width();
         let h = full.height();
         Rect::from_min_max(
-            pos2(full.left() + self.left * w, full.top() + self.top * h),
             pos2(
-                full.right() - self.right * w,
-                full.bottom() - self.bottom * h,
+                full.left() + (self.left * w).trunc(),
+                full.top() + (self.top * h).trunc(),
+            ),
+            pos2(
+                full.right() - (self.right * w).trunc(),
+                full.bottom() - (self.bottom * h).trunc(),
             ),
         )
     }
@@ -199,6 +345,11 @@ pub struct Transform {
 }
 
 impl Transform {
+    /// The `[x, y]` axis scales, as the shaders and [`DataOffset::for_axes`] need them.
+    pub fn axis_scales(&self) -> [Scale; 2] {
+        [self.x.scale, self.y.scale]
+    }
+
     /// Build a linear, non-inverted transform mapping the given limits into
     /// `area` (back-compatible constructor).
     pub fn new(x_min: f64, x_max: f64, y_min: f64, y_max: f64, area: Rect) -> Self {
@@ -256,25 +407,112 @@ impl Transform {
         RectTransform::from_to(from, self.area)
     }
 
-    /// Column-major transformed→NDC orthographic matrix for the wgpu shader.
-    /// Maps each axis's `Axis::effective_range` to NDC `[-1, 1]` at `z = 0`,
-    /// with the high edge of Y at `+1` (top) to match egui-wgpu's viewport.
-    /// Affine, so it expresses linear and inverted axes exactly; for a log axis
-    /// the producers must upload `log10`-mapped coordinates (`doc/design.md`
-    /// §4·§13 A3). Equivalent to pygfx's `OrthographicCamera::show_rect`.
-    pub fn ortho_matrix(&self) -> [[f32; 4]; 4] {
+    /// Column-major transformed→NDC orthographic matrix for the wgpu shader, in
+    /// f64. Maps each axis's `Axis::effective_range` to NDC `[-1, 1]` at
+    /// `z = 0`, with the high edge of Y at `+1` (top) to match egui-wgpu's
+    /// viewport. Affine, so it expresses linear and inverted axes exactly; for a
+    /// log axis the producers must upload `log10`-mapped coordinates
+    /// (`doc/design.md` §4·§13 A3). Equivalent to pygfx's
+    /// `OrthographicCamera::show_rect`. GPU items compose their
+    /// [`DataOffset`] into it before the single cast to f32.
+    ///
+    /// The result sits 1/128 physical pixel lower on screen than the exact
+    /// mapping at `pixels_per_point`, so that an edge through a pixel centre
+    /// rasterizes as in silx's y-up GL.
+    pub fn ortho_matrix_f64(&self, pixels_per_point: f32) -> OrthoMatrix {
         let (ex0, ex1) = self.x.effective_range();
         let (ey0, ey1) = self.y.effective_range();
-        let sx = (2.0 / (ex1 - ex0)) as f32;
-        let sy = (2.0 / (ey1 - ey0)) as f32;
-        let tx = (-(ex1 + ex0) / (ex1 - ex0)) as f32;
-        let ty = (-(ey1 + ey0) / (ey1 - ey0)) as f32;
+        let sx = 2.0 / (ex1 - ex0);
+        let sy = 2.0 / (ey1 - ey0);
+        let tx = -(ex1 + ex0) / (ex1 - ex0);
+        let height_px = f64::from(self.area.height() * pixels_per_point);
+        let shift = 2.0 * GL_TIE_SHIFT / height_px.max(1.0);
+        let ty = -(ey1 + ey0) / (ey1 - ey0) - shift;
         [
             [sx, 0.0, 0.0, 0.0],
             [0.0, sy, 0.0, 0.0],
             [0.0, 0.0, 1.0, 0.0],
             [tx, ty, 0.0, 1.0],
         ]
+    }
+
+    /// [`Self::ortho_matrix_f64`] rounded to f32, for consumers that need no
+    /// data offset.
+    pub fn ortho_matrix(&self, pixels_per_point: f32) -> [[f32; 4]; 4] {
+        self.ortho_matrix_f64(pixels_per_point)
+            .map(|c| c.map(|v| v as f32))
+    }
+}
+
+/// Downward shift, in physical pixels, of the GPU data layer. silx rasterizes in GL's
+/// y-up window (`BackendOpenGL.py:505-520` viewport), so an edge exactly through
+/// a pixel centre (a keep-aspect image offset by half a pixel) resolves to the
+/// other row than under wgpu's y-down top-left rule. The shift is above the
+/// rasterizer's 1/256 px snapping and far below a visible offset.
+pub(crate) const GL_TIE_SHIFT: f64 = 1.0 / 128.0;
+
+/// Offset, in physical pixels, added to or taken from [`GL_TIE_SHIFT`] where an
+/// image samples its texels. A texel edge exactly through a pixel centre is a
+/// tie that the GPU settles by float noise. Measured on silx's GL, an image that
+/// fills the viewport takes the lower texel and a partial one the upper; a
+/// quarter of the 1/256 px snapping step makes ours do the same and stays below
+/// the half step at which snapped geometry stops being a tie.
+pub(crate) const IMAGE_TIE_BIAS: f64 = 1.0 / 1024.0;
+
+/// Column-major data→NDC matrix in f64 (see [`Transform::ortho_matrix_f64`]).
+pub type OrthoMatrix = [[f64; 4]; 4];
+
+/// The one way data coordinates reach the GPU, as silx `GLPlotCurve.py:1194-1204`
+/// does it: a GPU item keeps an f64 origin, uploads f32 vertices *relative* to
+/// it ([`Self::relative`]) and draws with `ortho · translate(origin)` composed
+/// in f64 and cast to f32 once ([`Self::compose`]). A raw f32 cast of data near
+/// 1.8e9 (epoch seconds) would misplace vertices by tenths of a pixel.
+///
+/// A log axis takes `log10` of the raw coordinate in the shader, so its origin
+/// must be zero: [`Self::for_axes`] drops the origin of log axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DataOffset {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The shader codes `[x, y]` for a pair of axis scales.
+pub fn scale_codes(scales: [Scale; 2]) -> [u32; 2] {
+    scales.map(Scale::shader_code)
+}
+
+impl DataOffset {
+    /// An origin; a non-finite component (empty or all-NaN data) becomes 0.
+    pub fn new(x: f64, y: f64) -> Self {
+        let fin = |v: f64| if v.is_finite() { v } else { 0.0 };
+        Self {
+            x: fin(x),
+            y: fin(y),
+        }
+    }
+
+    /// This origin with the components of non-linear axes zeroed: the shader
+    /// applies the scale to the raw coordinate, so an offset would be scaled too.
+    pub fn for_axes(self, scales: [Scale; 2]) -> Self {
+        let keep = |v: f64, s: Scale| if s == Scale::Linear { v } else { 0.0 };
+        Self {
+            x: keep(self.x, scales[0]),
+            y: keep(self.y, scales[1]),
+        }
+    }
+
+    /// A data point relative to the origin, as the f32 vertex the shader reads.
+    pub fn relative(self, x: f64, y: f64) -> [f32; 2] {
+        [(x - self.x) as f32, (y - self.y) as f32]
+    }
+
+    /// `ortho · translate(origin)`, composed in f64 and cast to f32 once.
+    pub fn compose(self, ortho: &OrthoMatrix) -> [[f32; 4]; 4] {
+        let mut m = *ortho;
+        for r in 0..4 {
+            m[3][r] = ortho[0][r] * self.x + ortho[1][r] * self.y + ortho[3][r];
+        }
+        m.map(|c| c.map(|v| v as f32))
     }
 }
 
@@ -298,14 +536,22 @@ pub const FLOAT32_MINPOS: f64 = 1.1754943508222875e-38;
 ///
 /// Both bounds are clamped to `[lower, FLOAT32_SAFE_MAX]`, where `lower` is
 /// [`FLOAT32_MINPOS`] on a log axis (`is_log == true`) and [`FLOAT32_SAFE_MIN`]
-/// otherwise. If the clamp leaves `max < min` the two are swapped; if it leaves
-/// `max == min` the range is expanded the way silx does:
+/// otherwise. If the clamp leaves `max < min` the two are swapped. A range
+/// whose scaled span (log10 on a log axis) is under [`FLOAT32_MINPOS`] is
+/// degenerate, not only `max == min` as in silx: [`Transform::ortho_matrix_f64`]
+/// divides by that span before its one cast to f32, which then overflows and
+/// draws nothing. A degenerate range is expanded about its middle `v` the way
+/// silx expands `max == min`:
 /// - `v == 0` → `(-0.1, 0.1)`
 /// - `v < 0`  → `(max(v * 1.1, FLOAT32_SAFE_MIN), v * 0.9)`
 /// - `v > 0`  → `(v * 0.9, min(v * 1.1, FLOAT32_SAFE_MAX))`
 ///
-/// A `NaN` bound clamps to `lower` (matching `numpy.clip`'s NaN→bound on the
-/// platforms silx targets), so the result is always finite and ordered.
+/// When that ±10% is still degenerate, `v` counts as 0 (`|v| < 5 ·
+/// FLOAT32_MINPOS` on a linear axis; never on a log axis, whose ±10% spans
+/// `log10(1.1 / 0.9)`).
+///
+/// A `NaN` bound clamps to `lower`, unlike silx where `numpy.clip` passes the
+/// NaN through (a broken window); this port keeps the result finite and ordered.
 pub fn clamp_axis_limits(min: f64, max: f64, is_log: bool) -> (f64, f64) {
     let lower = if is_log {
         FLOAT32_MINPOS
@@ -322,23 +568,32 @@ pub fn clamp_axis_limits(min: f64, max: f64, is_log: bool) -> (f64, f64) {
             v.clamp(lower, FLOAT32_SAFE_MAX)
         }
     };
+    let projectable = |lo: f64, hi: f64| {
+        let span = if is_log {
+            hi.log10() - lo.log10()
+        } else {
+            hi - lo
+        };
+        span >= FLOAT32_MINPOS
+    };
     let mut vmin = clip(min);
     let mut vmax = clip(max);
 
     if vmax < vmin {
         std::mem::swap(&mut vmin, &mut vmax);
-    } else if vmax == vmin {
-        let v = vmin;
-        if v == 0.0 {
-            vmin = -0.1;
-            vmax = 0.1;
-        } else if v < 0.0 {
-            vmax = v * 0.9;
-            vmin = (v * 1.1).max(FLOAT32_SAFE_MIN);
+    }
+    if !projectable(vmin, vmax) {
+        let v = vmin + 0.5 * (vmax - vmin);
+        let expanded = if v < 0.0 {
+            ((v * 1.1).max(FLOAT32_SAFE_MIN), v * 0.9)
         } else {
-            vmax = (v * 1.1).min(FLOAT32_SAFE_MAX);
-            vmin = v * 0.9;
-        }
+            (v * 0.9, (v * 1.1).min(FLOAT32_SAFE_MAX))
+        };
+        (vmin, vmax) = if projectable(expanded.0, expanded.1) {
+            expanded
+        } else {
+            (-0.1, 0.1)
+        };
     }
     (vmin, vmax)
 }
@@ -426,11 +681,12 @@ mod tests {
     #[test]
     fn ortho_matrix_maps_limits_to_ndc() {
         let t = sample();
-        let m = t.ortho_matrix();
+        let m = t.ortho_matrix(1.0);
         // Apply column-major matrix to (x, y, 0, 1): clip = m * v.
         let apply = |x: f32, y: f32| -> (f32, f32) {
             let cx = m[0][0] * x + m[1][0] * y + m[3][0];
             let cy = m[0][1] * x + m[1][1] * y + m[3][1];
+            let cy = cy + (2.0 * GL_TIE_SHIFT) as f32 / t.area.height();
             (cx, cy)
         };
         let approx = |a: f32, b: f32| (a - b).abs() <= 1e-5;
@@ -491,6 +747,59 @@ mod tests {
     }
 
     #[test]
+    fn scale_apply_revert_follow_silx_axis_scale() {
+        // silx `_utils/axis_scale.py`: apply / revert / isValid per scale.
+        for v in [-1e6, -3.5, -1.0, 0.0, 0.25, 1.0, 2.0, 1e3] {
+            assert_eq!(Scale::Linear.apply(v), v);
+            assert_eq!(Scale::Linear.revert(v), v);
+            assert!(Scale::Linear.is_valid(v));
+            assert!(Scale::Asinh.is_valid(v));
+            assert!(close(Scale::Asinh.apply(v), v.asinh(), 1e-12));
+            let back = Scale::Asinh.revert(Scale::Asinh.apply(v));
+            assert!(close(back, v, 1e-9 * v.abs().max(1.0)), "asinh {v}: {back}");
+        }
+        assert!(close(Scale::Log10.apply(1000.0), 3.0, 1e-12));
+        assert!(close(Scale::Log10.revert(3.0), 1000.0, 1e-9));
+        // Log of a non-positive value is NaN, and invalid.
+        assert!(Scale::Log10.apply(0.0).is_nan() && Scale::Log10.apply(-2.0).is_nan());
+        assert!(!Scale::Log10.is_valid(0.0) && Scale::Log10.is_valid(1e-30));
+        // No scale accepts a non-finite value.
+        for sc in [Scale::Linear, Scale::Log10, Scale::Asinh] {
+            assert!(!sc.is_valid(f64::NAN) && !sc.is_valid(f64::INFINITY));
+        }
+    }
+
+    #[test]
+    fn asinh_axis_is_odd_about_zero_and_round_trips() {
+        let a = Axis {
+            min: -1000.0,
+            max: 1000.0,
+            scale: Scale::Asinh,
+            inverted: false,
+        };
+        assert!(close(a.norm(0.0), 0.5, 1e-12));
+        assert!(close(a.norm(-1000.0), 0.0, 1e-12) && close(a.norm(1000.0), 1.0, 1e-12));
+        assert!(close(a.norm(10.0) + a.norm(-10.0), 1.0, 1e-12));
+        // asinh compresses: 10 sits far above linear's 0.505.
+        assert!(a.norm(10.0) > 0.6);
+        let (lo, hi) = a.effective_range();
+        assert!(
+            close(lo, 1000f64.asinh().copysign(-1.0), 1e-12) && close(hi, 1000f64.asinh(), 1e-12)
+        );
+        for axis in [
+            a,
+            Axis {
+                inverted: true,
+                ..a
+            },
+        ] {
+            for v in [-1000.0, -7.0, 0.0, 3.0, 1000.0] {
+                assert!(close(axis.denorm(axis.norm(v)), v, 1e-9 * v.abs().max(1.0)));
+            }
+        }
+    }
+
+    #[test]
     fn inverted_axis_flips_endpoints() {
         let a = Axis::linear(0.0, 10.0);
         let b = Axis {
@@ -517,46 +826,47 @@ mod tests {
     }
 
     #[test]
-    fn keep_aspect_equalizes_units_per_pixel() {
-        // Wide area (2:1), square data limits: x must widen so both axes share
-        // the same data-units-per-pixel; the y range is untouched.
+    fn ensure_aspect_ratio_rewrites_the_other_dimension_about_its_centre() {
+        // silx `ensureAspectRatio` on a 200x100 plot, square limits.
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
-        let (x0, x1, y0, y1) = keep_aspect_limits((0.0, 10.0, 0.0, 10.0), area);
-        // y unchanged.
-        assert!(close(y0, 0.0, 1e-12) && close(y1, 10.0, 1e-12));
-        // x widened to 20 units (0.1 units/px * 200 px), centered on 5.
-        assert!(close(x0, -5.0, 1e-9) && close(x1, 15.0, 1e-9), "{x0},{x1}");
-        // Units-per-pixel now equal on both axes.
-        let sx = (x1 - x0) / area.width() as f64;
-        let sy = (y1 - y0) / area.height() as f64;
-        assert!(close(sx, sy, 1e-9), "{sx} vs {sy}");
+        let (l, y2) = ensure_aspect_ratio((0.0, 10.0, 0.0, 10.0), (0.0, 4.0), area, KeepDim::Y);
+        assert_eq!((l, y2), ((-5.0, 15.0, 0.0, 10.0), (0.0, 4.0)));
+        let (l, y2) = ensure_aspect_ratio((0.0, 10.0, 0.0, 10.0), (0.0, 4.0), area, KeepDim::X);
+        assert_eq!((l, y2), ((0.0, 10.0, 2.5, 7.5), (-0.5, 4.5)));
     }
 
     #[test]
-    fn keep_aspect_is_idempotent_for_fixed_area() {
+    fn ensure_aspect_ratio_is_idempotent_and_skips_tiny_plots() {
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(150.0, 300.0));
-        let once = keep_aspect_limits((0.0, 4.0, -2.0, 2.0), area);
-        let twice = keep_aspect_limits(once, area);
-        assert!(
-            close(once.0, twice.0, 1e-9)
-                && close(once.1, twice.1, 1e-9)
-                && close(once.2, twice.2, 1e-9)
-                && close(once.3, twice.3, 1e-9),
-            "{once:?} vs {twice:?}"
-        );
-    }
-
-    #[test]
-    fn keep_aspect_noop_on_degenerate_inputs() {
-        let zero = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.0, 0.0));
+        let once = ensure_aspect_ratio((0.0, 4.0, -2.0, 2.0), (0.0, 1.0), area, KeepDim::X);
         assert_eq!(
-            keep_aspect_limits((0.0, 1.0, 0.0, 1.0), zero),
+            ensure_aspect_ratio(once.0, (0.0, 1.0), area, KeepDim::X),
+            once
+        );
+        let tiny = Rect::from_min_max(pos2(0.0, 0.0), pos2(2.0, 100.0));
+        assert_eq!(
+            ensure_aspect_ratio((0.0, 1.0, 0.0, 1.0), (0.0, 1.0), tiny, KeepDim::X).0,
             (0.0, 1.0, 0.0, 1.0)
         );
-        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
+    }
+
+    #[test]
+    fn find_dim_to_keep_follows_the_data_ratio() {
         assert_eq!(
-            keep_aspect_limits((5.0, 5.0, 0.0, 1.0), area),
-            (5.0, 5.0, 0.0, 1.0)
+            find_dim_to_keep(450.0, 300.0, Some((0.0, 10.0)), Some((0.0, 1.0))),
+            KeepDim::X
+        );
+        assert_eq!(
+            find_dim_to_keep(450.0, 300.0, Some((0.0, 1.0)), Some((0.0, 10.0))),
+            KeepDim::Y
+        );
+        assert_eq!(
+            find_dim_to_keep(450.0, 300.0, None, Some((0.0, 1.0))),
+            KeepDim::X
+        );
+        assert_eq!(
+            find_dim_to_keep(450.0, 300.0, Some((0.0, 1.0)), Some((2.0, 2.0))),
+            KeepDim::X
         );
     }
 
@@ -571,10 +881,73 @@ mod tests {
             Axis::linear(0.0, 10.0),
             area,
         );
-        let m = t.ortho_matrix();
+        let m = t.ortho_matrix(1.0);
         let ndc_x = |x: f32| m[0][0] * x + m[3][0];
         // x_min now maps to +1 and x_max to -1 (flipped).
         assert!((ndc_x(0.0) - 1.0).abs() <= 1e-5);
         assert!((ndc_x(10.0) + 1.0).abs() <= 1e-5);
+    }
+
+    /// silx draws in GL's y-up window, where an edge through a pixel centre
+    /// belongs to the other row than under wgpu's y-down top-left rule.
+    #[test]
+    fn ortho_matrix_breaks_pixel_centre_ties_as_gl_does() {
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(436.0, 424.0));
+        for inverted in [false, true] {
+            let y = Axis {
+                inverted,
+                ..Axis::linear(0.0, 424.0)
+            };
+            let t = Transform::with_axes(Axis::linear(0.0, 436.0), y, area);
+            // The tie rule is the rasterizer's, so the shift is the same in
+            // physical pixels at every pixels-per-point.
+            for ppp in [1.0, 2.0] {
+                let m = t.ortho_matrix_f64(ppp);
+                for row in [48.5, 375.5] {
+                    let at = row / f64::from(ppp);
+                    let data = if inverted { at } else { 424.0 - at };
+                    let screen = (1.0 - (m[1][1] * data + m[3][1])) * 212.0 * f64::from(ppp);
+                    let below = screen - row;
+                    assert!(
+                        (1.0 / 256.0..1.0 / 100.0).contains(&below),
+                        "{ppp}: {below}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn data_offset_compose_matches_absolute_projection() {
+        let t = Transform::with_axes(
+            Axis::linear(1.795e9, 1.795e9 + 258_600.0),
+            Axis::linear(-3.0, 7.0),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(480.0, 320.0)),
+        );
+        let ortho = t.ortho_matrix_f64(1.0);
+        let off = DataOffset::new(1.795e9 + 100.0, 0.5);
+        let m = off.compose(&ortho);
+        let (x, y) = (1.795e9 + 129_300.0, 2.0);
+        let [rx, ry] = off.relative(x, y);
+        let ndc_x = m[0][0] * rx + m[3][0];
+        let ndc_y = m[1][1] * ry + m[3][1];
+        let want_x = ortho[0][0] * x + ortho[3][0];
+        let want_y = ortho[1][1] * y + ortho[3][1];
+        // Half an NDC unit is 240 px: 1e-4 px is 4e-7 NDC.
+        assert!(
+            (f64::from(ndc_x) - want_x).abs() < 4e-7,
+            "{ndc_x} vs {want_x}"
+        );
+        assert!((f64::from(ndc_y) - want_y).abs() < 4e-7);
+    }
+
+    #[test]
+    fn data_offset_for_axes_zeroes_log_axes_only() {
+        let o = DataOffset::new(5.0, 7.0).for_axes([Scale::Log10, Scale::Linear]);
+        assert_eq!((o.x, o.y), (0.0, 7.0));
+        assert_eq!(
+            DataOffset::new(f64::NAN, f64::INFINITY),
+            DataOffset::default()
+        );
     }
 }

@@ -51,7 +51,6 @@ impl StackViewApp {
 
 impl eframe::App for StackViewApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.sv.perspective_ui(ui);
         self.sv.show_frame_controls(ui);
         self.sv.show(ui);
     }
@@ -85,6 +84,10 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(StackViewApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(StackViewApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

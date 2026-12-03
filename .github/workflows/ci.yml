@@ -19,6 +19,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The toolchain the workspace is developed and checked with locally.
+  RUST_TOOLCHAIN: 1.98.0
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
@@ -28,8 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
       - run: cargo fmt --all --check
 
@@ -43,8 +46,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -65,8 +69,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - uses: taiki-e/install-action@nextest
+
+      # One process per test, as the local gate runs them: the GPU tests each
+      # own a wgpu device, and lavapipe segfaults when many live in one process.
       - name: Test
-        run: cargo test --workspace --all-targets
+        run: cargo nextest run --workspace --all-targets --no-fail-fast
 
       - name: Doc tests
         run: cargo test --workspace --doc

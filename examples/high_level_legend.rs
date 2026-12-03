@@ -7,8 +7,8 @@
 
 use eframe::egui;
 use rsplot::{
-    Colormap, GraphGrid, ImageGeometry, LineStyle, PlotEvent, PlotInteractionMode, PlotItemKind,
-    PlotWidget, ShapeSpec, Symbol, YAxis,
+    Colormap, CurveSpec, GraphGrid, ImageGeometry, LineStyle, PlotEvent, PlotInteractionMode,
+    PlotItemKind, PlotWidget, ShapeSpec, Symbol, YAxis,
 };
 
 const WIDTH: u32 = 120;
@@ -16,6 +16,7 @@ const HEIGHT: u32 = 90;
 
 struct LegendDemoApp {
     plot: PlotWidget,
+    legend_selector: rsplot::LegendSelector,
     events: Vec<String>,
 }
 
@@ -100,12 +101,14 @@ impl LegendDemoApp {
             .enumerate()
             .map(|(i, x)| -0.2 + (x * 1.4).cos() * 0.7 + (i % 3) as f64 * 0.18)
             .collect();
-        plot.add_scatter_with_legend(
+        let markers = plot.add_curve_spec(CurveSpec::markers(
             &scatter_x,
             &scatter_y,
             egui::Color32::from_rgb(80, 190, 255),
-            "scatter",
-        );
+            Symbol::Circle,
+            6.0,
+        ));
+        plot.set_item_legend(markers, "scatter");
 
         let edges: Vec<f64> = (0..=13).map(|i| i as f64 * 0.9).collect();
         let counts: Vec<f64> = edges
@@ -148,6 +151,7 @@ impl LegendDemoApp {
         plot.drain_events();
         Self {
             plot,
+            legend_selector: rsplot::LegendSelector::new(),
             events: Vec::new(),
         }
     }
@@ -170,9 +174,11 @@ impl eframe::App for LegendDemoApp {
             .default_size(230.0)
             .show(ui, |ui| {
                 ui.heading("Legends");
-                let response = self.plot.show_legend(ui);
-                if let Some(handle) = response.selected {
-                    self.events.push(format!("selected #{handle}"));
+                for action in self
+                    .plot
+                    .show_legend_selector(ui, &mut self.legend_selector)
+                {
+                    self.events.push(format!("legend {action:?}"));
                 }
 
                 ui.separator();
@@ -235,20 +241,34 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::ItemAdded { handle, kind } => format!("added {kind:?} #{handle}"),
         PlotEvent::ItemUpdated { handle, kind } => format!("updated {kind:?} #{handle}"),
         PlotEvent::ItemRemoved { handle, kind } => format!("removed {kind:?} #{handle}"),
-        PlotEvent::ActiveItemChanged { previous, current } => {
+        PlotEvent::ItemChanged { handle, change } => format!("changed {change:?} #{handle}"),
+        PlotEvent::ActiveItemChanged {
+            previous, current, ..
+        } => {
             format!("active {previous:?} -> {current:?}")
         }
+        PlotEvent::CurrentItemChanged { previous, current } => {
+            format!("current {previous:?} -> {current:?}")
+        }
+        PlotEvent::SelectedItemsChanged => "selected items changed".to_string(),
         PlotEvent::LimitsChanged { x, y, y2 } => {
             format!("limits x{x:?} y{y:?} y2{y2:?}")
         }
         PlotEvent::RoiAdded { index } => format!("roi added #{index}"),
         PlotEvent::RoiChanged { index } => format!("roi changed #{index}"),
+        PlotEvent::RoiRegionChanged { index } => format!("roi region changed #{index}"),
+        PlotEvent::RoiEditingStarted { index } => format!("roi editing started #{index}"),
+        PlotEvent::RoiEditingFinished { index } => format!("roi editing finished #{index}"),
+        PlotEvent::RoiItemChanged { index, change } => {
+            format!("roi item changed #{index}: {change:?}")
+        }
+        PlotEvent::RoiCreationStarted { index } => format!("roi creation started #{index}"),
         PlotEvent::RoiCreated { index } => format!("roi created #{index}"),
         PlotEvent::DrawingProgress { mode, points } => {
             format!("drawing {mode:?} ({} pts)", points.len())
         }
         PlotEvent::DrawingFinished { mode, .. } => format!("drawing finished {mode:?}"),
-        PlotEvent::RoiAboutToBeRemoved { index } => format!("roi #{index} about to be removed"),
+        PlotEvent::RoiAboutToBeRemoved { index, .. } => format!("roi #{index} about to be removed"),
         PlotEvent::RoisCleared => "rois cleared".to_owned(),
         PlotEvent::CurrentRoiChanged { previous, current } => {
             format!("current roi {previous:?} -> {current:?}")
@@ -256,23 +276,37 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::RoiInteractionModeChanged { index, mode } => {
             format!("roi #{index} mode {}", mode.label())
         }
-        PlotEvent::MarkerMoved { handle } => format!("marker moved #{handle}"),
+        PlotEvent::InteractiveModeChanged { mode, select_draw } => {
+            format!("interactive mode {mode:?} select-draw {select_draw:?}")
+        }
+        PlotEvent::GraphGridChanged { mode } => format!("grid {mode:?}"),
+        PlotEvent::GraphCursorChanged { enabled } => format!("cursor {enabled}"),
+        PlotEvent::KeepDataAspectRatioChanged { enabled } => format!("keep aspect {enabled}"),
+        PlotEvent::ItemAboutToBeRemoved { handle, .. } => format!("about to remove #{handle}"),
+        PlotEvent::PanWithArrowKeysChanged { enabled } => format!("arrow pan {enabled}"),
+        PlotEvent::MarkerMoved { handle, .. } => format!("marker moved #{handle}"),
         PlotEvent::MarkerDragStarted { handle } => format!("marker drag start #{handle}"),
-        PlotEvent::MarkerDragFinished { handle } => format!("marker drag finish #{handle}"),
+        PlotEvent::MarkerDragFinished { handle, .. } => format!("marker drag finish #{handle}"),
         PlotEvent::CurveClicked {
             handle,
-            index,
-            x,
-            y,
+            indices,
+            cursor,
             button,
-        } => format!("curve #{handle} clicked @ pt {index} ({x:.3},{y:.3}) [{button:?}]"),
+            ..
+        } => format!(
+            "curve #{handle} clicked, pts {indices:?} at ({:.3},{:.3}) [{button:?}]",
+            cursor.0, cursor.1
+        ),
         PlotEvent::ImageClicked {
             handle,
             col,
             row,
             button,
+            ..
         } => format!("image #{handle} clicked @ ({col},{row}) [{button:?}]"),
-        PlotEvent::ItemClicked { handle, button } => format!("item #{handle} clicked [{button:?}]"),
+        PlotEvent::MarkerClicked { handle, button, .. } => {
+            format!("marker #{handle} clicked [{button:?}]")
+        }
         PlotEvent::ItemHovered {
             handle,
             kind,
@@ -293,6 +327,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "rsplot - high-level legend",
         options,
-        Box::new(|cc| Ok(Box::new(LegendDemoApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(LegendDemoApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

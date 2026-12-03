@@ -23,6 +23,9 @@ use std::num::NonZeroU64;
 use egui_wgpu::wgpu;
 
 use crate::core::colormap::Colormap;
+use crate::core::transform::{
+    DataOffset, GL_TIE_SHIFT, IMAGE_TIE_BIAS, OrthoMatrix, Scale, scale_codes,
+};
 
 /// How an image's data is resampled to screen pixels (silx image
 /// `interpolation`). [`Nearest`](InterpolationMode::Nearest) is the silx default
@@ -68,6 +71,22 @@ pub enum AggregationMode {
     Mean,
     /// Reduce each block to its minimum (NaNs ignored).
     Min,
+}
+
+/// silx `ImageDataAggregated._getLevelOfDetails`: the block factors that bring
+/// an image of pixel `scale` down to screen resolution, given the size of a
+/// screen pixel in data units — `max(1, ceil(units per pixel / scale))` per
+/// axis.
+pub fn level_of_detail(pixel_size: (f64, f64), scale: (f64, f64)) -> (u32, u32) {
+    let lod = |unit: f64, scale: f64| -> u32 {
+        let n = (unit / scale).ceil();
+        if n.is_finite() && n >= 1.0 {
+            n.min(f64::from(u32::MAX)) as u32
+        } else {
+            1
+        }
+    };
+    (lod(pixel_size.0, scale.0), lod(pixel_size.1, scale.1))
 }
 
 /// Block-downsample a row-major `width × height` scalar field by integer factors
@@ -139,7 +158,7 @@ pub fn aggregate_blocks(
 }
 
 /// Identity ortho matrix; replaced every frame by the widget's transform.
-const IDENTITY: [[f32; 4]; 4] = [
+const IDENTITY: OrthoMatrix = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],
@@ -210,8 +229,8 @@ fn srgb_u8_to_linear_rgba(c: [u8; 4]) -> [f32; 4] {
 struct ImageParams {
     ortho: [[f32; 4]; 4],
     rect: [f32; 4],
-    /// 1.0 if that axis is log10, else 0.0 (x, y).
-    axis_log: [f32; 2],
+    /// Per-axis scale code (x, y): 0 linear, 1 log10, 2 asinh.
+    axis_scale: [u32; 2],
     alpha: f32,
     /// Normalization transform applied to `vmin` (the LUT-coordinate origin).
     cmap_min: f32,
@@ -233,6 +252,26 @@ struct ImageParams {
     /// Linear RGBA used for non-finite (NaN / +/-inf) samples (silx
     /// `Colormap.nan_color`). vec4 at offset 128, 16-byte aligned.
     nan_color: [f32; 4],
+    /// [`GL_TIE_SHIFT`] in physical pixels, which the texel lookup undoes.
+    tie_shift_px: f32,
+    _tail_pad: [f32; 3],
+}
+
+/// The shift the texel lookup undoes: [`GL_TIE_SHIFT`] plus or minus
+/// [`IMAGE_TIE_BIAS`]. A quad whose edges at `ndc_y0` and `ndc_y1` (shifted down by
+/// [`GL_TIE_SHIFT`] already) lie on the bottom and top of a viewport `height_px`
+/// high takes the lower texel on a tie, as silx's GL does; any other quad the
+/// upper one.
+fn image_tie_shift_px(ndc_y0: f32, ndc_y1: f32, height_px: f32) -> f32 {
+    let edge = |ndc: f32| f64::from(ndc + 1.0) * 0.5 * f64::from(height_px) + GL_TIE_SHIFT;
+    let at = |ndc: f32, px: f64| (edge(ndc) - px).abs() < 0.5 / 256.0;
+    let fills_viewport = at(ndc_y0, 0.0) && at(ndc_y1, f64::from(height_px));
+    let bias = if fills_viewport {
+        IMAGE_TIE_BIAS
+    } else {
+        -IMAGE_TIE_BIAS
+    };
+    (GL_TIE_SHIFT + bias) as f32
 }
 
 /// Params block for the RGBA (direct) image shader (read-only storage, as
@@ -245,10 +284,11 @@ struct ImageParams {
 struct ImageRgbaParams {
     ortho: [[f32; 4]; 4],
     rect: [f32; 4],
-    /// 1.0 if that axis is log10, else 0.0 (x, y).
-    axis_log: [f32; 2],
+    /// Per-axis scale code (x, y): 0 linear, 1 log10, 2 asinh.
+    axis_scale: [u32; 2],
     alpha: f32,
-    _pad: f32,
+    /// [`GL_TIE_SHIFT`] in physical pixels, which the texel lookup undoes.
+    tie_shift_px: f32,
 }
 
 /// The pixel payload of an [`ImageData`]: either a scalar field that the shader
@@ -294,15 +334,31 @@ pub struct ImageData {
     pub alpha_map: Option<Vec<f32>>,
 }
 
+/// silx `ImageDataBase._getColormapForRendering`: a copy of an auto
+/// `colormap` pinned to its range over `data`, so the GPU never draws the
+/// `[0, 1]` placeholder an auto colormap carries before it sees data.
+pub(crate) fn colormap_for_rendering(colormap: Colormap, data: &[f32]) -> Colormap {
+    if !colormap.is_autoscale() {
+        return colormap;
+    }
+    let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
+    let mut cm = colormap.resolve(&values);
+    cm.set_vrange(cm.vmin, cm.vmax);
+    cm
+}
+
 impl ImageData {
     /// Build a colormapped scalar image at origin `(0, 0)` with unit scale and
-    /// full opacity. `data` is row-major, length `width * height`.
+    /// full opacity. `data` is row-major, length `width * height`. An auto
+    /// `colormap` is pinned to its range over `data`
+    /// (`colormap_for_rendering`).
     pub fn new(width: u32, height: u32, data: Vec<f32>, colormap: Colormap) -> Self {
         assert_eq!(
             data.len(),
             (width as usize) * (height as usize),
             "data length must equal width * height"
         );
+        let colormap = colormap_for_rendering(colormap, &data);
         Self {
             pixels: ImagePixels::Scalar {
                 data,
@@ -400,11 +456,23 @@ impl ImagePipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot image"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/image.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/image.wgsl")
+                )
+                .into(),
+            ),
         });
         let rgba_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot image rgba"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/image_rgba.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/image_rgba.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let bind_group_layout =
@@ -495,7 +563,7 @@ impl ImagePipeline {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(super::blend::STRAIGHT),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -568,7 +636,7 @@ impl ImagePipeline {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(super::blend::STRAIGHT),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -686,7 +754,8 @@ struct ImageTile {
     bind_group: wgpu::BindGroup,
     params: wgpu::Buffer,
     data_texture: wgpu::Texture,
-    rect: [f32; 4],
+    /// Data-space rect in f64; made relative to the image origin per frame.
+    rect: [f64; 4],
     x0: u32,
     y0: u32,
     w: u32,
@@ -726,6 +795,10 @@ pub struct GpuImage {
     height: u32,
     kind: GpuImageKind,
     alpha: f32,
+    /// The image origin; tile rects and the ortho matrix are made relative to
+    /// it (zero on log axes) in [`Self::write_uniforms`], so the GPU only sees
+    /// small f32 values.
+    origin: DataOffset,
 }
 
 impl GpuImage {
@@ -733,7 +806,7 @@ impl GpuImage {
     /// `R32Float` tiles plus a shared 256x1 colormap LUT and uses the colormap
     /// pipeline; an RGBA image uploads RGBA tiles and uses the direct pipeline
     /// (no LUT). The LUT and the RGBA tiles take the 8-bit format
-    /// [`color_texel_format`] picks for the render target's encoding. Either way
+    /// `color_texel_format` picks for the render target's encoding. Either way
     /// the image is split into tiles no larger than the device's
     /// `max_texture_dimension_2d`, so it can exceed the single-texture limit.
     pub fn new(
@@ -749,10 +822,10 @@ impl GpuImage {
         // scale, so adjacent tiles abut exactly.
         let rect_of = |x0: u32, y0: u32, w: u32, h: u32| {
             [
-                (ox + sx * x0 as f64) as f32,
-                (oy + sy * y0 as f64) as f32,
-                (ox + sx * (x0 + w) as f64) as f32,
-                (oy + sy * (y0 + h) as f64) as f32,
+                ox + sx * x0 as f64,
+                oy + sy * y0 as f64,
+                ox + sx * (x0 + w) as f64,
+                oy + sy * (y0 + h) as f64,
             ]
         };
 
@@ -781,7 +854,7 @@ impl GpuImage {
                         origin: wgpu::Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    bytemuck::cast_slice(&colormap.lut),
+                    bytemuck::cast_slice(&colormap.n_colors(256)),
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(4 * 256),
@@ -1025,9 +1098,10 @@ impl GpuImage {
             height: image.height,
             kind,
             alpha: image.alpha,
+            origin: DataOffset::new(ox, oy),
         };
         // Seed each tile's params; the per-frame transform overwrites `ortho`.
-        gpu.write_uniforms(queue, IDENTITY, [0.0, 0.0]);
+        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2], 1.0);
         gpu
     }
 
@@ -1101,15 +1175,29 @@ impl GpuImage {
     }
 
     /// Update the per-frame data->NDC transform and axis-scale flags on every
-    /// tile (and re-stamp the static fields). `axis_log` is `[x, y]` with 1.0
-    /// for a log10 axis, matching the plot's transform.
+    /// tile (and re-stamp the static fields). `axis_scale` is the `[x, y]`
+    /// scales of the plot's transform.
     pub(crate) fn write_uniforms(
         &self,
         queue: &wgpu::Queue,
-        ortho: [[f32; 4]; 4],
-        axis_log: [f32; 2],
+        ortho: OrthoMatrix,
+        axis_scale: [Scale; 2],
+        viewport_height_px: f32,
     ) {
+        let offset = self.origin.for_axes(axis_scale);
+        let ortho = offset.compose(&ortho);
         for tile in &self.tiles {
+            let r = tile.rect;
+            let [x0, y0] = offset.relative(r[0], r[1]);
+            let [x1, y1] = offset.relative(r[2], r[3]);
+            let rect = [x0, y0, x1, y1];
+            let tie_shift_px = if axis_scale[1] == Scale::Linear {
+                let ndc_y0 = ortho[1][1] * y0 + ortho[3][1];
+                let ndc_y1 = ortho[1][1] * y1 + ortho[3][1];
+                image_tie_shift_px(ndc_y0, ndc_y1, viewport_height_px)
+            } else {
+                GL_TIE_SHIFT as f32
+            };
             match self.kind {
                 GpuImageKind::Scalar {
                     cmap_min,
@@ -1122,8 +1210,8 @@ impl GpuImage {
                 } => {
                     let params = ImageParams {
                         ortho,
-                        rect: tile.rect,
-                        axis_log,
+                        rect,
+                        axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
                         cmap_min,
                         cmap_one_over_range,
@@ -1133,16 +1221,18 @@ impl GpuImage {
                         has_alpha_map,
                         _pad: [0; 3],
                         nan_color,
+                        tie_shift_px,
+                        _tail_pad: [0.0; 3],
                     };
                     queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
                 }
                 GpuImageKind::Rgba => {
                     let params = ImageRgbaParams {
                         ortho,
-                        rect: tile.rect,
-                        axis_log,
+                        rect,
+                        axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
-                        _pad: 0.0,
+                        tie_shift_px,
                     };
                     queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
                 }
@@ -1167,6 +1257,23 @@ impl GpuImage {
 mod tests {
     use super::*;
 
+    /// NDC of a pixel-grid edge `px` in a viewport `h` high, shifted down as the
+    /// ortho matrix does.
+    fn ndc_of_edge(px: f64, h: f64) -> f32 {
+        ((px - GL_TIE_SHIFT) / h * 2.0 - 1.0) as f32
+    }
+
+    #[test]
+    fn full_viewport_image_takes_the_lower_texel_and_a_partial_one_the_upper() {
+        let h = 637.0;
+        let full = image_tie_shift_px(ndc_of_edge(0.0, h), ndc_of_edge(h, h), h as f32);
+        let partial = image_tie_shift_px(ndc_of_edge(0.0, h), ndc_of_edge(412.0, h), h as f32);
+        let inset = image_tie_shift_px(ndc_of_edge(0.5, h), ndc_of_edge(h, h), h as f32);
+        assert_eq!(full, (GL_TIE_SHIFT + IMAGE_TIE_BIAS) as f32);
+        assert_eq!(partial, (GL_TIE_SHIFT - IMAGE_TIE_BIAS) as f32);
+        assert_eq!(inset, (GL_TIE_SHIFT - IMAGE_TIE_BIAS) as f32);
+    }
+
     #[test]
     fn small_image_is_a_single_tile() {
         let tiles = tile_bounds(100, 60, 8192);
@@ -1175,10 +1282,10 @@ mod tests {
 
     #[test]
     fn image_params_is_std140_sized() {
-        // The std140 uniform layout (see the struct comment) must stay 144 bytes
+        // The std140 uniform layout (see the struct comment) must stay 160 bytes
         // with the vec4 nan_color 16-byte aligned at offset 128; drift here means
         // the Rust struct and the WGSL `Params` no longer agree.
-        assert_eq!(std::mem::size_of::<ImageParams>(), 144);
+        assert_eq!(std::mem::size_of::<ImageParams>(), 160);
         assert_eq!(std::mem::align_of::<ImageParams>(), 4);
     }
 

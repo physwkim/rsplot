@@ -6,24 +6,33 @@
 //! so it is unit-testable; the widget's chrome draws the list each frame via
 //! [`crate::widget::chrome::draw_markers`]. silx selects the marker kind by which
 //! coordinate is `None` — `x` `None` ⇒ horizontal line, `y` `None` ⇒ vertical
-//! line, both set ⇒ a point marker drawn with a symbol (`doc/design.md` §8).
+//! line, both set ⇒ a point marker, drawn with its symbol if it has one (`doc/design.md` §8).
 
 use egui::{Color32, Pos2};
 
 use crate::core::items::{LineStyle, Symbol};
+use crate::core::shape::DrawSeq;
 use crate::core::transform::{Transform, YAxis};
 
-/// Default point-marker symbol size (full extent) in logical points.
-pub const DEFAULT_MARKER_SIZE: f32 = 8.0;
+/// Default point-marker symbol size (full extent) in points: silx
+/// `Marker._DEFAULT_SYMBOL_SIZE` (items/marker.py:254).
+pub const DEFAULT_MARKER_SIZE: f32 = 10.0;
 
-/// Pixel slop added to a marker's geometry when hit-testing the cursor against
-/// it (silx's draggable-marker pick tolerance). A point's pick radius is
-/// `size / 2 + this`; a line's pick half-width is `this + line_width / 2`.
-pub const MARKER_PICK_TOLERANCE_PX: f32 = 5.0;
+/// silx `BackendOpenGL._PICK_OFFSET` (`BackendOpenGL.py:1288`): how far in
+/// logical px from a marker or ROI handle the cursor still picks it, along each
+/// axis, whatever its size or line width (`BackendOpenGL.py:1382-1405`).
+pub const PICK_OFFSET_PX: f32 = 3.0;
 
-/// What a marker is and where it sits. The illegal combinations (a line with a
-/// symbol, a point without one) are unrepresentable: only [`MarkerKind::Point`]
-/// carries a symbol/size, only the lines span an axis.
+/// Whether `cursor` picks the point `at`: silx's square of half side
+/// [`PICK_OFFSET_PX`] (`BackendOpenGL.py:1401-1405`).
+pub(crate) fn picks_point(cursor: Pos2, at: Pos2) -> bool {
+    (cursor.x - at.x).abs() <= PICK_OFFSET_PX && (cursor.y - at.y).abs() <= PICK_OFFSET_PX
+}
+
+/// What a marker is and where it sits. A line with a symbol is unrepresentable:
+/// only [`MarkerKind::Point`] carries a symbol/size, only the lines span an axis.
+/// A point's symbol is optional (silx `symbol=""`): without one it draws only
+/// its text.
 ///
 /// A point marker is drawn with the same [`Symbol`] catalog as a curve vertex:
 /// silx's `Marker` subclasses `SymbolSingleSizeMixIn(SymbolMixIn)`, so markers
@@ -32,12 +41,12 @@ pub const MARKER_PICK_TOLERANCE_PX: f32 = 5.0;
 /// than the GPU scatter SDF shader, but the symbol vocabulary is identical.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MarkerKind {
-    /// A point marker at data `(x, y)`, drawn with `symbol` at `size` (logical
+    /// A point marker at data `(x, y)`, drawn with `symbol` (if any) at `size` (logical
     /// points). silx: both `x` and `y` set.
     Point {
         x: f64,
         y: f64,
-        symbol: Symbol,
+        symbol: Option<Symbol>,
         size: f32,
     },
     /// A vertical line at data `x`, spanning the data-area height. silx: `y` `None`.
@@ -59,7 +68,7 @@ pub enum MarkerKind {
 /// custom filter at drag time with [`Marker::drag_with`] (the faithful port of
 /// silx's callable `setConstraint`), or compose the enum presets with the pure
 /// [`apply_constraint`] free function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum MarkerConstraint {
     /// No filtering: the marker moves freely to the cursor position (silx
     /// `_defaultConstraint`, which returns its arguments unchanged).
@@ -71,7 +80,36 @@ pub enum MarkerConstraint {
     /// Pin the Y coordinate to the marker's current Y, leaving X free (silx
     /// `Marker._verticalConstraint`: `return x, self.getYPosition()`).
     Vertical,
+    /// An arbitrary filter (silx `setConstraint(callable)`): given the data
+    /// position the cursor dragged to, the position the marker may take.
+    Custom(MarkerFilter),
 }
+
+/// The callable of [`MarkerConstraint::Custom`], shared by the marker mirrors a
+/// backend keeps. Two filters are equal only when they are the same closure.
+#[derive(Clone)]
+pub struct MarkerFilter(std::sync::Arc<dyn Fn(f64, f64) -> (f64, f64) + Send + Sync>);
+
+impl MarkerFilter {
+    /// Wrap `filter`, which maps the dragged-to `(x, y)` to the allowed one.
+    pub fn new(filter: impl Fn(f64, f64) -> (f64, f64) + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(filter))
+    }
+}
+
+impl std::fmt::Debug for MarkerFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MarkerFilter(..)")
+    }
+}
+
+impl PartialEq for MarkerFilter {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for MarkerFilter {}
 
 /// Apply a drag constraint, returning the position the marker is allowed to move
 /// to (silx `MarkerBase.setPosition` calling `getConstraint()(x, y)`,
@@ -84,11 +122,9 @@ pub enum MarkerConstraint {
 /// - [`MarkerConstraint::None`] returns `to` unchanged.
 /// - [`MarkerConstraint::Horizontal`] keeps `from.0` (the current X) and `to.1`.
 /// - [`MarkerConstraint::Vertical`] keeps `to.0` and `from.1` (the current Y).
-///
-/// For a silx arbitrary callable, call the closure directly on `to` rather than
-/// going through a [`MarkerConstraint`].
+/// - [`MarkerConstraint::Custom`] returns what its filter makes of `to`.
 pub fn apply_constraint(
-    constraint: MarkerConstraint,
+    constraint: &MarkerConstraint,
     from: (f64, f64),
     to: (f64, f64),
 ) -> (f64, f64) {
@@ -96,6 +132,7 @@ pub fn apply_constraint(
         MarkerConstraint::None => to,
         MarkerConstraint::Horizontal => (from.0, to.1),
         MarkerConstraint::Vertical => (to.0, from.1),
+        MarkerConstraint::Custom(filter) => (filter.0)(to.0, to.1),
     }
 }
 
@@ -108,8 +145,8 @@ pub fn apply_constraint(
 /// pixel offset the backend applies). For example [`TextAnchor::TopLeft`] puts
 /// the rect's top-left corner at the marker (silx point-marker default:
 /// `horizontalalignment="left"` with the text growing down-right), and
-/// [`TextAnchor::TopRight`] puts the rect's top-right corner there (silx hline
-/// default: `horizontalalignment="right", verticalalignment="top"`).
+/// [`TextAnchor::BottomRight`] puts the rect's bottom-right corner there (silx
+/// OpenGL hline label: `align=RIGHT, valign=BOTTOM`, the text above the line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TextAnchor {
     /// Marker at the text rect's top-left corner; text extends right and down.
@@ -199,14 +236,28 @@ impl TextAnchor {
     }
 }
 
+/// The font of a marker's label (silx `MarkerBase.setFont` / `getFont`, a
+/// `QFont`). egui text has no per-label family choice beyond its font
+/// families and no bold, so only the point size, a monospace family and
+/// italics are carried; `None` on the marker keeps the plot font (DejaVu
+/// Sans, 10 pt).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkerFont {
+    /// Point size (`QFont.pointSizeF`), 96 dpi like the plot font.
+    pub size_pt: f32,
+    /// Draw in egui's monospace family instead of DejaVu Sans.
+    pub monospace: bool,
+    /// Slant the glyphs (`QFont.italic`).
+    pub italic: bool,
+}
+
 /// A point / vertical-line / horizontal-line marker drawn over the data area
 /// (silx `BackendBase.addMarker`).
 ///
 /// `line_style`/`line_width` apply to the line kinds only (silx: "Only relevant
 /// for line markers where X or Y is None"); a point ignores them. The silx
-/// `constraint` (drag filter) and `font` (a `QFont`) parameters are interaction /
-/// Qt-specific and not part of the marker's drawn geometry, so they are not
-/// modeled here.
+/// `constraint` (drag filter) parameter is an interaction filter, not part of
+/// the marker's drawn geometry; it is kept in [`Marker::constraint`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Marker {
     /// What the marker is and where it sits.
@@ -217,6 +268,8 @@ pub struct Marker {
     pub text: Option<String>,
     /// Background fill behind the label text (silx `bgcolor`); `None` draws no box.
     pub bgcolor: Option<Color32>,
+    /// Label font (silx `setFont`); `None` is the plot font.
+    pub font: Option<MarkerFont>,
     /// Stroke style for the line kinds (silx `linestyle`); ignored for points.
     pub line_style: LineStyle,
     /// Stroke width in logical points for the line kinds (silx `linewidth`);
@@ -228,6 +281,9 @@ pub struct Marker {
     /// default `false`). The interaction layer reads this to decide whether to
     /// move the marker on drag; the constraint below only applies while dragging.
     pub is_draggable: bool,
+    /// Whether a click may select the marker (silx `addMarker` `selectable`,
+    /// default `false`).
+    pub is_selectable: bool,
     /// Drag-time position filter (silx `MarkerBase._setConstraint` and the
     /// `Marker` `'horizontal'` / `'vertical'` presets). Defaults to
     /// [`MarkerConstraint::None`].
@@ -235,19 +291,21 @@ pub struct Marker {
     /// Where the label text attaches to the marker point (silx marker text
     /// `horizontalalignment` / `verticalalignment`). Per-kind default set by
     /// the constructors: [`TextAnchor::TopLeft`] for point and vertical-line
-    /// markers, [`TextAnchor::TopRight`] for horizontal-line markers (silx
-    /// YMarker `ha="right"`).
+    /// markers, [`TextAnchor::BottomRight`] for horizontal-line markers (silx
+    /// OpenGL YMarker label: right-aligned, above the line).
     pub text_anchor: TextAnchor,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl Marker {
-    /// A point marker at data `(x, y)`: a filled circle at the default size, white,
+    /// A point marker at data `(x, y)`: a `+` at the default size, black (silx defaults),
     /// no text, bound to the left axis.
     pub fn point(x: f64, y: f64) -> Self {
         Self::with_kind(MarkerKind::Point {
             x,
             y,
-            symbol: Symbol::Circle,
+            symbol: Some(Symbol::Plus),
             size: DEFAULT_MARKER_SIZE,
         })
     }
@@ -258,12 +316,12 @@ impl Marker {
     }
 
     /// A horizontal-line marker at data `y` (silx `x` `None`). Its label
-    /// defaults to [`TextAnchor::TopRight`], the silx YMarker text default
-    /// (`horizontalalignment="right", verticalalignment="top"`); point and
+    /// defaults to [`TextAnchor::BottomRight`], the silx OpenGL YMarker label
+    /// (`align=RIGHT, valign=BOTTOM`: right-aligned, above the line); point and
     /// vertical-line markers keep the [`TextAnchor::TopLeft`] default.
     pub fn hline(y: f64) -> Self {
         Self {
-            text_anchor: TextAnchor::TopRight,
+            text_anchor: TextAnchor::BottomRight,
             ..Self::with_kind(MarkerKind::HLine { y })
         }
     }
@@ -271,15 +329,18 @@ impl Marker {
     fn with_kind(kind: MarkerKind) -> Self {
         Self {
             kind,
-            color: Color32::WHITE,
+            color: Color32::BLACK,
             text: None,
             bgcolor: None,
+            font: None,
             line_style: LineStyle::Solid,
             line_width: 1.0,
             y_axis: YAxis::Left,
             is_draggable: false,
+            is_selectable: false,
             constraint: MarkerConstraint::None,
             text_anchor: TextAnchor::TopLeft,
+            seq: DrawSeq::default(),
         }
     }
 
@@ -295,6 +356,12 @@ impl Marker {
         self
     }
 
+    /// Set the label font.
+    pub fn with_font(mut self, font: MarkerFont) -> Self {
+        self.font = Some(font);
+        self
+    }
+
     /// Set a background color for the label text.
     pub fn with_bgcolor(mut self, color: Color32) -> Self {
         self.bgcolor = Some(color);
@@ -303,9 +370,9 @@ impl Marker {
 
     /// Set the symbol of a point marker. No-op on the line kinds, which have no
     /// symbol.
-    pub fn with_symbol(mut self, symbol: Symbol) -> Self {
+    pub fn with_symbol(mut self, symbol: impl Into<Option<Symbol>>) -> Self {
         if let MarkerKind::Point { symbol: s, .. } = &mut self.kind {
-            *s = symbol;
+            *s = symbol.into();
         }
         self
     }
@@ -343,6 +410,13 @@ impl Marker {
         self
     }
 
+    /// Set whether a click may select the marker (silx `addMarker`
+    /// `selectable`).
+    pub fn with_selectable(mut self, selectable: bool) -> Self {
+        self.is_selectable = selectable;
+        self
+    }
+
     /// Set the drag constraint (silx `_setConstraint` and the `'horizontal'` /
     /// `'vertical'` presets).
     pub fn with_constraint(mut self, constraint: MarkerConstraint) -> Self {
@@ -369,38 +443,52 @@ impl Marker {
         }
     }
 
+    /// X position in data coordinates (silx `getXPosition`); `None` for a
+    /// horizontal-line marker.
+    pub fn x_position(&self) -> Option<f64> {
+        match self.kind {
+            MarkerKind::Point { x, .. } | MarkerKind::VLine { x } => Some(x),
+            MarkerKind::HLine { .. } => None,
+        }
+    }
+
+    /// Y position in data coordinates (silx `getYPosition`); `None` for a
+    /// vertical-line marker.
+    pub fn y_position(&self) -> Option<f64> {
+        match self.kind {
+            MarkerKind::Point { y, .. } | MarkerKind::HLine { y } => Some(y),
+            MarkerKind::VLine { .. } => None,
+        }
+    }
+
+    /// Move the marker to data `(x, y)` through its [`constraint`](Self::constraint)
+    /// (silx `MarkerBase.setPosition`). A line marker takes only its own coordinate.
+    pub fn set_position(&mut self, x: f64, y: f64) {
+        let from = self.position();
+        self.drag(from, (x, y));
+    }
+
     /// Whether the cursor (screen pixels) hits this marker under `transform`,
-    /// mirroring silx's per-kind marker pick test (`backends/BackendBase.py`
-    /// `pickItems`). The geometry is projected to pixels and compared against the
-    /// cursor with a [`MARKER_PICK_TOLERANCE_PX`] slop:
-    ///
-    /// - [`MarkerKind::Point`]: the cursor is within `size / 2 + tolerance` pixels
-    ///   of the projected point.
-    /// - [`MarkerKind::VLine`]: the cursor's X is within `tolerance + line_width / 2`
-    ///   of the projected line X *and* its Y lies within the data-area Y span.
-    /// - [`MarkerKind::HLine`]: the symmetric test on the projected line Y.
+    /// as silx `BackendOpenGL.pickItem` (`BackendOpenGL.py:1364-1405`): never
+    /// outside the data area, else within [`PICK_OFFSET_PX`] of the point, or
+    /// of the line across its axis.
     ///
     /// Pure (no egui input beyond the cursor position and the transform), so it is
     /// unit-testable and shared by the backend's `pick_marker` and the
     /// interaction layer's drag hit-test.
     pub fn pick(&self, transform: &Transform, cursor: Pos2) -> bool {
-        let tolerance = MARKER_PICK_TOLERANCE_PX + self.line_width.max(1.0) * 0.5;
+        if !transform.area.contains(cursor) {
+            return false;
+        }
         match self.kind {
-            MarkerKind::Point { x, y, size, .. } => {
-                let radius = size.max(1.0) * 0.5 + MARKER_PICK_TOLERANCE_PX;
-                transform.data_to_pixel(x, y).distance(cursor) <= radius
-            }
+            MarkerKind::Point { x, y, .. } => picks_point(cursor, transform.data_to_pixel(x, y)),
             MarkerKind::VLine { x } => {
                 let px = transform.data_to_pixel(x, transform.y.min).x;
-                (cursor.x - px).abs() <= tolerance
-                    && cursor.y >= transform.area.top() - tolerance
-                    && cursor.y <= transform.area.bottom() + tolerance
+                (cursor.x - px).abs() <= PICK_OFFSET_PX
             }
             MarkerKind::HLine { y } => {
                 let py = transform.data_to_pixel(transform.x.min, y).y;
-                (cursor.y - py).abs() <= tolerance
-                    && cursor.x >= transform.area.left() - tolerance
-                    && cursor.x <= transform.area.right() + tolerance
+                (cursor.y - py).abs() <= PICK_OFFSET_PX
             }
         }
     }
@@ -418,11 +506,12 @@ impl Marker {
     /// - [`MarkerKind::VLine`] takes only the filtered X (silx `XMarker.setPosition`).
     /// - [`MarkerKind::HLine`] takes only the filtered Y (silx `YMarker.setPosition`).
     ///
-    /// This is a no-op when [`is_draggable`](Marker::is_draggable) is `false`,
-    /// matching silx, which moves the item on drag only if `isDraggable()`.
+    /// Moves the marker whether or not it [`is_draggable`](Marker::is_draggable):
+    /// silx `drag` is `setPosition`, and only the interaction checks
+    /// `isDraggable()` before it starts a drag.
     pub fn drag(&mut self, from: (f64, f64), to: (f64, f64)) {
-        let constraint = self.constraint;
-        self.drag_with(to, |x, y| apply_constraint(constraint, from, (x, y)));
+        let constraint = self.constraint.clone();
+        self.drag_with(to, |x, y| apply_constraint(&constraint, from, (x, y)));
     }
 
     /// Drag the marker to `to`, filtering the target through an arbitrary
@@ -440,15 +529,11 @@ impl Marker {
     /// state, not drawn geometry. The serializable presets live on the marker as
     /// [`MarkerConstraint`] and route here via [`drag`](Marker::drag).
     ///
-    /// As with [`drag`](Marker::drag), this is a no-op when
-    /// [`is_draggable`](Marker::is_draggable) is `false`, and only the
+    /// As with [`drag`](Marker::drag), only the
     /// coordinate(s) relevant to the marker kind are updated: a point takes both
     /// filtered coordinates, a vertical line only the filtered X, a horizontal
     /// line only the filtered Y.
     pub fn drag_with(&mut self, to: (f64, f64), constraint: impl Fn(f64, f64) -> (f64, f64)) {
-        if !self.is_draggable {
-            return;
-        }
         let (fx, fy) = constraint(to.0, to.1);
         match &mut self.kind {
             MarkerKind::Point { x, y, .. } => {
@@ -492,6 +577,22 @@ mod tests {
     use super::*;
     use egui::{Rect, pos2};
 
+    #[test]
+    fn defaults_follow_silx_marker_base_and_marker() {
+        // silx `MarkerBase._DEFAULT_COLOR` is black, `Marker._DEFAULT_SYMBOL` is '+'.
+        for m in [
+            Marker::point(0.0, 0.0),
+            Marker::vline(0.0),
+            Marker::hline(0.0),
+        ] {
+            assert_eq!(m.color, Color32::BLACK);
+        }
+        match Marker::point(0.0, 0.0).kind {
+            MarkerKind::Point { symbol, .. } => assert_eq!(symbol, Some(Symbol::Plus)),
+            _ => unreachable!(),
+        }
+    }
+
     // 100×100 px area mapping data [0,10]×[0,10]; 1 data unit = 10 px, y flipped.
     fn t() -> Transform {
         Transform::new(
@@ -504,18 +605,18 @@ mod tests {
     }
 
     #[test]
-    fn point_defaults_are_circle_white_left_axis() {
+    fn point_defaults_are_plus_black_left_axis() {
         let m = Marker::point(1.0, 2.0);
         assert_eq!(
             m.kind,
             MarkerKind::Point {
                 x: 1.0,
                 y: 2.0,
-                symbol: Symbol::Circle,
+                symbol: Some(Symbol::Plus),
                 size: DEFAULT_MARKER_SIZE,
             }
         );
-        assert_eq!(m.color, Color32::WHITE);
+        assert_eq!(m.color, Color32::BLACK);
         assert_eq!(m.y_axis, YAxis::Left);
         assert_eq!(m.line_style, LineStyle::Solid);
         assert!(m.text.is_none() && m.bgcolor.is_none());
@@ -539,10 +640,33 @@ mod tests {
             MarkerKind::Point {
                 x: 0.0,
                 y: 0.0,
-                symbol: Symbol::Diamond,
+                symbol: Some(Symbol::Diamond),
                 size: 12.0,
             }
         );
+    }
+
+    #[test]
+    fn point_marker_can_have_no_symbol() {
+        // silx `addMarker(symbol="")`: a point marker that draws only its text.
+        let m = Marker::point(1.0, 2.0).with_symbol(None);
+        assert!(matches!(m.kind, MarkerKind::Point { symbol: None, .. }));
+        // The default is the plus, and a symbol can be set again.
+        assert!(matches!(
+            Marker::point(1.0, 2.0).kind,
+            MarkerKind::Point {
+                symbol: Some(Symbol::Plus),
+                ..
+            }
+        ));
+        let m = m.with_symbol(Symbol::Square);
+        assert!(matches!(
+            m.kind,
+            MarkerKind::Point {
+                symbol: Some(Symbol::Square),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -563,7 +687,7 @@ mod tests {
         let from = (1.0, 2.0);
         let to = (5.0, 6.0);
         assert_eq!(
-            apply_constraint(MarkerConstraint::None, from, to),
+            apply_constraint(&MarkerConstraint::None, from, to),
             (5.0, 6.0)
         );
     }
@@ -574,7 +698,7 @@ mod tests {
         let from = (1.0, 2.0);
         let to = (5.0, 6.0);
         assert_eq!(
-            apply_constraint(MarkerConstraint::Horizontal, from, to),
+            apply_constraint(&MarkerConstraint::Horizontal, from, to),
             (1.0, 6.0)
         );
     }
@@ -585,8 +709,26 @@ mod tests {
         let from = (1.0, 2.0);
         let to = (5.0, 6.0);
         assert_eq!(
-            apply_constraint(MarkerConstraint::Vertical, from, to),
+            apply_constraint(&MarkerConstraint::Vertical, from, to),
             (5.0, 2.0)
+        );
+    }
+
+    #[test]
+    fn a_custom_constraint_filters_every_drag_and_set_position() {
+        // silx `setConstraint(callable)`: the callable sees each target.
+        let mut m = Marker::vline(1.0).with_constraint(MarkerConstraint::Custom(
+            MarkerFilter::new(|x, y| (x.min(5.0), y)),
+        ));
+        m.drag((1.0, 0.0), (9.0, 3.0));
+        assert_eq!(m.x_position(), Some(5.0));
+        m.set_position(2.0, 0.0);
+        assert_eq!(m.x_position(), Some(2.0));
+        let same = m.constraint.clone();
+        assert_eq!(same, m.constraint);
+        assert_ne!(
+            same,
+            MarkerConstraint::Custom(MarkerFilter::new(|x, y| (x, y)))
         );
     }
 
@@ -611,11 +753,31 @@ mod tests {
     }
 
     #[test]
-    fn drag_with_is_a_noop_when_not_draggable() {
-        // Mirrors `drag`: no movement unless `is_draggable`.
+    fn drag_with_moves_a_marker_that_is_not_draggable() {
+        // silx `drag` is `setPosition`; only the interaction checks `isDraggable`.
         let mut m = Marker::point(1.0, 2.0);
         m.drag_with((5.0, 6.0), |x, y| (x, y));
-        assert_eq!(m.position(), (1.0, 2.0));
+        assert_eq!(m.position(), (5.0, 6.0));
+    }
+
+    #[test]
+    fn set_position_applies_the_constraint_against_the_current_position() {
+        let mut m = Marker::point(1.0, 2.0).with_constraint(MarkerConstraint::Horizontal);
+        m.set_position(5.0, 9.0);
+        assert_eq!(m.position(), (1.0, 9.0));
+        let mut v = Marker::vline(1.0);
+        v.set_position(7.0, 9.0);
+        assert_eq!(v.kind, MarkerKind::VLine { x: 7.0 });
+    }
+
+    #[test]
+    fn line_markers_have_no_position_on_the_other_axis() {
+        // silx `getXPosition` / `getYPosition` are `None` on the unused axis.
+        assert_eq!(Marker::vline(3.0).x_position(), Some(3.0));
+        assert_eq!(Marker::vline(3.0).y_position(), None);
+        assert_eq!(Marker::hline(4.0).x_position(), None);
+        assert_eq!(Marker::hline(4.0).y_position(), Some(4.0));
+        assert_eq!(Marker::point(1.0, 2.0).y_position(), Some(2.0));
     }
 
     #[test]
@@ -661,16 +823,6 @@ mod tests {
     }
 
     #[test]
-    fn drag_non_draggable_is_a_noop() {
-        // Default is_draggable == false: drag must not move the marker.
-        let mut m = Marker::point(1.0, 2.0);
-        assert!(!m.is_draggable);
-        let from = m.position();
-        m.drag(from, (5.0, 6.0));
-        assert_eq!(m.position(), (1.0, 2.0));
-    }
-
-    #[test]
     fn drag_line_markers_update_only_their_axis() {
         // VLine: only X updates (silx XMarker.setPosition takes constraint X).
         let mut v = Marker::vline(3.0).with_draggable(true);
@@ -694,11 +846,11 @@ mod tests {
 
     #[test]
     fn text_anchor_per_kind_defaults_match_silx() {
-        // silx addMarker: point & XMarker text ha="left" (TopLeft); YMarker
-        // text ha="right", va="top" (TopRight).
+        // silx OpenGL addMarker: point & XMarker text left/top (TopLeft);
+        // YMarker text right/bottom (BottomRight, above the line).
         assert_eq!(Marker::point(1.0, 2.0).text_anchor, TextAnchor::TopLeft);
         assert_eq!(Marker::vline(1.0).text_anchor, TextAnchor::TopLeft);
-        assert_eq!(Marker::hline(2.0).text_anchor, TextAnchor::TopRight);
+        assert_eq!(Marker::hline(2.0).text_anchor, TextAnchor::BottomRight);
     }
 
     #[test]
@@ -737,37 +889,49 @@ mod tests {
     }
 
     #[test]
-    fn pick_point_inside_radius_hits_outside_misses() {
-        // Point at data (5, 5) -> pixel (50, 50); size 10 -> radius 5+5 = 10px.
-        let m = Marker::point(5.0, 5.0).with_symbol_size(10.0);
-        // 9px away (just inside the 10px radius): hit.
-        assert!(m.pick(&t(), pos2(50.0 + 9.0, 50.0)));
-        // 12px away (outside the radius): miss.
-        assert!(!m.pick(&t(), pos2(50.0 + 12.0, 50.0)));
+    fn pick_point_is_a_three_px_square_whatever_the_symbol() {
+        // Point at data (5, 5) -> pixel (50, 50).
+        for m in [
+            Marker::point(5.0, 5.0),
+            Marker::point(5.0, 5.0)
+                .with_symbol(Symbol::Circle)
+                .with_symbol_size(30.0),
+        ] {
+            for (dx, dy) in [(3.0, 0.0), (0.0, -3.0), (3.0, 3.0), (-3.0, 3.0)] {
+                assert!(m.pick(&t(), pos2(50.0 + dx, 50.0 + dy)), "{dx} {dy}");
+            }
+            for (dx, dy) in [(3.5, 0.0), (0.0, -3.5), (3.5, 3.5)] {
+                assert!(!m.pick(&t(), pos2(50.0 + dx, 50.0 + dy)), "{dx} {dy}");
+            }
+        }
     }
 
     #[test]
-    fn pick_vline_near_x_within_span_hits_off_span_misses() {
-        // VLine at x=4 -> pixel x=40; line_width 1 -> tolerance 5+0.5 = 5.5px.
-        let v = Marker::vline(4.0);
-        // Within tolerance in X and inside the [0,100] y-span: hit.
+    fn pick_vline_within_three_px_inside_the_area() {
+        // VLine at x=4 -> pixel x=40, whatever its width.
+        let v = Marker::vline(4.0).with_line_width(8.0);
         assert!(v.pick(&t(), pos2(43.0, 50.0)));
-        // X too far from the line: miss even on-span.
-        assert!(!v.pick(&t(), pos2(60.0, 50.0)));
-        // On the line X but well outside the y-span (above the area): miss.
-        assert!(!v.pick(&t(), pos2(40.0, -50.0)));
+        assert!(v.pick(&t(), pos2(37.0, 0.0)));
+        assert!(!v.pick(&t(), pos2(43.5, 50.0)));
+        assert!(!v.pick(&t(), pos2(40.0, -1.0)));
     }
 
     #[test]
-    fn pick_hline_near_y_within_span_hits_off_span_misses() {
-        // HLine at y=8 -> pixel y=20 (y flipped); tolerance 5.5px.
-        let h = Marker::hline(8.0);
-        // Within tolerance in Y and inside the [0,100] x-span: hit.
+    fn pick_hline_within_three_px_inside_the_area() {
+        // HLine at y=8 -> pixel y=20 (y flipped).
+        let h = Marker::hline(8.0).with_line_width(8.0);
         assert!(h.pick(&t(), pos2(50.0, 23.0)));
-        // Y too far from the line: miss even on-span.
-        assert!(!h.pick(&t(), pos2(50.0, 60.0)));
-        // On the line Y but well outside the x-span (left of the area): miss.
-        assert!(!h.pick(&t(), pos2(-50.0, 20.0)));
+        assert!(h.pick(&t(), pos2(100.0, 17.0)));
+        assert!(!h.pick(&t(), pos2(50.0, 23.5)));
+        assert!(!h.pick(&t(), pos2(-1.0, 20.0)));
+    }
+
+    #[test]
+    fn pick_point_outside_the_area_misses() {
+        // silx `pickItem` answers only for a position in the plot area.
+        let m = Marker::point(0.0, 5.0);
+        assert!(m.pick(&t(), pos2(0.0, 50.0)));
+        assert!(!m.pick(&t(), pos2(-1.0, 50.0)));
     }
 
     #[test]

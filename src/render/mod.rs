@@ -6,12 +6,16 @@
 //! state is looked up here (`doc/design.md` §3).
 
 pub mod backend_wgpu;
+pub(crate) mod blend;
 pub mod gpu_curve;
 pub mod gpu_image;
 pub mod gpu_scene3d;
 pub mod jpeg;
 pub mod save;
 pub mod scene3d_items;
+pub mod scene3d_slice;
+pub mod scene3d_tree;
+pub(crate) mod text_raster;
 pub mod volume_raycaster;
 
 // Headless WGSL validation of the shaders in `shaders/` (naga parse + validate,

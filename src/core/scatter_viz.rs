@@ -108,7 +108,13 @@ fn in_circumcircle(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> bool {
     let c2 = cx * cx + cy * cy;
 
     let det = ax * (by * c2 - b2 * cy) - ay * (bx * c2 - b2 * cx) + a2 * (bx * cy - by * cx);
-    det > 0.0
+    // Points on the circle give a determinant that is pure rounding noise, and
+    // a noisy "inside" breaks the cavity (overlapping triangles). Treat anything
+    // within the rounding bound of the terms as on the circle, i.e. not inside.
+    let bound = (ax.abs() * ((by * c2).abs() + (b2 * cy).abs()))
+        + (ay.abs() * ((bx * c2).abs() + (b2 * cx).abs()))
+        + (a2 * ((bx * cy).abs() + (by * cx).abs()));
+    det > 1e-12 * bound
 }
 
 /// Bowyer-Watson incremental Delaunay triangulation of 2D points.
@@ -174,11 +180,12 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
     let d = dx.max(dy).max(f64::MIN_POSITIVE);
     let mid_x = 0.5 * (min_x + max_x);
     let mid_y = 0.5 * (min_y + max_y);
-    // Three vertices well outside the bounding box. The factor 20 gives ample
-    // margin so the super-triangle contains the whole point set.
-    let st0 = [mid_x - 20.0 * d, mid_y - d];
-    let st1 = [mid_x, mid_y + 20.0 * d];
-    let st2 = [mid_x + 20.0 * d, mid_y - d];
+    // Super vertices only fix the directions of the points at infinity (see
+    // `in_cavity`). Off-axis slopes keep the three infinite chords from lying
+    // exactly along grid rows, columns or diagonals of the input.
+    let st0 = [mid_x - 20.0 * d, mid_y - 0.713 * d];
+    let st1 = [mid_x + 0.137 * d, mid_y + 20.0 * d];
+    let st2 = [mid_x + 20.3 * d, mid_y - 0.911 * d];
 
     // Working vertex list: input points first, then the three super vertices.
     let n = pts.len();
@@ -191,7 +198,7 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
     let s2 = n + 2;
 
     // Each triangle stored CCW.
-    let mut tris: Vec<[usize; 3]> = vec![ccw(&verts, [s0, s1, s2])];
+    let mut tris: Vec<[usize; 3]> = vec![[s0, s2, s1]];
 
     for ip in 0..n {
         let p = verts[ip];
@@ -199,7 +206,7 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
         // Find triangles whose circumcircle contains p ("bad" triangles).
         let mut bad: Vec<usize> = Vec::new();
         for (ti, t) in tris.iter().enumerate() {
-            if in_circumcircle(verts[t[0]], verts[t[1]], verts[t[2]], p) {
+            if in_cavity(&verts, n, t, p) {
                 bad.push(ti);
             }
         }
@@ -227,8 +234,10 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
         }
 
         // Re-triangulate the cavity by connecting p to each boundary edge.
+        // Boundary edges keep the CCW direction of their bad triangle, so
+        // `[a, b, ip]` is CCW by construction.
         for [a, b] in boundary {
-            tris.push(ccw(&verts, [a, b, ip]));
+            tris.push([a, b, ip]);
         }
     }
 
@@ -244,12 +253,30 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
     Triangulation { triangles }
 }
 
-/// Order a triangle's three vertices counter-clockwise (positive signed area).
-fn ccw(verts: &[[f64; 2]], t: [usize; 3]) -> [usize; 3] {
-    if orient2d(verts[t[0]], verts[t[1]], verts[t[2]]) < 0.0 {
-        [t[0], t[2], t[1]]
-    } else {
-        t
+/// Whether `p` lies in the circumcircle of CCW triangle `t`, with the three
+/// super-triangle vertices (indices `>= n`) taken as points at infinity so the
+/// result is the true Delaunay triangulation and keeps every convex-hull edge.
+/// A triangle with one infinite vertex is the open half-plane left of its real
+/// edge `(a, b)` (plus the open segment `a`-`b`); with two it is the open
+/// half-plane through the real vertex on the side of the infinite chord.
+fn in_cavity(verts: &[[f64; 2]], n: usize, t: &[usize; 3], p: [f64; 2]) -> bool {
+    let inf = [t[0] >= n, t[1] >= n, t[2] >= n];
+    match inf.iter().filter(|&&f| f).count() {
+        0 => in_circumcircle(verts[t[0]], verts[t[1]], verts[t[2]], p),
+        1 => {
+            let k = inf.iter().position(|&f| f).unwrap();
+            let (a, b) = (verts[t[(k + 1) % 3]], verts[t[(k + 2) % 3]]);
+            let o = orient2d(a, b, p);
+            o > 0.0
+                || (o == 0.0 && (p[0] - a[0]) * (p[0] - b[0]) + (p[1] - a[1]) * (p[1] - b[1]) < 0.0)
+        }
+        2 => {
+            let k = inf.iter().position(|&f| !f).unwrap();
+            let a = verts[t[k]];
+            let (si, sj) = (verts[t[(k + 1) % 3]], verts[t[(k + 2) % 3]]);
+            (sj[0] - si[0]) * (p[1] - a[1]) - (sj[1] - si[1]) * (p[0] - a[0]) < 0.0
+        }
+        _ => true,
     }
 }
 
@@ -399,8 +426,9 @@ fn quadrilateral_grid_as_triangles(
 
 /// Arrange unstructured `(x, y)` points onto a detected grid for
 /// `Visualization.IRREGULAR_GRID`, faithful to silx's points-array construction
-/// (items/scatter.py:682-775). Returns `(points, dim0, dim1, swap_xy)`: a flat
-/// row-major `dim0 × dim1` grid whose first `x.len()` entries are the input
+/// (items/scatter.py:682-775). The grid is that of all the points, but only the
+/// `kept` ones are arranged on it. Returns `(points, dim0, dim1, swap_xy)`: a flat
+/// row-major `dim0 × dim1` grid whose first `kept.len()` entries are those
 /// points in data order (later entries pad an incomplete grid), and `swap_xy`
 /// telling the caller to swap the resulting coordinates back (silx stores a
 /// column-major grid transposed as `(y, x)`).
@@ -410,12 +438,16 @@ fn quadrilateral_grid_as_triangles(
 fn arrange_irregular_grid_points(
     x: &[f64],
     y: &[f64],
+    kept: &[usize],
+    params: &GridParameters,
 ) -> Option<(Vec<[f64; 2]>, usize, usize, bool)> {
-    let nbpoints = x.len();
+    let nbpoints = kept.len();
     if nbpoints < 2 {
         return None;
     }
-    let grid = detect_regular_grid(x, y)?;
+    let grid = regular_grid_info(x, y, params)?;
+    let x: Vec<f64> = kept.iter().map(|&i| x[i]).collect();
+    let y: Vec<f64> = kept.iter().map(|&i| y[i]).collect();
     let (mut s0, mut s1) = grid.shape; // (rows, cols)
     let order = grid.order;
     // silx: grow the shape so it includes every point.
@@ -498,8 +530,8 @@ fn arrange_irregular_grid_points(
 ///
 /// The points are arranged onto the detected grid
 /// (`arrange_irregular_grid_points`), expanded into a dual grid of cell
-/// corners, and emitted as `2` flat-shaded triangles per input point: every
-/// point owns four consecutive vertices carrying its colormapped `colors[k]`
+/// corners, and emitted as `2` flat-shaded triangles per point with finite
+/// coordinates: every input point `k` owns vertices `4k..4k+4` carrying its colormapped `colors[k]`
 /// (silx `gridcolors[first::4] = rgbacolors[:nbpoints]`). The caller maps
 /// `value` through a colormap before calling, as silx's `__applyColormapToData`
 /// does.
@@ -508,26 +540,41 @@ fn arrange_irregular_grid_points(
 /// do not form a guessable grid or fewer than two are given (silx renders a lone
 /// point as a square marker).
 #[must_use]
-pub fn irregular_grid_triangles(x: &[f64], y: &[f64], colors: &[Color32]) -> Option<Triangles> {
+pub fn irregular_grid_triangles(
+    x: &[f64],
+    y: &[f64],
+    colors: &[Color32],
+    params: &GridParameters,
+) -> Option<Triangles> {
     assert_eq!(x.len(), y.len(), "x and y must have the same length");
     assert_eq!(
         colors.len(),
         x.len(),
         "colors must have one entry per point"
     );
-    let nbpoints = x.len();
-    let (points, dim0, dim1, swap_xy) = arrange_irregular_grid_points(x, y)?;
-    let (mut coords, mut indices) = quadrilateral_grid_as_triangles(&points, dim0, dim1);
-    // Keep only the real points' quads (silx coords[:4*nb], indices[:2*nb]).
-    coords.truncate(4 * nbpoints);
-    indices.truncate(2 * nbpoints);
+    let finite: Vec<usize> = (0..x.len())
+        .filter(|&i| x[i].is_finite() && y[i].is_finite())
+        .collect();
+    let (points, dim0, dim1, swap_xy) = arrange_irregular_grid_points(x, y, &finite, params)?;
+    let (coords, _) = quadrilateral_grid_as_triangles(&points, dim0, dim1);
+    // Only the real points' quads are kept (silx coords[:4*nb]). A left-out
+    // point's vertices sit unreferenced on a drawn one, so that vertex `// 4`
+    // stays the source index.
+    let mut vertices = vec![coords[0]; 4 * x.len()];
+    let mut indices = Vec::with_capacity(2 * finite.len());
+    for (quad, &i) in coords.as_chunks::<4>().0.iter().zip(&finite) {
+        vertices[4 * i..4 * i + 4].copy_from_slice(quad);
+        let b = u32::try_from(4 * i).expect("vertex index fits in u32");
+        indices.push([b, b + 1, b + 2]);
+        indices.push([b + 1, b + 2, b + 3]);
+    }
     let (vx, vy): (Vec<f64>, Vec<f64>) = if swap_xy {
-        coords.iter().map(|c| (c[1], c[0])).unzip()
+        vertices.iter().map(|c| (c[1], c[0])).unzip()
     } else {
-        coords.iter().map(|c| (c[0], c[1])).unzip()
+        vertices.iter().map(|c| (c[0], c[1])).unzip()
     };
     // Flat-shade each cell: point k's four vertices share colors[k].
-    let mut vcolors = Vec::with_capacity(4 * nbpoints);
+    let mut vcolors = Vec::with_capacity(4 * x.len());
     for &c in colors {
         vcolors.extend_from_slice(&[c; 4]);
     }
@@ -538,26 +585,37 @@ pub fn irregular_grid_triangles(x: &[f64], y: &[f64], colors: &[Color32]) -> Opt
 /// `(px, py)`, mirroring silx `Scatter.pick`'s IRREGULAR_GRID branch
 /// (items/scatter.py:810-813: picked vertex `// 4`).
 ///
-/// `mesh` is the triangle mesh built by [`irregular_grid_triangles`]. The first
-/// triangle whose interior (with a tiny edge tolerance) contains the cursor maps
-/// to its source point via `triangle_index / 2` (each point owns two triangles).
+/// `mesh` is the triangle mesh built by [`irregular_grid_triangles`]. Among the
+/// vertices of every triangle containing the cursor, the one furthest from it
+/// (silx `GLPlotTriangles.pick`) maps to its source point via `vertex / 4`.
 /// Returns `None` when the cursor lies outside every cell.
 #[must_use]
 pub fn irregular_grid_pick(mesh: &Triangles, px: f64, py: f64) -> Option<usize> {
-    for (t, tri) in mesh.indices.iter().enumerate() {
-        let v = |i: usize| [mesh.x[i], mesh.y[i]];
-        let (a, b, c) = (v(tri[0] as usize), v(tri[1] as usize), v(tri[2] as usize));
+    let v = |i: u32| (mesh.x[i as usize], mesh.y[i as usize]);
+    let mut hit: Vec<u32> = Vec::new();
+    for tri in &mesh.indices {
+        let [a, b, c] = tri.map(|i| [mesh.x[i as usize], mesh.y[i as usize]]);
         if barycentric(a, b, c, [px, py]).is_some() {
-            return Some(t / 2);
+            hit.extend_from_slice(tri);
         }
     }
-    None
+    hit.sort_unstable();
+    hit.dedup();
+    // GLPlotTriangles.pick: furthest vertex first; numpy's flipped argsort
+    // gives ties to the later vertex.
+    let dist = |i: u32| {
+        let (x, y) = v(i);
+        (x - px).powi(2) + (y - py).powi(2)
+    };
+    let furthest = hit
+        .into_iter()
+        .reduce(|best, i| if dist(i) >= dist(best) { i } else { best })?;
+    Some(furthest as usize / 4)
 }
 
 /// Barycentric coordinates of point `p` within triangle `(a, b, c)`.
 ///
-/// Returns `None` when `p` lies outside the triangle (any coordinate negative
-/// beyond `eps`) or the triangle is degenerate (zero area). Coordinates sum to
+/// Returns `None` when `p` lies outside the triangle (any coordinate negative) or the triangle is degenerate (zero area). Coordinates sum to
 /// `1` and weight `a`, `b`, `c` respectively.
 fn barycentric(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> Option<[f64; 3]> {
     let det = orient2d(a, b, c);
@@ -569,9 +627,9 @@ fn barycentric(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> Option<[f6
     let wa = orient2d(b, c, p) / det;
     let wb = orient2d(c, a, p) / det;
     let wc = orient2d(a, b, p) / det;
-    // Allow a tiny tolerance on edges so vertices/edges sample as inside.
-    let eps = -1e-9;
-    if wa >= eps && wb >= eps && wc >= eps {
+    // Exact test, like matplotlib's trapezoid-map finder: vertices and edges
+    // are inside, anything beyond them is not.
+    if wa >= 0.0 && wb >= 0.0 && wc >= 0.0 {
         Some([wa, wb, wc])
     } else {
         None
@@ -690,14 +748,22 @@ pub fn scatter_line_profile(
     let tri = delaunay(x, y);
     let mut points = Vec::with_capacity(n_points);
     let mut profile = Vec::with_capacity(n_points);
+    // numpy.linspace(endpoint=True): `start + i * step`, the last sample
+    // exactly `stop`.
+    let div = n_points.saturating_sub(1).max(1) as f64;
+    let (step_x, step_y) = ((end.0 - start.0) / div, (end.1 - start.1) / div);
     for i in 0..n_points {
-        let t = if n_points <= 1 {
-            0.0
+        let last = n_points > 1 && i == n_points - 1;
+        let px = if last {
+            end.0
         } else {
-            i as f64 / (n_points - 1) as f64
+            start.0 + i as f64 * step_x
         };
-        let px = start.0 + (end.0 - start.0) * t;
-        let py = start.1 + (end.1 - start.1) * t;
+        let py = if last {
+            end.1
+        } else {
+            start.1 + i as f64 * step_y
+        };
         points.push([px, py]);
         profile.push(interpolate(&tri, x, y, values, px, py));
     }
@@ -735,9 +801,9 @@ impl GridImage {
     }
 
     /// The grid cell `(row, col)` containing data coordinates `(x, y)`, or `None`
-    /// when the point falls outside the image. Mirrors a backend image pick:
-    /// `col = ⌊(x − ox) / sx⌋`, `row = ⌊(y − oy) / sy⌋`, bounds-checked against
-    /// the shape. A negative scale (a reversed-bounds regular grid) is handled —
+    /// when the point falls outside the image. Mirrors silx `GLPlotImage.pick`:
+    /// `col = int((x − ox) / sx)`, `row = int((y − oy) / sy)`, with the upper
+    /// edge included (so `col == cols` there). A negative scale (a reversed-bounds regular grid) is handled —
     /// numerator and scale flip sign together so the cell index stays in range.
     #[must_use]
     pub fn cell(&self, x: f64, y: f64) -> Option<(usize, usize)> {
@@ -748,7 +814,8 @@ impl GridImage {
 /// Map data coordinates `(x, y)` to the row-major grid cell `(row, col)` for a
 /// grid of `shape` (rows, cols) placed at `origin` with per-axis `scale`, or
 /// `None` when the point is outside the grid or `scale` is zero / non-finite.
-/// Shared by [`GridImage::cell`] and [`BinnedStatistic::pick`].
+/// The far edge is inside, as in silx `GLPlotImage.pick`, and maps to
+/// `row == rows` / `col == cols`. Shared by [`GridImage::cell`] and [`BinnedStatistic::pick`].
 fn grid_cell(
     shape: (usize, usize),
     origin: (f64, f64),
@@ -760,18 +827,23 @@ fn grid_cell(
     if sx == 0.0 || sy == 0.0 {
         return None;
     }
-    let cf = (x - origin.0) / sx;
-    let rf = (y - origin.1) / sy;
-    if !cf.is_finite() || !rf.is_finite() || cf < 0.0 || rf < 0.0 {
+    // GLPlotImage.pick: inclusive `xMin <= x <= xMax` bounds, then `int()`
+    // truncation, so the far edge yields row/col == shape.
+    let span = |o: f64, s: f64, n: usize| {
+        let far = o + s * n as f64;
+        (o.min(far), o.max(far))
+    };
+    let (x_min, x_max) = span(origin.0, sx, shape.1);
+    let (y_min, y_max) = span(origin.1, sy, shape.0);
+    if !(x_min..=x_max).contains(&x) || !(y_min..=y_max).contains(&y) {
         return None;
     }
-    let col = cf.floor() as usize;
-    let row = rf.floor() as usize;
-    if row < shape.0 && col < shape.1 {
-        Some((row, col))
-    } else {
-        None
+    let cf = ((x - origin.0) / sx).trunc();
+    let rf = ((y - origin.1) / sy).trunc();
+    if !cf.is_finite() || !rf.is_finite() {
+        return None;
     }
+    Some((rf as usize, cf as usize))
 }
 
 /// The scatter point index for a [`crate::core::scatter_viz`]
@@ -1015,8 +1087,8 @@ pub fn detect_regular_grid(x: &[f64], y: &[f64]) -> Option<RegularGrid> {
     let y_monotonic = is_monotonic(y) != 0;
     let x_monotonic = is_monotonic(x) != 0;
     if x_monotonic || y_monotonic {
-        let (x_min, x_max) = min_max(x);
-        let (y_min, y_max) = min_max(y);
+        let (x_min, x_max) = min_max_with_inf(x);
+        let (y_min, y_max) = min_max_with_inf(y);
         let shape = if !y_monotonic || (x_max - x_min) >= (y_max - y_min) {
             // line along X
             (1, x.len())
@@ -1033,7 +1105,113 @@ pub fn detect_regular_grid(x: &[f64], y: &[f64]) -> Option<RegularGrid> {
     }
 }
 
-/// Min and max of `array`, ignoring non-finite values (silx `min_max`).
+/// The explicit regular-grid settings of a scatter (silx
+/// `VisualizationParameter.GRID_SHAPE`, `GRID_MAJOR_ORDER` and `GRID_BOUNDS`);
+/// each left `None` is guessed from the points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GridParameters {
+    /// `(rows, cols)` of the grid.
+    pub shape: Option<(usize, usize)>,
+    /// Major order of the points.
+    pub order: Option<GridMajorOrder>,
+    /// `((x_begin, y_begin), (x_end, y_end))`: the data coordinates of the first
+    /// and last grid cell centres.
+    pub bounds: Option<((f64, f64), (f64, f64))>,
+}
+
+/// silx `_RegularGridInfo`: the grid the points are placed on, shared by the
+/// REGULAR_GRID image, its pick and the IRREGULAR_GRID mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegularGridInfo {
+    /// `((x_begin, y_begin), (x_end, y_end))` cell-centre bounds.
+    pub bounds: ((f64, f64), (f64, f64)),
+    /// Data coordinate of the image's lower-left corner.
+    pub origin: (f64, f64),
+    /// Data-space size of one cell `(sx, sy)`.
+    pub scale: (f64, f64),
+    /// `(rows, cols)`, enlarged to hold every point.
+    pub shape: (usize, usize),
+    /// Major order of the points.
+    pub order: GridMajorOrder,
+}
+
+/// Per-axis grid bounds `(begin, end)`, ordered so the first sample is nearest
+/// `begin` (silx `__getRegularGridInfo`). Infinite coordinates are bounds like
+/// any other; `(NaN, NaN)` when no value is a number.
+pub(crate) fn grid_axis_bounds(coord: &[f64]) -> (f64, f64) {
+    let (min, max) = min_max_with_inf(coord);
+    let first = coord.first().copied().unwrap_or(min);
+    if (first - min) < (max - first) {
+        (min, max)
+    } else {
+        (max, min)
+    }
+}
+
+/// silx `Scatter.__getRegularGridInfo`: the grid of `(x, y)` from the explicit
+/// `params`, guessing what they leave open. The shape is enlarged along the slow
+/// dimension when there are more points than cells; the scale is
+/// `(end - begin) / max(1, n - 1)` per axis, with silx's zero-scale fallbacks.
+///
+/// `None` when there are no points or a missing shape/order cannot be guessed.
+#[must_use]
+pub fn regular_grid_info(x: &[f64], y: &[f64], params: &GridParameters) -> Option<RegularGridInfo> {
+    assert_eq!(x.len(), y.len(), "x and y must have the same length");
+    if x.is_empty() {
+        return None;
+    }
+    let (mut shape, order) = match (params.shape, params.order) {
+        (Some(shape), Some(order)) => (shape, order),
+        (shape, order) => {
+            let guess = detect_regular_grid(x, y)?;
+            (shape.unwrap_or(guess.shape), order.unwrap_or(guess.order))
+        }
+    };
+    let n = x.len();
+    if n > shape.0 * shape.1 {
+        match order {
+            GridMajorOrder::Row => shape.0 = n.div_ceil(shape.1.max(1)),
+            GridMajorOrder::Column => shape.1 = n.div_ceil(shape.0.max(1)),
+        }
+    }
+    let bounds = params.bounds.unwrap_or_else(|| {
+        let (xb, xe) = grid_axis_bounds(x);
+        let (yb, ye) = grid_axis_bounds(y);
+        ((xb, yb), (xe, ye))
+    });
+    let (begin, end) = bounds;
+    let mut sx = (end.0 - begin.0) / shape.1.saturating_sub(1).max(1) as f64;
+    let mut sy = (end.1 - begin.1) / shape.0.saturating_sub(1).max(1) as f64;
+    match (sx == 0.0, sy == 0.0) {
+        (true, true) => {
+            sx = 1.0;
+            sy = 1.0;
+        }
+        (true, false) => sx = sy,
+        (false, true) => sy = sx,
+        (false, false) => {}
+    }
+    Some(RegularGridInfo {
+        bounds,
+        origin: (begin.0 - 0.5 * sx, begin.1 - 0.5 * sy),
+        scale: (sx, sy),
+        shape,
+        order,
+    })
+}
+
+/// Min and max of `array`, ignoring NaN but keeping infinities (silx
+/// `min_max(array)`, `finite=False`). `(NaN, NaN)` when no value is a number.
+pub(crate) fn min_max_with_inf(array: &[f64]) -> (f64, f64) {
+    let mut range: Option<(f64, f64)> = None;
+    for &v in array.iter().filter(|v| !v.is_nan()) {
+        range = Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+    }
+    range.unwrap_or((f64::NAN, f64::NAN))
+}
+
+/// Min and max of `array`, ignoring non-finite values (silx
+/// `min_max(array, finite=True)`).
 /// Returns `(NaN, NaN)` for an all-non-finite or empty array.
 fn min_max(array: &[f64]) -> (f64, f64) {
     let mut min = f64::INFINITY;
@@ -1125,6 +1303,57 @@ impl BinnedStatistic {
     }
 }
 
+/// silx `VisualizationParameter.DATA_BOUNDS_HINT`: the expected data bounds,
+/// `((ymin, ymax), (xmin, xmax))` (Y first, as in silx), which only ever
+/// enlarge the extent of the binning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DataBoundsHint {
+    /// `(ymin, ymax)`.
+    pub y: (f64, f64),
+    /// `(xmin, xmax)`.
+    pub x: (f64, f64),
+}
+
+/// The silx binned-statistic visualization parameters
+/// (`BINNED_STATISTIC_SHAPE`, `BINNED_STATISTIC_FUNCTION`, `DATA_BOUNDS_HINT`),
+/// with silx's defaults: shape `(100, 100)` (`scatter.py:480`), `mean`, no hint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BinnedStatisticParams {
+    /// `(rows, cols)` = `(height, width)`.
+    pub shape: (usize, usize),
+    /// The reduction rendered as the image.
+    pub function: BinnedStatisticFunction,
+    /// Extent hint, enlarging the data extent.
+    pub bounds_hint: Option<DataBoundsHint>,
+}
+
+impl Default for BinnedStatisticParams {
+    fn default() -> Self {
+        Self {
+            shape: (100, 100),
+            function: BinnedStatisticFunction::Mean,
+            bounds_hint: None,
+        }
+    }
+}
+
+impl BinnedStatisticParams {
+    /// Defaults with the given `(rows, cols)`.
+    #[must_use]
+    pub fn with_shape(rows: usize, cols: usize) -> Self {
+        Self {
+            shape: (rows, cols),
+            ..Self::default()
+        }
+    }
+
+    /// Bin the points under these parameters.
+    #[must_use]
+    pub fn compute(&self, x: &[f64], y: &[f64], values: &[f64]) -> Option<BinnedStatistic> {
+        binned_statistic_with_hint(x, y, values, self.shape.0, self.shape.1, self.bounds_hint)
+    }
+}
+
 /// Bin `(x, y, value)` points into a `rows x cols` grid over the data extent and
 /// compute per-bin mean/count/sum (silx `Visualization.BINNED_STATISTIC`,
 /// `scatter.py::__getHistogramInfo`).
@@ -1134,14 +1363,19 @@ impl BinnedStatistic {
 /// axis: `scatter.py:499-501` calls `Histogramnd` without `last_bin_closed`, so
 /// a point on the upper edge — including the maximum point of either axis — is
 /// dropped, and an axis whose extent is degenerate admits nothing at all. See
-/// [`crate::core::histogram::bin_index`]. Points with a non-finite value are
-/// skipped.
+/// `crate::core::histogram::bin_index`. A non-finite value is not filtered
+/// (`Histogramnd` has no weight range): it counts its point and makes the bin
+/// sum and mean non-finite.
 ///
 /// `scale` is the bin size silx derives from the edge array,
 /// `span / n_bins` (`scatter.py:504-507`), which is `0.0` for a degenerate
 /// extent.
 ///
-/// Returns `None` when there are no finite points or `rows`/`cols` is 0.
+/// An axis with no finite value gives an empty grid whose origin and scale are
+/// NaN along it.
+///
+/// Returns `None` when there are no points, `rows`/`cols` is 0, or a `hint`
+/// meets an axis with no finite value (where silx raises).
 ///
 /// `x`, `y`, and `values` must have equal length.
 #[must_use]
@@ -1152,21 +1386,42 @@ pub fn binned_statistic(
     rows: usize,
     cols: usize,
 ) -> Option<BinnedStatistic> {
+    binned_statistic_with_hint(x, y, values, rows, cols, None)
+}
+
+/// [`binned_statistic`] over the data extent enlarged by `hint`
+/// (silx `scatter.py:493-503`: `min(dataMin, hintMin)`, `max(dataMax, hintMax)`).
+#[must_use]
+pub fn binned_statistic_with_hint(
+    x: &[f64],
+    y: &[f64],
+    values: &[f64],
+    rows: usize,
+    cols: usize,
+    hint: Option<DataBoundsHint>,
+) -> Option<BinnedStatistic> {
     assert_eq!(x.len(), y.len(), "x and y must have the same length");
     assert_eq!(
         values.len(),
         x.len(),
         "values must have one entry per point"
     );
-    if rows == 0 || cols == 0 {
+    if x.is_empty() || rows == 0 || cols == 0 {
         return None;
     }
 
     let (x_min, x_max) = min_max(x);
     let (y_min, y_max) = min_max(y);
-    if !x_min.is_finite() || !y_min.is_finite() {
-        return None; // no finite points
-    }
+    let (x_min, x_max, y_min, y_max) = match hint {
+        Some(_) if x_min.is_nan() || y_min.is_nan() => return None,
+        Some(h) => (
+            x_min.min(h.x.0),
+            x_max.max(h.x.1),
+            y_min.min(h.y.0),
+            y_max.max(h.y.1),
+        ),
+        None => (x_min, x_max, y_min, y_max),
+    };
 
     let x_span = x_max - x_min;
     let y_span = y_max - y_min;
@@ -1177,9 +1432,6 @@ pub fn binned_statistic(
     let mut sum = vec![0.0f64; rows * cols];
 
     for ((&xi, &yi), &vi) in x.iter().zip(y).zip(values) {
-        if !vi.is_finite() {
-            continue;
-        }
         // Column from X, row from Y. `bin_index` rejects non-finite coordinates
         // and both open edges of the extent.
         let (Some(c), Some(r)) = (
@@ -1290,6 +1542,32 @@ mod tests {
     // --- Delaunay triangulation ---------------------------------------------
 
     #[test]
+    fn interpolate_rejects_a_point_outside_the_hull_by_rounding() {
+        // matplotlib's TrapezoidMapTriFinder is exact: a point 1e-12 outside the
+        // hull edge is masked, not snapped onto the edge.
+        let x = [0.0, 1.0, 0.0];
+        let y = [0.0, 0.0, 1.0];
+        let v = [1.0, 2.0, 3.0];
+        let tri = delaunay(&x, &y);
+        assert_eq!(interpolate(&tri, &x, &y, &v, 0.25, -1e-12), None);
+        assert_eq!(interpolate(&tri, &x, &y, &v, 0.5, 0.0), Some(1.5));
+        assert_eq!(interpolate(&tri, &x, &y, &v, 1.0, 0.0), Some(2.0));
+    }
+
+    #[test]
+    fn delaunay_cocircular_points_triangulate_without_overlap() {
+        // Eight points on a circle: rounding noise in cos/sin must not make the
+        // triangulation overlap (matplotlib/Qhull: n - 2 = 6 triangles).
+        let (x, y): (Vec<f64>, Vec<f64>) = (0..8)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 8.0;
+                (a.cos(), a.sin())
+            })
+            .unzip();
+        assert_eq!(delaunay(&x, &y).len(), 6);
+    }
+
+    #[test]
     fn delaunay_three_points_one_triangle() {
         let tri = delaunay(&[0.0, 1.0, 0.0], &[0.0, 0.0, 1.0]);
         assert_eq!(tri.len(), 1);
@@ -1375,6 +1653,69 @@ mod tests {
         }
     }
 
+    /// Convex hull vertex indices (CCW, strictly convex) by monotone chain.
+    fn hull(x: &[f64], y: &[f64]) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..x.len()).collect();
+        idx.sort_by(|&a, &b| (x[a], y[a]).partial_cmp(&(x[b], y[b])).unwrap());
+        let o = |a: usize, b: usize, c: usize| orient2d([x[a], y[a]], [x[b], y[b]], [x[c], y[c]]);
+        let mut h: Vec<usize> = Vec::new();
+        for pass in 0..2 {
+            let start = h.len();
+            for &i in &idx {
+                while h.len() >= start + 2 && o(h[h.len() - 2], h[h.len() - 1], i) <= 0.0 {
+                    h.pop();
+                }
+                h.push(i);
+            }
+            h.pop();
+            idx.reverse();
+            let _ = pass;
+        }
+        h
+    }
+
+    /// Every convex-hull edge must carry a triangle, and the count must be the
+    /// Euler value `2n - 2 - h` (scipy.spatial.Delaunay on the same points).
+    fn assert_covers_hull(x: &[f64], y: &[f64]) {
+        let tri = delaunay(x, y);
+        let h = hull(x, y);
+        for k in 0..h.len() {
+            let (a, b) = (h[k], h[(k + 1) % h.len()]);
+            assert!(
+                tri.triangles
+                    .iter()
+                    .any(|t| t.contains(&a) && t.contains(&b)),
+                "no triangle on hull edge {a}-{b}"
+            );
+        }
+        assert_eq!(tri.len(), 2 * x.len() - 2 - h.len());
+    }
+
+    #[test]
+    fn delaunay_covers_every_hull_edge_random() {
+        let mut s: u64 = 12345;
+        let mut rnd = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..40 {
+            let (x, y): (Vec<f64>, Vec<f64>) =
+                (0..600).map(|_| (rnd() * 20.0, rnd() * 10.0)).unzip();
+            assert_covers_hull(&x, &y);
+        }
+    }
+
+    #[test]
+    fn delaunay_covers_nearly_collinear_hull_edge() {
+        // The top hull edge a-b is almost straight: the circle through a, b and
+        // the lone bulge point is far larger than any finite super-triangle.
+        let x = [0.0, 10.0, 5.0, 2.0, 8.0, 5.0];
+        let y = [0.0, 0.0, 1e-7, -3.0, -3.0, -6.0];
+        assert_covers_hull(&x, &y);
+    }
+
     // --- SOLID --------------------------------------------------------------
 
     #[test]
@@ -1453,6 +1794,17 @@ mod tests {
         for (g, want) in got.iter().zip([0.0, 1.5, 3.0]) {
             assert!((g - want).abs() < 1e-9, "got {g}, want {want}");
         }
+    }
+
+    #[test]
+    fn scatter_line_profile_samples_like_numpy_linspace() {
+        // numpy.linspace(0.3, 0.9, 5): `0.3 + i * step`, the last sample is
+        // exactly `stop` (0.3 + (0.9 - 0.3) * 1.0 rounds to a different double).
+        let (x, y, v) = ([0.0, 2.0, 0.0], [-1.0, -1.0, 1.0], [0.0; 3]);
+        let p = scatter_line_profile(&x, &y, &v, (0.3, 0.0), (0.9, 0.0), 5);
+        let step = (0.9 - 0.3) / 4.0;
+        assert_eq!(p.points[4][0], 0.9);
+        assert_eq!(p.points[2][0], 0.3 + 2.0 * step);
     }
 
     #[test]
@@ -1624,7 +1976,81 @@ mod tests {
         assert_eq!(grid.shape, (1, 6));
     }
 
+    /// `_guess_grid` calls `min_max(x)` without `finite=True` (scatter.py:173),
+    /// so an infinite coordinate widens the range it compares.
+    #[test]
+    fn detect_regular_grid_line_range_includes_infinite_coordinates() {
+        let x = [0.0, 1.0, f64::INFINITY];
+        let y = [0.0, 1.0, 2.0];
+        let grid = detect_regular_grid(&x, &y).expect("line detected");
+        assert_eq!(grid.shape, (1, 3), "x range is inf, wider than y");
+    }
+
+    /// Expected values from silx `Scatter.__getRegularGridInfo`, whose
+    /// `min_max(x)` keeps infinities (scatter.py:430-448).
+    #[test]
+    fn regular_grid_info_keeps_infinite_coordinates() {
+        let (n, i) = (f64::NAN, f64::INFINITY);
+        let six = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let rows = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        // [bounds begin x, y, end x, y, origin x, y, scale x, y]
+        let check = |x: &[f64], y: &[f64], shape: (usize, usize), want: [f64; 8]| {
+            let g = regular_grid_info(x, y, &GridParameters::default()).expect("grid");
+            assert_eq!(g.shape, shape);
+            let ((a, b), (c, d)) = g.bounds;
+            let got = [a, b, c, d, g.origin.0, g.origin.1, g.scale.0, g.scale.1];
+            assert!(
+                got.iter()
+                    .zip(want)
+                    .all(|(&g, w)| g == w || (g.is_nan() && w.is_nan())),
+                "{x:?} {y:?}: {got:?} want {want:?}"
+            );
+        };
+        check(
+            &six,
+            &[0.0, 0.0, 0.0, i, i, i],
+            (1, 6),
+            [0.0, 0.0, 5.0, i, -0.5, -i, 1.0, i],
+        );
+        check(
+            &[-i, 1.0, 2.0, -i, 1.0, 2.0],
+            &rows,
+            (2, 3),
+            [2.0, 0.0, -i, 1.0, i, -0.5, -i, 1.0],
+        );
+        check(
+            &[-i, 1.0, i, -i, 1.0, i],
+            &rows,
+            (2, 3),
+            [i, 0.0, -i, 1.0, i, -0.5, -i, 1.0],
+        );
+        check(
+            &[n, n, n],
+            &[0.0, 1.0, 2.0],
+            (3, 1),
+            [n, 0.0, n, 2.0, n, -0.5, n, 1.0],
+        );
+        check(
+            &[i, i, i],
+            &[0.0, 1.0, 2.0],
+            (3, 1),
+            [i, 0.0, i, 2.0, n, -0.5, n, 1.0],
+        );
+    }
+
     // --- BINNED_STATISTIC ---------------------------------------------------
+
+    /// `Histogramnd` filters weights only when `weight_min`/`weight_max` are
+    /// given, so a NaN value still counts its point and poisons the bin sum.
+    #[test]
+    fn binned_statistic_counts_points_with_non_finite_values() {
+        let x = [0.0, 0.1, 1.0];
+        let y = [0.0, 0.1, 1.0];
+        let v = [1.0, f64::NAN, 5.0];
+        let b = binned_statistic(&x, &y, &v, 1, 1).expect("binned");
+        assert_eq!(b.count, vec![2]);
+        assert!(b.sum[0].is_nan() && b.mean[0].is_nan());
+    }
 
     #[test]
     fn binned_statistic_2x2_mean_count_sum() {
@@ -1720,9 +2146,70 @@ mod tests {
     }
 
     #[test]
+    fn binned_statistic_hint_enlarges_the_extent_like_silx() {
+        // Oracle: silx Scatter (venv), shape (2, 3), x=[0..4], y=[0,1,0,1,0],
+        // v=[1..5]; hint ((-1, 2), (-2, 5)).
+        let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let y = [0.0, 1.0, 0.0, 1.0, 0.0];
+        let v = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let hint = DataBoundsHint {
+            y: (-1.0, 2.0),
+            x: (-2.0, 5.0),
+        };
+        let bs = binned_statistic_with_hint(&x, &y, &v, 2, 3, Some(hint)).expect("binned");
+        assert_eq!(bs.origin, (-2.0, -1.0));
+        assert!((bs.scale.0 - 7.0 / 3.0).abs() < 1e-12);
+        assert!((bs.scale.1 - 1.5).abs() < 1e-12);
+        assert_eq!(bs.count, vec![1, 1, 1, 0, 1, 1]);
+        assert_eq!(bs.sum, vec![1.0, 3.0, 5.0, 0.0, 2.0, 4.0]);
+        assert!(bs.mean[3].is_nan());
+        assert_eq!(bs.mean[5], 4.0);
+    }
+
+    #[test]
+    fn binned_statistic_hint_inside_the_data_changes_nothing() {
+        // Oracle: hint ((0.25, 0.5), (1, 3)) gives the same grid as no hint.
+        let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let y = [0.0, 1.0, 0.0, 1.0, 0.0];
+        let v = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let hint = DataBoundsHint {
+            y: (0.25, 0.5),
+            x: (1.0, 3.0),
+        };
+        let with = binned_statistic_with_hint(&x, &y, &v, 2, 3, Some(hint)).unwrap();
+        let without = binned_statistic(&x, &y, &v, 2, 3).unwrap();
+        assert_eq!(with.count, without.count);
+        assert_eq!(with.sum, without.sum);
+        assert_eq!((with.origin, with.scale), (without.origin, without.scale));
+        assert_eq!(without.count, vec![1, 1, 0, 0, 0, 0]);
+        assert_eq!(without.origin, (0.0, 0.0));
+        assert!((without.scale.0 - 4.0 / 3.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn binned_statistic_none_for_empty_or_zero_shape() {
         assert!(binned_statistic(&[], &[], &[], 2, 2).is_none());
         assert!(binned_statistic(&[0.0], &[0.0], &[1.0], 0, 2).is_none());
+    }
+
+    /// silx `__getHistogramInfo` for x `[nan, nan]`, y `[1, 2]`, shape (2, 2):
+    /// origin `(nan, 1.0)`, scale `(nan, 0.5)`, mean all nan, count and sum all
+    /// zero; all-infinite x gives the same. With a bounds hint it raises.
+    #[test]
+    fn binned_statistic_of_an_axis_with_no_finite_value_is_empty() {
+        for x in [[f64::NAN; 2], [f64::INFINITY, f64::NEG_INFINITY]] {
+            let bs = binned_statistic(&x, &[1.0, 2.0], &[1.0, 2.0], 2, 2).expect("empty grid");
+            assert!(bs.origin.0.is_nan() && bs.scale.0.is_nan());
+            assert_eq!((bs.origin.1, bs.scale.1), (1.0, 0.5));
+            assert!(bs.mean.iter().all(|m| m.is_nan()));
+            assert_eq!((bs.count, bs.sum), (vec![0; 4], vec![0.0; 4]));
+        }
+        let hint = DataBoundsHint {
+            y: (0.0, 10.0),
+            x: (-5.0, 5.0),
+        };
+        let x = [f64::NAN; 2];
+        assert!(binned_statistic_with_hint(&x, &[1.0, 2.0], &x, 2, 2, Some(hint)).is_none());
     }
 
     #[test]
@@ -1737,6 +2224,31 @@ mod tests {
     }
 
     // --- mode-specific picking (silx Scatter.pick) --------------------------
+
+    #[test]
+    fn regular_grid_pick_includes_the_upper_edge_like_glplotimage() {
+        // GLPlotImage.pick accepts xMin <= x <= xMax and returns int((x-ox)/sx),
+        // so the right edge gives column == cols (row-major: the next row's
+        // first index) and an edge past the last point gives no pick.
+        let image = GridImage {
+            data: vec![0.0; 6],
+            shape: (2, 3),
+            origin: (0.0, 0.0),
+            scale: (1.0, 1.0),
+        };
+        assert_eq!(
+            regular_grid_pick(&image, GridMajorOrder::Row, 6, 3.0, 0.5),
+            Some(3)
+        );
+        assert_eq!(
+            regular_grid_pick(&image, GridMajorOrder::Row, 6, 2.5, 2.0),
+            None
+        );
+        assert_eq!(
+            regular_grid_pick(&image, GridMajorOrder::Row, 6, 3.5, 0.5),
+            None
+        );
+    }
 
     #[test]
     fn regular_grid_pick_row_major_maps_cell_to_index() {
@@ -1930,7 +2442,8 @@ mod tests {
         let x = [0.0, 1.0, 0.0, 1.0];
         let y = [0.0, 0.0, 1.0, 1.0];
         let colors = [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::WHITE];
-        let mesh = irregular_grid_triangles(&x, &y, &colors).expect("buildable grid");
+        let mesh = irregular_grid_triangles(&x, &y, &colors, &GridParameters::default())
+            .expect("buildable grid");
         // 4 points -> 16 vertices, 8 triangles (2 per point).
         assert_eq!(mesh.x.len(), 16);
         assert_eq!(mesh.colors.len(), 16);
@@ -1947,7 +2460,8 @@ mod tests {
     fn irregular_grid_pick_maps_cursor_to_owning_cell() {
         let x = [0.0, 1.0, 0.0, 1.0];
         let y = [0.0, 0.0, 1.0, 1.0];
-        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4]).expect("buildable grid");
+        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4], &GridParameters::default())
+            .expect("buildable grid");
         // Each unit cell is centered on its data point (silx vertex // 4).
         assert_eq!(irregular_grid_pick(&mesh, 0.0, 0.0), Some(0));
         assert_eq!(irregular_grid_pick(&mesh, 1.0, 0.0), Some(1));
@@ -1958,11 +2472,41 @@ mod tests {
     }
 
     #[test]
+    fn irregular_grid_pick_on_a_shared_edge_takes_the_furthest_vertex() {
+        // silx GLPlotTriangles.pick sorts the unique vertices of every hit
+        // triangle furthest first and Scatter.pick takes `// 4` of the first, so
+        // a cursor on the edge shared by cells 0 and 1 resolves by distance
+        // (here a tie, which numpy's flipped argsort gives to the later vertex),
+        // not by which triangle comes first.
+        let x = [0.0, 1.0, 0.0, 1.0];
+        let y = [0.0, 0.0, 1.0, 1.0];
+        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4], &GridParameters::default())
+            .expect("buildable grid");
+        assert_eq!(irregular_grid_pick(&mesh, 0.5, 0.0), Some(1));
+    }
+
+    #[test]
+    fn irregular_grid_follows_the_explicit_major_order() {
+        // silx builds the mesh from the grid info, so GRID_MAJOR_ORDER = "row"
+        // changes the cells of points whose guess is column-major.
+        let (x, y) = ([0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        let red = [Color32::RED; 4];
+        let auto = irregular_grid_triangles(&x, &y, &red, &GridParameters::default()).unwrap();
+        let params = GridParameters {
+            order: Some(GridMajorOrder::Row),
+            ..GridParameters::default()
+        };
+        let row = irregular_grid_triangles(&x, &y, &red, &params).unwrap();
+        assert_ne!(auto.x, row.x);
+    }
+
+    #[test]
     fn irregular_grid_single_line_builds_one_cell_per_point_and_picks() {
         // Collinear points fall back to silx's single-line grid (a 2xN strip).
         let x = [0.0, 1.0, 2.0, 3.0];
         let y = [0.0, 0.0, 0.0, 0.0];
-        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4]).expect("buildable line");
+        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4], &GridParameters::default())
+            .expect("buildable line");
         assert_eq!(mesh.x.len(), 16, "4 points -> 16 vertices");
         assert_eq!(mesh.indices.len(), 8, "4 points -> 8 triangles");
         // Each data point lies inside its own cell.
@@ -1971,8 +2515,42 @@ mod tests {
     }
 
     #[test]
+    fn irregular_grid_leaves_non_finite_points_out_of_the_mesh() {
+        let x = [0.0, 1.0, 2.0, f64::NAN, 1.0, 2.0];
+        let y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let colors = [0, 1, 2, 3, 4, 5].map(Color32::from_gray);
+        let mesh = irregular_grid_triangles(&x, &y, &colors, &GridParameters::default())
+            .expect("five finite points");
+        // silx `Scatter._addBackendRenderer` coordinates for these points, four
+        // vertices per finite point.
+        let silx_x = [
+            -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.5,
+            1.5, 1.5, 1.5, 2.5, 2.5,
+        ];
+        let silx_y = [
+            0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 1.5, 0.5, 1.5,
+            0.5, 1.5, 0.5,
+        ];
+        assert_eq!(mesh.indices.len(), 10);
+        for (k, i) in [0, 1, 2, 4, 5].into_iter().enumerate() {
+            let quad = 4 * i..4 * i + 4;
+            assert_eq!(mesh.x[quad.clone()], silx_x[4 * k..4 * k + 4], "point {i}");
+            assert_eq!(mesh.y[quad.clone()], silx_y[4 * k..4 * k + 4], "point {i}");
+            assert_eq!(mesh.colors[quad], [colors[i]; 4], "point {i}");
+            let b = 4 * i as u32;
+            assert_eq!(mesh.indices[2 * k], [b, b + 1, b + 2]);
+            assert_eq!(mesh.indices[2 * k + 1], [b + 1, b + 2, b + 3]);
+        }
+        // The pick still names the source point.
+        assert_eq!(irregular_grid_pick(&mesh, 2.0, 1.0), Some(5));
+    }
+
+    #[test]
     fn irregular_grid_triangles_none_for_too_few_points() {
         // A single point cannot form a quadrilateral mesh (silx renders a square).
-        assert!(irregular_grid_triangles(&[0.0], &[0.0], &[Color32::RED]).is_none());
+        assert!(
+            irregular_grid_triangles(&[0.0], &[0.0], &[Color32::RED], &GridParameters::default())
+                .is_none()
+        );
     }
 }

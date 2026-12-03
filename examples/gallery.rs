@@ -21,7 +21,7 @@ use rsplot::{
     Box3D, Colormap, ColormapMesh3D, ColormapName, CompareImages, Cylinder3D, FitModelChoice,
     FitWidget, GraphGrid, Hexagon3D, ImageGeometry, ImageView, MeshDrawMode, Plot2D,
     PlotInteractionMode, PlotWidget, PointMarker, Roi, ScalarFieldView, Scatter3D, ScatterView,
-    Scene3dGeometry, SceneWidget, StackView, Vec3, YAxis, egui, mean_plus_std,
+    SceneWidget, StackView, Vec3, YAxis, egui, mean_plus_std,
 };
 
 /// A scene is a closure that draws into the harness root `Ui` each frame.
@@ -101,12 +101,13 @@ fn main() {
         plot.set_active_item(Some(handle));
         plot.drain_events();
 
+        let mut legend_selector = rsplot::LegendSelector::new();
         Box::new(move |ui: &mut egui::Ui| {
             egui::Panel::right("gallery_plot_widget_panel")
                 .default_size(220.0)
                 .show(ui, |ui| {
                     ui.heading("Legends");
-                    plot.show_legend(ui);
+                    plot.show_legend_selector(ui, &mut legend_selector);
                     ui.separator();
                     ui.heading("Active stats");
                     plot.show_active_stats(ui);
@@ -149,9 +150,6 @@ fn main() {
             egui::Panel::right("gallery_plot2d_panel")
                 .default_size(220.0)
                 .show(ui, |ui| {
-                    ui.heading("Legends");
-                    plot.show_legend(ui);
-                    ui.separator();
                     ui.heading("Active stats");
                     plot.show_active_stats(ui);
                 });
@@ -210,7 +208,6 @@ fn main() {
         sv.set_frame(sv.frame_count() / 2);
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                sv.perspective_ui(ui);
                 sv.show_frame_controls(ui);
                 sv.show(ui);
             });
@@ -222,8 +219,10 @@ fn main() {
         let (w, h) = (128u32, 128u32);
         let (a, b) = build_compare_images(w, h);
         let mut cmp = CompareImages::new(rs, 0);
-        cmp.set_images((w, h), &a, (w, h), &b, Colormap::viridis(0.0, 1.0))
+        cmp.set_images((w, h), &a, (w, h), &b)
             .expect("data matches dimensions");
+        cmp.center_lines();
+        *cmp.colormap_mut() = Colormap::viridis(0.0, 1.0);
         cmp.set_graph_title("CompareImages — A vs B");
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -242,7 +241,7 @@ fn main() {
         fit.set_data(&x, &y);
         // Iterative Gaussian fit (error column + reduced chi-square row), then
         // populate the result table + fitted curve so the snapshot is filled in.
-        fit.set_selected_choice(FitModelChoice::IterativeGaussian);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.perform_fit_choice();
         Box::new(move |ui: &mut egui::Ui| {
             fit.show(ui.ctx());
@@ -291,7 +290,7 @@ fn main() {
         let data = build_sinc_volume_cube(n);
         let mut view = ScalarFieldView::new(rs, 0);
         assert!(view.set_data(rs, &data, n, n, n), "cubic volume is valid");
-        view.add_auto_isosurface(rs, mean_plus_std, egui::Color32::from_rgb(255, 70, 90));
+        view.add_auto_isosurface(mean_plus_std, egui::Color32::from_rgb(255, 70, 90));
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 view.show(ui);
@@ -302,12 +301,10 @@ fn main() {
     // 10. SceneWidget — a lit ColormapMesh3D ripple surface + the cylindrical
     //     volumes (mirrors scene3d_mesh).
     capture("scene3d_mesh", (720.0, 600.0), 1.5, |rs| {
-        let mut geometry = Scene3dGeometry::new();
-        build_ripple_mesh().append_to(&mut geometry);
-        append_cylindrical_volumes(&mut geometry);
         let mut scene = SceneWidget::new(rs, 0);
+        scene.add_item(build_ripple_mesh());
+        add_cylindrical_volumes(&mut scene);
         scene.set_bounds(rs, (Vec3::new(-4.0, -4.0, -1.5), Vec3::new(4.0, 4.0, 3.0)));
-        scene.set_geometry(rs, geometry);
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 scene.show(ui);
@@ -318,11 +315,9 @@ fn main() {
     // 11. SceneWidget — a value-coloured 3D scatter cloud (mirrors
     //     scene3d_scatter / silx plot3dSceneWindow scatter).
     capture("scene3d_scatter", (720.0, 600.0), 1.5, |rs| {
-        let mut geometry = Scene3dGeometry::new();
-        build_scatter3d().append_to(&mut geometry);
         let mut scene = SceneWidget::new(rs, 0);
+        scene.add_item(build_scatter3d());
         scene.set_bounds(rs, (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)));
-        scene.set_geometry(rs, geometry);
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 scene.show(ui);
@@ -503,7 +498,7 @@ fn build_ripple_mesh() -> ColormapMesh3D {
 
 /// A box, a cylinder, and a hexagonal prism standing in a row at `z ≈ 2`
 /// (scene3d_mesh).
-fn append_cylindrical_volumes(geometry: &mut Scene3dGeometry) {
+fn add_cylindrical_volumes(scene: &mut SceneWidget) {
     let no_rotation = (0.0, [0.0, 0.0, 1.0]);
     let mut cube = Box3D::new();
     cube.set_data(
@@ -512,7 +507,7 @@ fn append_cylindrical_volumes(geometry: &mut Scene3dGeometry) {
         &[[-2.5, 0.0, 2.0]],
         no_rotation,
     );
-    cube.append_to(geometry);
+    scene.add_item(cube);
     let mut cyl = Cylinder3D::new();
     cyl.set_data(
         0.7,
@@ -522,7 +517,7 @@ fn append_cylindrical_volumes(geometry: &mut Scene3dGeometry) {
         &[[0.0, 0.0, 2.0]],
         no_rotation,
     );
-    cyl.append_to(geometry);
+    scene.add_item(cyl);
     let mut hex = Hexagon3D::new();
     hex.set_data(
         0.8,
@@ -531,7 +526,7 @@ fn append_cylindrical_volumes(geometry: &mut Scene3dGeometry) {
         &[[2.5, 0.0, 2.0]],
         no_rotation,
     );
-    hex.append_to(geometry);
+    scene.add_item(hex);
 }
 
 /// A value-coloured point cloud in the unit cube, Halton-sampled for a stable

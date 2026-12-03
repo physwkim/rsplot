@@ -30,12 +30,12 @@ pub enum ComplexMode {
     SquareAmplitude,
     /// `log10(|z|)` — the base-10 log of the amplitude.
     Log10Amplitude,
-    /// HSV composite: hue from the phase, value from the linearly normalized
-    /// amplitude (silx `AMPLITUDE_PHASE`).
+    /// Phase-colormap colours with the linearly normalized amplitude in alpha
+    /// (silx `AMPLITUDE_PHASE`).
     AmplitudePhase,
-    /// HSV composite: hue from the phase, value from the log10-normalized
-    /// amplitude over a settable displayed range (silx `LOG10_AMPLITUDE_PHASE`,
-    /// see [`crate::widget::complex_image_view::amplitude_phase_log_rgba`]).
+    /// Phase-colormap colours with the log10-normalized amplitude in alpha over
+    /// a settable displayed range (silx `LOG10_AMPLITUDE_PHASE`,
+    /// see [`crate::widget::complex_image_view::complex_to_rgba_log`]).
     Log10AmplitudePhase,
 }
 
@@ -63,8 +63,28 @@ impl ComplexMode {
             ComplexMode::Imaginary => "Imaginary part",
             ComplexMode::Log10Amplitude => "Log10(amplitude)",
             ComplexMode::AmplitudePhase => "Amplitude and Phase",
-            ComplexMode::Log10AmplitudePhase => "Log10 Amplitude and Phase",
+            ComplexMode::Log10AmplitudePhase => "Log10(Amp.) and Phase",
         }
+    }
+
+    /// The silx `ComplexMode` value string (`items/core.py:1221-1231`);
+    /// `Log10Amplitude` has no silx value, its id is `log10_amplitude`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ComplexMode::Absolute => "amplitude",
+            ComplexMode::Phase => "phase",
+            ComplexMode::Real => "real",
+            ComplexMode::Imaginary => "imaginary",
+            ComplexMode::SquareAmplitude => "square_amplitude",
+            ComplexMode::Log10Amplitude => "log10_amplitude",
+            ComplexMode::AmplitudePhase => "amplitude_phase",
+            ComplexMode::Log10AmplitudePhase => "log10_amplitude_phase",
+        }
+    }
+
+    /// silx `ComplexMode(value)` lookup by [`Self::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
     }
 
     /// `true` for modes whose displayed image is an RGBA composite rather than a
@@ -84,7 +104,7 @@ impl ComplexMode {
     /// - `Phase`           → `atan2(im, re)` = `numpy.angle`
     /// - `Real`            → `re`
     /// - `Imaginary`       → `im`
-    /// - `SquareAmplitude` → `re^2 + im^2` = `numpy.absolute(z) ** 2`
+    /// - `SquareAmplitude` → `hypot(re, im)^2` = `numpy.absolute(z) ** 2`
     /// - `Log10Amplitude`  → `log10(hypot(re, im))`
     ///
     /// Returns `0.0` for the RGBA composite modes
@@ -96,9 +116,44 @@ impl ComplexMode {
             ComplexMode::Phase => im.atan2(re),
             ComplexMode::Real => re,
             ComplexMode::Imaginary => im,
-            ComplexMode::SquareAmplitude => re * re + im * im,
+            ComplexMode::SquareAmplitude => {
+                let amplitude = re.hypot(im);
+                amplitude * amplitude
+            }
             ComplexMode::Log10Amplitude => re.hypot(im).log10(),
             ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// silx computes `numpy.absolute(z) ** 2`: the amplitude is rounded to
+    /// float32 before squaring (value from silx on a complex64 sample).
+    #[test]
+    fn square_amplitude_squares_the_rounded_amplitude() {
+        let got = ComplexMode::SquareAmplitude.to_scalar(0.418_098_84, 1.179_144_9);
+        assert_eq!(got, 1.565_189_4_f32);
+    }
+
+    /// The value strings of silx `ComplexMixIn.ComplexMode`.
+    #[test]
+    fn mode_names_are_the_silx_values() {
+        let silx = [
+            (ComplexMode::Absolute, "amplitude"),
+            (ComplexMode::Phase, "phase"),
+            (ComplexMode::Real, "real"),
+            (ComplexMode::Imaginary, "imaginary"),
+            (ComplexMode::AmplitudePhase, "amplitude_phase"),
+            (ComplexMode::Log10AmplitudePhase, "log10_amplitude_phase"),
+            (ComplexMode::SquareAmplitude, "square_amplitude"),
+        ];
+        for (mode, name) in silx {
+            assert_eq!(mode.name(), name);
+            assert_eq!(ComplexMode::from_name(name), Some(mode));
+        }
+        assert_eq!(ComplexMode::from_name("none"), None);
     }
 }

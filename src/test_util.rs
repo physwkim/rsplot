@@ -16,3 +16,16 @@ impl HeadlessRun for egui::Context {
         out
     }
 }
+
+/// A wgpu render state for a unit test. Qt's raster engine does not dither,
+/// and egui's dither and texture filtering round differently on Metal and
+/// DX12 than on lavapipe, so the renderer is egui_kittest's predictable one.
+pub fn render_state() -> egui_wgpu::RenderState {
+    egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        egui_wgpu::RendererOptions::PREDICTABLE,
+    )
+}
+
+/// Noto Sans, the font silx's Qt captures were taken with.
+pub const NOTO_SANS: &[u8] = include_bytes!("../tests/fixtures/fonts/NotoSans-Regular.ttf");

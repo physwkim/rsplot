@@ -66,12 +66,11 @@ pub enum StatScope {
 /// Result of the full silx statistic set for one item.
 ///
 /// Every field is `Option<f64>` (or a coordinate tuple): `None` means the
-/// statistic is undefined for the input — an empty clip, `std` over data
-/// containing a non-finite value (`numpy.ma` `masked`), or (for
-/// [`Self::com`]) data summing to zero — the silx `StatCOM` returns `NaN` in
-/// that case (stats.py:894-895), which we surface as `None`. NaN produced by
-/// the data itself (e.g. the mean of NaN-bearing data) stays `Some(NaN)`,
-/// mirroring silx displaying `nan`.
+/// statistic is undefined for the input — an empty clip (but see
+/// [`Self::coord_min`]), or `std` over data
+/// containing a non-finite value (`numpy.ma` `masked`). A NaN silx computes
+/// (the mean of NaN-bearing data, the COM of data summing to zero) stays
+/// `Some(NaN)`, mirroring silx displaying `nan`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
     /// Number of input values (before the on-limits/ROI clip).
@@ -107,7 +106,8 @@ pub struct Stats {
     /// Data coordinates of the first minimum value (silx `StatCoordMin`,
     /// stats.py:841). Curve: `(x, None)`. Image/scatter: `(x, y)`. When any
     /// included value is NaN this is the first NaN's coordinates (numpy
-    /// `argmin` returns the first NaN index).
+    /// `argmin` returns the first NaN index). When a mask hides every sample,
+    /// silx reports the first sample's coordinates and a NaN [`Self::com`].
     pub coord_min: ComCoord,
     /// Data coordinates of the first maximum value (silx `StatCoordMax`,
     /// stats.py:860). Curve: `(x, None)`. Image/scatter: `(x, y)`. Same
@@ -177,6 +177,7 @@ impl Stats {
                 let (lo, hi) = order(from, to);
                 let inside = x >= lo && x <= hi;
                 if !inside {
+                    acc.mask(x, None);
                     continue;
                 }
             }
@@ -185,6 +186,7 @@ impl Stats {
                 let (lo, hi) = order(x_range.0, x_range.1);
                 let inside = x >= lo && x <= hi;
                 if !inside {
+                    acc.mask(x, None);
                     continue;
                 }
             }
@@ -228,6 +230,28 @@ impl Stats {
             }
             acc.push(v, x, Some(y));
         }
+        // On limits silx compresses the arrays, so its length is what stayed.
+        acc.scatter_array(acc.included);
+        acc.finish(count)
+    }
+
+    /// Compute scatter statistics restricted to an x-range ROI `[from, to]`.
+    ///
+    /// Mirrors silx `_ScatterContext` ROI masking (stats.py:480-485): the mask
+    /// is `(x < from) | (x > to)`, so a NaN x is **kept**, unlike the curve
+    /// mask (`~((from <= x) & (x <= to))`) which drops it.
+    pub fn for_scatter_roi(xs: &[f64], ys: &[f64], values: &[f64], from: f64, to: f64) -> Self {
+        let count = xs.len().min(ys.len()).min(values.len());
+        let mut acc = Accumulator::default();
+        for i in 0..count {
+            let x = xs[i];
+            if x < from || x > to {
+                acc.mask(x, Some(ys[i]));
+                continue;
+            }
+            acc.push(values[i], x, Some(ys[i]));
+        }
+        acc.scatter_array(count);
         acc.finish(count)
     }
 
@@ -275,27 +299,17 @@ impl Stats {
                 let (lx, hx) = order(x_range.0, x_range.1);
                 let (ly, hy) = order(y_range.0, y_range.1);
                 // silx: index = int((value - origin) / scale) (stats.py:554-557).
-                // A negative scale flips the order, so re-order the indices.
                 let to_ix = |v: f64| ((v - origin.0) / scale.0) as i64;
                 let to_iy = |v: f64| ((v - origin.1) / scale.1) as i64;
-                let mut ix0 = to_ix(lx);
-                let mut ix1 = to_ix(hx);
-                let mut iy0 = to_iy(ly);
-                let mut iy1 = to_iy(hy);
-                if ix0 > ix1 {
-                    std::mem::swap(&mut ix0, &mut ix1);
-                }
-                if iy0 > iy1 {
-                    std::mem::swap(&mut iy0, &mut iy1);
-                }
+                let (ix0, ix1, iy0, iy1) = (to_ix(lx), to_ix(hx), to_iy(ly), to_iy(hy));
                 // silx clips to [0, size-1] (stats.py:559-560).
                 let cx0 = ix0.clamp(0, width as i64 - 1);
                 let cx1 = ix1.clamp(0, width as i64 - 1);
                 let cy0 = iy0.clamp(0, height as i64 - 1);
                 let cy1 = iy1.clamp(0, height as i64 - 1);
                 // silx collapses to empty when xmax <= xmin or ymax <= ymin
-                // *after* clipping (stats.py:562-566): a single-column or
-                // single-row selection counts as empty.
+                // *after* clipping, without reordering (stats.py:562-566): a
+                // single-column/row or negative-scale selection is empty.
                 if cx1 <= cx0 || cy1 <= cy0 {
                     return Stats {
                         count,
@@ -319,18 +333,90 @@ impl Stats {
                 acc.push(v, x, Some(y));
             }
         }
-        acc.finish(count)
+        let mut stats = acc.finish(count);
+        if stats.included_count > 0 {
+            let window = (xmin, xmax, ymin, ymax);
+            stats.com = image_com(data, (width, height), window, origin, scale);
+        }
+        stats
     }
 }
 
-/// Single-pass accumulator shared by curve, scatter, and image paths.
+/// `numpy.sum` over one contiguous run of f64: the pairwise summation of
+/// numpy's `DOUBLE_add` reduce (loops.c.src `pairwise_sum`), 8 interleaved
+/// partial sums up to 128 elements and a halving split above.
+fn numpy_sum(a: &[f64]) -> f64 {
+    const BLOCK: usize = 128;
+    let n = a.len();
+    if n < 8 {
+        return a.iter().fold(-0.0, |sum, v| sum + v);
+    }
+    if n <= BLOCK {
+        let mut r: [f64; 8] = a[..8].try_into().expect("eight values");
+        let end = n - n % 8;
+        for chunk in a[8..end].as_chunks::<8>().0 {
+            for (partial, v) in r.iter_mut().zip(chunk) {
+                *partial += v;
+            }
+        }
+        let head = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        return a[end..].iter().fold(head, |sum, v| sum + v);
+    }
+    let half = n / 2;
+    let half = half - half % 8;
+    numpy_sum(&a[..half]) + numpy_sum(&a[half..])
+}
+
+/// silx `StatCOM.calculate` for an image (stats.py:990-1008) over the masked
+/// array `_ImageContext` builds (stats.py:647-691): every sum runs over the
+/// whole image with the pixels outside the window as 0 (`MaskedArray.sum` is
+/// `filled(0).sum`), so a window sums in the same order as the full image. The
+/// values are summed over the other axis first (a row sum is pairwise, the
+/// column sum adds the rows one after another), then `numpy.sum(axis * that)
+/// / numpy.sum(values)`. A pixel missing from `data` counts as masked.
+fn image_com(
+    data: &[f64],
+    (width, height): (usize, usize),
+    (xmin, xmax, ymin, ymax): (usize, usize, usize, usize),
+    origin: (f64, f64),
+    scale: (f64, f64),
+) -> ComCoord {
+    let mut filled = vec![0.0; width * height];
+    for row in ymin..=ymax {
+        let at = row * width;
+        let line = data.get(at + xmin..=at + xmax).unwrap_or_default();
+        filled[at + xmin..at + xmin + line.len()].copy_from_slice(line);
+    }
+    let mut columns = filled[..width].to_vec();
+    for line in filled.chunks(width).skip(1) {
+        columns.iter_mut().zip(line).for_each(|(c, v)| *c += v);
+    }
+    let rows: Vec<f64> = filled.chunks(width).map(numpy_sum).collect();
+    let sum = numpy_sum(&filled);
+    // silx gives NaN on every axis for a zero sum (stats.py:894-895).
+    let weight = if sum == 0.0 { f64::NAN } else { sum };
+    let along = |sums: &[f64], origin: f64, scale: f64| {
+        let weighted: Vec<f64> = sums
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (origin + scale * i as f64) * s)
+            .collect();
+        numpy_sum(&weighted) / weight
+    };
+    ComCoord {
+        x: Some(along(&columns, origin.0, scale.0)),
+        y: Some(along(&rows, origin.1, scale.1)),
+    }
+}
+
+/// Single-pass accumulator shared by curve, scatter, image and ROI paths.
 ///
 /// Every pushed value is inside the on-limits/ROI clip (the only filter,
 /// matching silx's `numpy.ma` mask). Non-finite values participate per the
 /// numpy rules described in the module docs. A push's `y` is `Some` for 2D
 /// data (image/scatter) and `None` for curves — one meaning, no sentinel.
 #[derive(Default)]
-struct Accumulator {
+pub(crate) struct Accumulator {
     included: usize,
     // Plain sum for mean/sum/COM denominator — NaN/±inf propagate like
     // numpy.sum over the unmasked values.
@@ -359,10 +445,33 @@ struct Accumulator {
     // Whether the data is 2D (every push carried Some(y)): selects the 2D
     // COM shape even when no extremum position was recorded (all-NaN data).
     two_d: bool,
+    // Position of the first sample a mask hid: silx's argmin/argmax of a
+    // fully masked array is index 0.
+    masked_pos: Option<(f64, Option<f64>)>,
+    // The values have no position silx would report.
+    unlocated: bool,
 }
 
 impl Accumulator {
-    fn push(&mut self, value: f64, x: f64, y: Option<f64>) {
+    /// The number of pushed samples.
+    pub(crate) fn included(&self) -> usize {
+        self.included
+    }
+
+    /// A sample that stays in silx's array but outside the ROI/on-limits
+    /// mask. Not for a clip that removes samples (scatter on-limits).
+    pub(crate) fn mask(&mut self, x: f64, y: Option<f64>) {
+        self.masked_pos.get_or_insert((x, y));
+    }
+
+    /// The length of the scatter's value array as silx holds it. Under two
+    /// points silx takes it for gridded 1D data, which does not fit the two
+    /// axes: no COM or argmin/argmax coordinates (stats.py:149-186).
+    pub(crate) fn scatter_array(&mut self, len: usize) {
+        self.unlocated = len < 2;
+    }
+
+    pub(crate) fn push(&mut self, value: f64, x: f64, y: Option<f64>) {
         self.included += 1;
         self.two_d |= y.is_some();
         self.sum += value;
@@ -403,20 +512,35 @@ impl Accumulator {
         }
     }
 
-    fn finish(self, count: usize) -> Stats {
+    pub(crate) fn finish(self, count: usize) -> Stats {
+        let unlocated = self.unlocated;
+        let mut stats = self.reduce(count);
+        if unlocated {
+            stats.com = ComCoord::NONE;
+            stats.coord_min = ComCoord::NONE;
+            stats.coord_max = ComCoord::NONE;
+        }
+        stats
+    }
+
+    fn reduce(self, count: usize) -> Stats {
+        let coord = |pos: (f64, Option<f64>)| ComCoord {
+            x: Some(pos.0),
+            y: pos.1,
+        };
         if self.included == 0 {
+            let nan = |pos: (f64, Option<f64>)| (f64::NAN, pos.1.map(|_| f64::NAN));
+            let first = self.masked_pos.map_or(ComCoord::NONE, coord);
             return Stats {
                 count,
-                included_count: 0,
+                com: self.masked_pos.map_or(ComCoord::NONE, |p| coord(nan(p))),
+                coord_min: first,
+                coord_max: first,
                 ..Stats::default()
             };
         }
         // numpy.ma.mean = sum / unmasked count; NaN/±inf propagate.
         let mean = self.sum / self.included as f64;
-        let coord = |pos: (f64, Option<f64>)| ComCoord {
-            x: Some(pos.0),
-            y: pos.1,
-        };
         // min/max: all-NaN data leaves combo.min_max at its `data[0]` init,
         // i.e. NaN (combo.pyx:153-170) — not None (None is empty-clip only).
         let (min, max) = if self.inited {
@@ -429,15 +553,12 @@ impl Accumulator {
             Some(pos) => (coord(pos), coord(pos)),
             None => (coord(self.min_pos), coord(self.max_pos)),
         };
-        // COM: undefined (silx NaN, stats.py:894) when sum == 0; a NaN sum
-        // is NOT the undefined case — it propagates into the components.
-        let com = if self.sum == 0.0 {
-            ComCoord::NONE
-        } else {
-            ComCoord {
-                x: Some(self.com_x_num / self.sum),
-                y: self.two_d.then(|| self.com_y_num / self.sum),
-            }
+        // silx gives NaN on every axis for a zero sum (stats.py:894-895),
+        // whatever the numerators are.
+        let weight = if self.sum == 0.0 { f64::NAN } else { self.sum };
+        let com = ComCoord {
+            x: Some(self.com_x_num / weight),
+            y: self.two_d.then(|| self.com_y_num / weight),
         };
         Stats {
             count,
@@ -466,6 +587,58 @@ fn order(a: f64, b: f64) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
+    /// silx's COM of the stats-widget image (a 128x96 float32 Gaussian) is
+    /// `numpy.sum(axis * values.sum(axis=other)) / numpy.sum(values)`, whose
+    /// pairwise summation differs from one running sum in the last digits.
+    #[test]
+    fn image_com_sums_in_numpy_order() {
+        let (w, h) = (128usize, 96usize);
+        let data: Vec<f64> = (0..w * h)
+            .map(|i| {
+                let cx = ((i % w) as f64 - w as f64 / 2.0) / (w as f64 / 4.0);
+                let cy = ((i / w) as f64 - h as f64 / 2.0) / (h as f64 / 4.0);
+                f64::from((-0.5 * (cx * cx + cy * cy)).exp() as f32)
+            })
+            .collect();
+        let s = Stats::for_image(&data, w, h, (0.0, 0.0), (1.0, 1.0), StatScope::All);
+        assert_eq!(s.com.x, Some(63.886868568749684));
+        assert_eq!(s.com.y, Some(47.88686694846232));
+    }
+
+    /// silx sums the whole masked image with the pixels outside the window as
+    /// 0, so an on-limits window groups its additions like the full image.
+    /// Expected values: `StatCOM` on the masked array of window x 10..=100,
+    /// y 5..=80 over values spanning twelve decades, where the grouping shows.
+    #[test]
+    fn image_com_of_a_window_sums_the_whole_image() {
+        let (w, h) = (128usize, 96usize);
+        let data: Vec<f64> = (0..w * h)
+            .map(|i| f64::from(10f64.powf(((i * 7919) % 1000) as f64 / 62.5 - 8.0) as f32))
+            .collect();
+        let scope = StatScope::OnLimits {
+            x_range: (10.0, 100.0),
+            y_range: (5.0, 80.0),
+        };
+        let s = Stats::for_image(&data, w, h, (0.0, 0.0), (1.0, 1.0), scope);
+        assert_eq!(s.com.x, Some(54.97926918394578));
+        assert_eq!(s.com.y, Some(42.613572663824705));
+    }
+
+    /// silx `_ScatterContext` ROI mask is `(x < from) | (x > to)`, so a NaN x
+    /// stays included (unlike the curve mask). Values from numpy.
+    #[test]
+    fn scatter_roi_keeps_nan_x_like_silx() {
+        let xs = [0.0, 1.0, f64::NAN, 5.0];
+        let ys = [0.0, 1.0, 2.0, 3.0];
+        let v = [1.0, 2.0, 3.0, 4.0];
+        let s = Stats::for_scatter_roi(&xs, &ys, &v, 0.0, 2.0);
+        assert_eq!(s.included_count, 3);
+        assert_eq!(s.sum, Some(6.0));
+        assert_eq!(s.mean, Some(2.0));
+        assert_eq!((s.min, s.max), (Some(1.0), Some(3.0)));
+        assert!(s.com.x.unwrap().is_nan());
+    }
+
     use super::*;
 
     fn approx(a: f64, b: f64) {
@@ -629,12 +802,99 @@ mod tests {
     }
 
     #[test]
-    fn curve_com_all_zero_is_none() {
-        // sum(y) == 0 -> silx returns NaN -> we surface None.
-        let s = Stats::for_curve(&[0.0, 1.0, 2.0], &[0.0, 0.0, 0.0], StatScope::All);
-        assert_eq!(s.included_count, 3);
-        approx(s.sum.unwrap(), 0.0);
-        assert_eq!(s.com, ComCoord::NONE);
+    fn com_of_values_summing_to_zero_is_nan_per_axis() {
+        // silx StatCOM: "(nan,)" for the curve x=[1,2] y=[2,-2], "(nan, nan)"
+        // for that scatter and for a 2x2 zero image (stats.py:894-895).
+        let curve = Stats::for_curve(&[1.0, 2.0], &[2.0, -2.0], StatScope::All);
+        assert!(curve.com.x.unwrap().is_nan());
+        assert_eq!(curve.com.y, None);
+        let scatter = Stats::for_scatter(&[1.0, 2.0], &[0.0, 1.0], &[2.0, -2.0], StatScope::All);
+        let image = Stats::for_image(&[0.0; 4], 2, 2, (0.0, 0.0), (1.0, 1.0), StatScope::All);
+        for com in [scatter.com, image.com] {
+            assert!(com.x.unwrap().is_nan());
+            assert!(com.y.unwrap().is_nan());
+        }
+    }
+
+    #[test]
+    fn selection_masking_every_sample_reports_the_first_position() {
+        // silx with ROI (10, 20): x=[0..4] y=[3,nan,1,5,2] shows
+        // "-- | (0.0,) | -- | (0.0,) | (nan,)", x=[1,2] y=[2,-2] "(1.0,)", the
+        // scatter x=[1,2] y=[0,1] "(1.0, 0.0)" and "(nan, nan)".
+        let ys = [3.0, f64::NAN, 1.0, 5.0, 2.0];
+        let xs = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let limits = StatScope::OnLimits {
+            x_range: (10.0, 20.0),
+            y_range: (0.0, 1.0),
+        };
+        for (stats, first) in [
+            (Stats::for_curve_roi(&xs, &ys, 10.0, 20.0), 0.0),
+            (Stats::for_curve(&xs, &ys, limits), 0.0),
+            (
+                Stats::for_curve_roi(&[1.0, 2.0], &[2.0, -2.0], 10.0, 20.0),
+                1.0,
+            ),
+        ] {
+            assert_eq!(stats.included_count, 0);
+            assert_eq!((stats.min, stats.mean, stats.sum), (None, None, None));
+            let at = ComCoord {
+                x: Some(first),
+                y: None,
+            };
+            assert_eq!((stats.coord_min, stats.coord_max), (at, at));
+            assert!(stats.com.x.unwrap().is_nan());
+            assert_eq!(stats.com.y, None);
+        }
+        let scatter = Stats::for_scatter_roi(&[1.0, 2.0], &[0.0, 1.0], &[2.0, -2.0], 10.0, 20.0);
+        let at = ComCoord {
+            x: Some(1.0),
+            y: Some(0.0),
+        };
+        assert_eq!((scatter.coord_min, scatter.coord_max), (at, at));
+        assert!(scatter.com.x.unwrap().is_nan() && scatter.com.y.unwrap().is_nan());
+        // On limits silx compresses a scatter instead: nothing is left to
+        // point at.
+        let scatter = Stats::for_scatter(&[1.0, 2.0], &[0.0, 1.0], &[2.0, -2.0], limits);
+        assert_eq!(
+            (scatter.coord_min, scatter.coord_max, scatter.com),
+            (ComCoord::NONE, ComCoord::NONE, ComCoord::NONE)
+        );
+    }
+
+    #[test]
+    fn scatter_of_one_point_has_values_but_no_positions() {
+        // silx table, scatter x=[0..4] y=[0,nan,2,3,4] value=[3,nan,1,5,2]
+        // limited to x (1, 3) y (0, 2): "1.000 | None | 1.000 | None | None |
+        // 1.000 | 0.000". One point is "structured" 1D data to silx, which
+        // has two axes (stats.py:149-186, 816-910).
+        let limited = Stats::for_scatter(
+            &[0.0, 1.0, 2.0, 3.0, 4.0],
+            &[0.0, f64::NAN, 2.0, 3.0, 4.0],
+            &[3.0, f64::NAN, 1.0, 5.0, 2.0],
+            StatScope::OnLimits {
+                x_range: (1.0, 3.0),
+                y_range: (0.0, 2.0),
+            },
+        );
+        let single = Stats::for_scatter(&[2.0], &[2.0], &[1.0], StatScope::All);
+        let in_roi = Stats::for_scatter_roi(&[2.0], &[2.0], &[1.0], 1.0, 3.0);
+        for s in [limited, single, in_roi] {
+            assert_eq!(
+                (s.min, s.max, s.mean, s.std),
+                (Some(1.0), Some(1.0), Some(1.0), Some(0.0))
+            );
+            assert_eq!(
+                (s.coord_min, s.coord_max, s.com),
+                (ComCoord::NONE, ComCoord::NONE, ComCoord::NONE)
+            );
+        }
+        // An ROI masks instead: one of two points selected keeps positions.
+        let masked = Stats::for_scatter_roi(&[2.0, 9.0], &[2.0, 9.0], &[1.0, 5.0], 1.0, 3.0);
+        let at = ComCoord {
+            x: Some(2.0),
+            y: Some(2.0),
+        };
+        assert_eq!((masked.coord_min, masked.com), (at, at));
     }
 
     #[test]
@@ -860,14 +1120,6 @@ mod tests {
     }
 
     #[test]
-    fn image_com_all_zero_is_none() {
-        let data = vec![0.0; 4];
-        let s = Stats::for_image(&data, 2, 2, (0.0, 0.0), (1.0, 1.0), StatScope::All);
-        assert_eq!(s.included_count, 4);
-        assert_eq!(s.com, ComCoord::NONE);
-    }
-
-    #[test]
     fn image_non_finite_pixels_participate() {
         // [ [1, NaN], [3, +inf] ]: min/max skip the NaN but take the inf;
         // mean/sum ride to NaN; std masked; coords = the NaN pixel (1, 0).
@@ -924,6 +1176,26 @@ mod tests {
             StatScope::OnLimits {
                 x_range: (0.0, 1.0),
                 y_range: (0.0, 1.0),
+            },
+        );
+        assert_eq!(s.min, None);
+        assert_eq!(s.included_count, 0);
+    }
+
+    #[test]
+    fn image_on_limits_negative_scale_yields_empty() {
+        // silx `_ImageContext.clipData` clips xmin/xmax without reordering:
+        // a negative x scale gives xmax < xmin, which is the empty selection.
+        let data = vec![1.0; 16];
+        let s = Stats::for_image(
+            &data,
+            4,
+            4,
+            (3.0, 0.0),
+            (-1.0, 1.0),
+            StatScope::OnLimits {
+                x_range: (0.0, 3.0),
+                y_range: (0.0, 3.0),
             },
         );
         assert_eq!(s.min, None);

@@ -11,10 +11,11 @@ use std::path::Path;
 use egui::{Color32, Pos2, Rect};
 
 use crate::core::colormap::Colormap;
-use crate::core::items::{Baseline, ErrorBars, LineStyle, Symbol};
+use crate::core::curve_pick::DataPrecision;
+use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
 use crate::core::marker::MarkerConstraint;
 use crate::core::shape::ShapeKind;
-use crate::core::transform::{Margins, YAxis};
+use crate::core::transform::{KeepDim, Margins, Scale, YAxis};
 use crate::render::gpu_image::{AggregationMode, InterpolationMode};
 use crate::render::save::SaveFormat;
 
@@ -55,6 +56,9 @@ pub struct CurveSpec<'a> {
     /// `addCurve(ylabel=...)` / `Curve.setYLabel`). Routed to the left or right
     /// (y2) axis by [`Self::y_axis`]. `None` keeps the graph's default Y label.
     pub y_label: Option<&'a str>,
+    /// The float width of the caller's data (silx `_castArrayTo`), which the
+    /// curve pick stores the vertices by.
+    pub precision: DataPrecision,
 }
 
 impl<'a> CurveSpec<'a> {
@@ -73,11 +77,29 @@ impl<'a> CurveSpec<'a> {
             y_error: None,
             fill: false,
             alpha: 1.0,
-            symbol_size: 7.0,
+            symbol_size: DEFAULT_PLOT_SYMBOL_SIZE,
             baseline: Baseline::Scalar(0.0),
             x_label: None,
             y_label: None,
+            precision: DataPrecision::F64,
         }
+    }
+
+    /// Single-colour markers without a line (silx
+    /// `addCurve(linestyle=" ", symbol=symbol)`).
+    pub fn markers(
+        x: &'a [f64],
+        y: &'a [f64],
+        color: Color32,
+        symbol: Symbol,
+        symbol_size: f32,
+    ) -> Self {
+        let mut spec = Self::new(x, y, color);
+        spec.line_style = LineStyle::None;
+        spec.line_width = 0.0;
+        spec.symbol = Some(symbol);
+        spec.symbol_size = symbol_size;
+        spec
     }
 }
 
@@ -109,21 +131,20 @@ pub struct ImageSpec<'a> {
     /// Data-to-screen interpolation (silx image `interpolation`, default
     /// [`Nearest`](InterpolationMode::Nearest)).
     pub interpolation: InterpolationMode,
-    /// Block aggregation applied to a scalar field before upload (silx
-    /// `ImageDataAggregated`, default [`None`](AggregationMode::None)). Ignored
-    /// for an RGBA image.
+    /// Aggregation of a scalar field to screen resolution (silx
+    /// `ImageDataAggregated`, default [`None`](AggregationMode::None)): the
+    /// backend reduces the data by the level of detail the plot's pixel size
+    /// asks for. Ignored for an RGBA image.
     pub aggregation: AggregationMode,
-    /// Per-axis block factors `(block_x, block_y)` for [`aggregation`], mirroring
-    /// silx's level-of-detail `(lodx, lody)`. Each must be `>= 1`; `(1, 1)` is a
-    /// no-op even with an aggregation mode set.
-    ///
-    /// [`aggregation`]: ImageSpec::aggregation
-    pub aggregation_block: (u32, u32),
     /// Optional per-pixel alpha map (silx `ImageData.setAlphaData`), row-major
     /// and length `width * height`, each in `[0, 1]`, multiplied into the global
     /// [`alpha`](Self::alpha) per pixel. `None` (the default) is a uniform global
     /// alpha. Only meaningful for a scalar image; ignored for RGBA.
     pub alpha_map: Option<&'a [f32]>,
+    /// Whether an RGBA image's data had an alpha channel; `false` for RGB data
+    /// (opaque pixels), as silx `ImageRgba` keeps the `(h, w, 3|4)` shape.
+    /// Only the RGB(A) profile reads it.
+    pub alpha_channel: bool,
 }
 
 impl<'a> ImageSpec<'a> {
@@ -141,8 +162,8 @@ impl<'a> ImageSpec<'a> {
             alpha: 1.0,
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
-            aggregation_block: (1, 1),
             alpha_map: None,
+            alpha_channel: true,
         }
     }
 
@@ -159,9 +180,15 @@ impl<'a> ImageSpec<'a> {
             alpha: 1.0,
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
-            aggregation_block: (1, 1),
             alpha_map: None,
+            alpha_channel: true,
         }
+    }
+
+    /// Mark an RGBA image as RGB data without an alpha channel.
+    pub fn without_alpha_channel(mut self) -> Self {
+        self.alpha_channel = false;
+        self
     }
 
     /// Set the data-to-screen interpolation (silx image `interpolation`).
@@ -170,11 +197,10 @@ impl<'a> ImageSpec<'a> {
         self
     }
 
-    /// Set the block aggregation and per-axis block factors `(block_x, block_y)`
-    /// applied to a scalar field before upload (silx `ImageDataAggregated`).
-    pub fn with_aggregation(mut self, mode: AggregationMode, block: (u32, u32)) -> Self {
+    /// Set the aggregation of a scalar field to screen resolution (silx
+    /// `ImageDataAggregated.setAggregationMode`).
+    pub fn with_aggregation(mut self, mode: AggregationMode) -> Self {
         self.aggregation = mode;
-        self.aggregation_block = block;
         self
     }
 
@@ -205,7 +231,8 @@ pub struct ShapeSpec<'a> {
     pub kind: ShapeKind,
     pub color: Color32,
     pub fill: bool,
-    /// Preserved from silx. rsplot currently draws shapes in one overlay pass.
+    /// The layer the shape is drawn in: after the frame when `true`, with the
+    /// base items (z/insertion order) when `false` (silx `addShape(overlay=)`).
     pub overlay: bool,
     pub line_style: LineStyle,
     pub line_width: f32,
@@ -226,6 +253,8 @@ pub struct MarkerSpec<'a> {
     pub line_width: f32,
     pub y_axis: YAxis,
     pub bg_color: Option<Color32>,
+    /// Label font (silx `addMarker` `font`); `None` is the plot font.
+    pub font: Option<crate::core::marker::MarkerFont>,
     /// Whether the user may drag the marker (silx `addMarker` `draggable`).
     pub is_draggable: bool,
     /// Drag-time position filter (silx `addMarker` `constraint`, the
@@ -234,17 +263,24 @@ pub struct MarkerSpec<'a> {
 }
 
 /// Result of backend item picking.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PickResult {
-    /// A curve vertex was picked.
-    CurvePoint {
-        index: usize,
-        x: f64,
-        y: f64,
-        distance_px: f32,
+    /// Curve vertices were picked (silx `PickingResult.getIndices`): every
+    /// vertex inside the pick box plus the lower end of each segment crossing
+    /// it, in index order, with their data coordinates.
+    CurvePoints {
+        indices: Vec<usize>,
+        x: Vec<f64>,
+        y: Vec<f64>,
     },
     /// An image pixel was picked: `(column, row)`.
     ImagePixel { col: u32, row: u32 },
+    /// Triangles were picked: the vertex indices of the triangles under the
+    /// cursor, furthest to closest (silx `GLPlotTriangles.pick`).
+    TrianglePoints {
+        handle: ItemHandle,
+        points: Vec<usize>,
+    },
     /// A non-indexed overlay item was picked.
     Item { handle: ItemHandle },
 }
@@ -260,11 +296,26 @@ pub trait Backend {
     fn add_marker(&mut self, marker: MarkerSpec<'_>) -> ItemHandle;
     fn remove(&mut self, item: ItemHandle) -> bool;
 
-    fn set_limits(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, y2: Option<(f64, f64)>);
+    /// `keep` `None` is silx `setLimits`: the view constraints apply, and a
+    /// keep-aspect fit picks its dimension from the data range. `Some` is silx
+    /// `setGraphXLimits` / `setGraphYLimits`: the limits are set as given, and
+    /// the fit leaves that dimension alone (silx `_setPlotBounds(keepDim)`). A
+    /// `None` `y2` keeps the right-axis limits (silx `setLimits`). Adopts each
+    /// range repaired by `clamp_axis_limits` (silx GL `setDataRanges` →
+    /// `checkAxisLimits`); the getters return the repair.
+    fn set_limits(
+        &mut self,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+        y2: Option<(f64, f64)>,
+        keep: Option<KeepDim>,
+    );
     fn x_limits(&self) -> (f64, f64);
     fn y_limits(&self, axis: YAxis) -> Option<(f64, f64)>;
-    fn set_x_log(&mut self, on: bool);
-    fn set_y_log(&mut self, on: bool);
+    fn set_x_scale(&mut self, scale: Scale);
+    fn set_y_scale(&mut self, scale: Scale);
     fn set_x_inverted(&mut self, on: bool);
     fn set_y_inverted(&mut self, on: bool);
     fn set_keep_data_aspect_ratio(&mut self, on: bool);
@@ -281,11 +332,16 @@ pub trait Backend {
     fn set_background_colors(&mut self, background: Color32, data_background: Color32);
 
     fn pick_item(&self, p: Pos2, item: ItemHandle) -> Option<PickResult>;
+    /// Every item as stacked, back to front: overlays above the rest, then by
+    /// z and order of addition (silx `getItemsFromBackToFront`). Drawing and
+    /// picking follow this order.
     fn items_back_to_front(&self) -> Vec<ItemHandle>;
+    /// Every item in order of addition (silx `PlotWidget.getItems`).
+    fn items_in_insertion_order(&self) -> Vec<ItemHandle>;
 
     fn replot(&mut self);
     fn save_graph(&self, path: &Path, size: (u32, u32)) -> Result<(), Self::SaveError>;
-    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi`.
+    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi` (`None` = unspecified).
     ///
     /// Generalizes [`Self::save_graph`] (PNG-only) over silx's raster save
     /// formats (PNG/PPM/SVG/TIFF) plus the raster-embedding EPS/PDF, faithful to
@@ -295,6 +351,18 @@ pub trait Backend {
         path: &Path,
         size: (u32, u32),
         format: SaveFormat,
-        dpi: u32,
+        dpi: Option<u32>,
     ) -> Result<(), Self::SaveError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curve_spec_default_symbol_size_is_silx_6() {
+        // silx config.DEFAULT_PLOT_SYMBOL_SIZE = 6.0 (items/core.py:778).
+        let spec = CurveSpec::new(&[0.0], &[0.0], Color32::RED);
+        assert_eq!(spec.symbol_size, 6.0);
+    }
 }

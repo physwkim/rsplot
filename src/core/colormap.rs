@@ -38,6 +38,30 @@ pub enum Normalization {
 }
 
 impl Normalization {
+    /// The silx normalization string (`Colormap.LINEAR` etc.).
+    pub fn silx_name(self) -> &'static str {
+        match self {
+            Normalization::Linear => "linear",
+            Normalization::Log => "log",
+            Normalization::Sqrt => "sqrt",
+            Normalization::Gamma => "gamma",
+            Normalization::Arcsinh => "arcsinh",
+        }
+    }
+
+    /// Inverse of [`Self::silx_name`].
+    pub fn from_silx_name(name: &str) -> Option<Self> {
+        [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+            Normalization::Gamma,
+            Normalization::Arcsinh,
+        ]
+        .into_iter()
+        .find(|n| n.silx_name() == name)
+    }
+
     /// Shader normalization code (must match the `if`-chain in `image.wgsl`,
     /// and silx `GLPlotImage` `normID`: linear 0, log 1, sqrt 2, gamma 3,
     /// arcsinh 4).
@@ -64,6 +88,49 @@ impl Normalization {
             Normalization::Sqrt => v.sqrt(),
             Normalization::Arcsinh => v.asinh(),
         }
+    }
+
+    /// [`transform`](Self::transform) as silx's CPU `compute_cmap` evaluates it:
+    /// log goes through `LogarithmicNormalization.apply_double`, a 4096-entry
+    /// log2 table on the mantissa (`_colormap.pyx:196-235`), so a value near an
+    /// index boundary can land one step off the exact `log10`.
+    pub(crate) fn transform_cpu(self, v: f64) -> f64 {
+        if self != Normalization::Log {
+            return self.transform(v);
+        }
+        if v <= 0.0 || !v.is_finite() {
+            return if v == 0.0 {
+                f64::NEG_INFINITY
+            } else if v > 0.0 {
+                v
+            } else {
+                f64::NAN
+            };
+        }
+        const LUT_SIZE: usize = 4096;
+        static LUT: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+        let lut = LUT.get_or_init(|| {
+            let mut lut: Vec<f64> = (0..=LUT_SIZE)
+                .map(|i| (0.5 + i as f64 * (0.5 / LUT_SIZE as f64)).log2())
+                .collect();
+            // index_lut can overflow by one.
+            lut[LUT_SIZE] = lut[LUT_SIZE - 1];
+            lut
+        });
+        // C `frexp`: v = mantissa * 2^exponent with mantissa in [0.5, 1).
+        let (mantissa, exponent) = {
+            let (v, bias) = if v < f64::MIN_POSITIVE {
+                (v * 2f64.powi(64), -64)
+            } else {
+                (v, 0)
+            };
+            let bits = v.to_bits();
+            let exp = ((bits >> 52) & 0x7ff) as i32 - 1022;
+            let mant = f64::from_bits((bits & !(0x7ff << 52)) | (1022 << 52));
+            (mant, exp + bias)
+        };
+        let index = (LUT_SIZE as f64 * 2.0 * (mantissa - 0.5)).round_ties_even() as usize;
+        0.30102999566398114 * (f64::from(exponent) + lut[index])
     }
 
     /// Inverse of [`transform`](Self::transform): map a value back from the
@@ -109,6 +176,25 @@ impl Normalization {
     }
 }
 
+/// Why a guarded [`Colormap`] setter refused, the silx `NotEditableError` /
+/// `ValueError` cases of `colors.py` `setVMin`/`setVMax`/`setVRange`/
+/// `setNormalization`/`setGammaNormalizationParameter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColormapError {
+    /// The colormap's [`editable`](Colormap::editable) flag is off.
+    NotEditable,
+    /// A bound is NaN or infinite.
+    NotFinite,
+    /// `vmin > vmax` for two pinned bounds.
+    VMinAboveVMax,
+    /// Gamma is negative or not finite.
+    InvalidGamma,
+    /// No usable colormap name was given.
+    NoColormap,
+    /// The name is neither built in nor registered (silx `ValueError`).
+    UnknownName,
+}
+
 /// A named colormap in the built-in catalog. The perceptual maps are backed by
 /// `colorous` gradients; silx's analytic maps (`gray`, `red`, `green`, `blue`,
 /// `temperature`) and the matplotlib-derived `jet`/`hsv` are built by
@@ -120,6 +206,10 @@ pub enum ColormapName {
     Inferno,
     Magma,
     Plasma,
+    /// silx's cyclic twilight (510-entry table).
+    Twilight,
+    /// silx's `twilight_shifted` (510-entry table).
+    TwilightShifted,
     Cividis,
     /// Modern rainbow-like, perceptually improved (Google's turbo).
     Turbo,
@@ -184,7 +274,7 @@ pub enum ColormapName {
 impl ColormapName {
     /// All catalog entries, for building a picker. Ordered to match silx's
     /// preferred-colormap list (`colors.py:1086`) where the entries overlap.
-    pub const ALL: [ColormapName; 45] = [
+    pub const ALL: [ColormapName; 47] = [
         ColormapName::Gray,
         ColormapName::Red,
         ColormapName::Green,
@@ -197,6 +287,8 @@ impl ColormapName {
         ColormapName::Temperature,
         ColormapName::Jet,
         ColormapName::Hsv,
+        ColormapName::Twilight,
+        ColormapName::TwilightShifted,
         ColormapName::Turbo,
         ColormapName::Greys,
         ColormapName::Spectral,
@@ -280,7 +372,29 @@ impl ColormapName {
             | ColormapName::Blue
             | ColormapName::Temperature
             | ColormapName::Jet
+            | ColormapName::Twilight
+            | ColormapName::TwilightShifted
             | ColormapName::Hsv => None,
+        }
+    }
+
+    /// silx's own RGB table (256 entries; 510 for twilight) for the maps it ships as resources
+    /// (`silx/resources/gui/colormaps/<name>.npy`, quantised by
+    /// `array_to_rgba8888` as `clip(x*256, 0, 255)` truncated), dumped from
+    /// silx's `_create_colormap_lut`. `colorous` differs by 1 on about half the
+    /// entries, so it only backs the names silx does not ship.
+    fn silx_resource_lut(self) -> Option<&'static [u8]> {
+        match self {
+            ColormapName::Viridis => Some(include_bytes!("colormap_luts/viridis.bin")),
+            ColormapName::Cividis => Some(include_bytes!("colormap_luts/cividis.bin")),
+            ColormapName::Magma => Some(include_bytes!("colormap_luts/magma.bin")),
+            ColormapName::Inferno => Some(include_bytes!("colormap_luts/inferno.bin")),
+            ColormapName::Plasma => Some(include_bytes!("colormap_luts/plasma.bin")),
+            ColormapName::Twilight => Some(include_bytes!("colormap_luts/twilight.bin")),
+            ColormapName::TwilightShifted => {
+                Some(include_bytes!("colormap_luts/twilight_shifted.bin"))
+            }
+            _ => None,
         }
     }
 
@@ -288,7 +402,16 @@ impl ColormapName {
     /// sampled regularly over `[0, 1]`; the analytic names mirror silx
     /// `_create_colormap_lut` (gray/red/green/blue/temperature) and the
     /// matplotlib segment data loaded by silx for `jet`/`hsv`.
-    fn build_lut(self) -> [[u8; 4]; 256] {
+    fn build_lut(self) -> Vec<[u8; 4]> {
+        if let Some(rgb) = self.silx_resource_lut() {
+            return (0..rgb.len() / 3)
+                .map(|i| [rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], 255])
+                .collect();
+        }
+        self.build_lut_256().to_vec()
+    }
+
+    fn build_lut_256(self) -> [[u8; 4]; 256] {
         if let Some(gradient) = self.gradient() {
             let mut lut = [[0u8; 4]; 256];
             for (i, entry) in lut.iter_mut().enumerate() {
@@ -324,7 +447,9 @@ impl ColormapName {
             | ColormapName::Green
             | ColormapName::Viridis
             | ColormapName::Cividis
-            | ColormapName::Temperature => [255, 102, 255, 255], // #ff66ff
+            | ColormapName::Temperature
+            | ColormapName::Twilight
+            | ColormapName::TwilightShifted => [255, 102, 255, 255], // #ff66ff
             ColormapName::Red
             | ColormapName::Magma
             | ColormapName::Inferno
@@ -341,6 +466,8 @@ impl ColormapName {
             ColormapName::Inferno => "Inferno",
             ColormapName::Magma => "Magma",
             ColormapName::Plasma => "Plasma",
+            ColormapName::Twilight => "Twilight",
+            ColormapName::TwilightShifted => "Twilight shifted",
             ColormapName::Cividis => "Cividis",
             ColormapName::Turbo => "Turbo",
             ColormapName::Greys => "Greys",
@@ -488,7 +615,7 @@ static JET_SEGMENTS: Segments = Segments {
     ],
 };
 
-/// matplotlib `hsv` segment data (`matplotlib._cm._hsv_data`): the full-saturation
+/// matplotlib 3.11 `hsv` segment data (`matplotlib._cm._hsv_data`; the older table differs): the full-saturation
 /// hue wheel, red → yellow → green → cyan → blue → magenta → red.
 static HSV_SEGMENTS: Segments = Segments {
     red: &[
@@ -507,21 +634,19 @@ static HSV_SEGMENTS: Segments = Segments {
         seg(0.0, 0.0),
         seg(0.158730, 0.937500),
         seg(0.174603, 1.0),
-        seg(0.682540, 1.0),
-        seg(0.698413, 0.937500),
-        seg(0.841270, 0.031250),
-        seg(0.857143, 0.0),
+        seg(0.507937, 1.0),
+        seg(0.666667, 0.062500),
+        seg(0.682540, 0.0),
         seg(1.0, 0.0),
     ],
     blue: &[
         seg(0.0, 0.0),
         seg(0.333333, 0.0),
-        seg(0.349206, 0.031250),
-        seg(0.507937, 0.968750),
-        seg(0.523810, 1.0),
+        seg(0.349206, 0.062500),
+        seg(0.507937, 1.0),
         seg(0.841270, 1.0),
-        seg(0.857143, 0.968750),
-        seg(1.0, 0.062500),
+        seg(0.857143, 0.937500),
+        seg(1.0, 0.093750),
     ],
 };
 
@@ -612,7 +737,7 @@ pub(crate) const DEFAULT_CURSOR_COLOR: [u8; 4] = [0, 0, 0, 255];
 /// it (used when drawing an overlay over an image colormapped with this LUT).
 #[derive(Clone, Debug, PartialEq)]
 struct RegisteredColormap {
-    lut: [[u8; 4]; 256],
+    lut: Vec<[u8; 4]>,
     cursor_color: [u8; 4],
 }
 
@@ -641,12 +766,135 @@ pub fn register_colormap(name: &str, colors: &[[u8; 4]], cursor_color: Option<[u
     let Some(lut) = resample_lut(colors) else {
         return false;
     };
+    let lut = lut.to_vec();
     let entry = RegisteredColormap {
         lut,
         cursor_color: cursor_color.unwrap_or(DEFAULT_CURSOR_COLOR),
     };
     registry().write().unwrap().insert(name.to_owned(), entry);
+    PREFERRED.write().unwrap().registered(name);
     true
+}
+
+/// The silx names (`colors.py:1081-1097`) the built-in catalog answers to,
+/// besides `"reversed gray"` and `<name>_r`-style reversals handled by
+/// [`Colormap::from_name`].
+const SILX_NAMES: [(&str, ColormapName); 14] = [
+    ("gray", ColormapName::Gray),
+    ("red", ColormapName::Red),
+    ("green", ColormapName::Green),
+    ("blue", ColormapName::Blue),
+    ("viridis", ColormapName::Viridis),
+    ("cividis", ColormapName::Cividis),
+    ("magma", ColormapName::Magma),
+    ("inferno", ColormapName::Inferno),
+    ("plasma", ColormapName::Plasma),
+    ("temperature", ColormapName::Temperature),
+    ("jet", ColormapName::Jet),
+    ("hsv", ColormapName::Hsv),
+    ("twilight", ColormapName::Twilight),
+    ("twilight_shifted", ColormapName::TwilightShifted),
+];
+
+const DEFAULT_PREFERRED: [&str; 15] = [
+    "gray",
+    "reversed gray",
+    "red",
+    "green",
+    "blue",
+    "viridis",
+    "cividis",
+    "magma",
+    "inferno",
+    "plasma",
+    "temperature",
+    "jet",
+    "hsv",
+    "twilight",
+    "twilight_shifted",
+];
+
+/// silx's preferred colormap list, unset until first read or set.
+#[derive(Default)]
+struct Preferred(Option<Vec<String>>);
+
+impl Preferred {
+    fn list(&mut self) -> &[String] {
+        self.0
+            .get_or_insert_with(|| DEFAULT_PREFERRED.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    fn set(&mut self, names: &[&str]) -> Result<(), ColormapError> {
+        let kept: Vec<String> = names
+            .iter()
+            .filter(|n| Colormap::from_name(n, 0.0, 1.0).is_some())
+            .map(|n| (*n).to_owned())
+            .collect();
+        if kept.is_empty() {
+            return Err(ColormapError::NoColormap);
+        }
+        self.0 = Some(kept);
+        Ok(())
+    }
+
+    /// silx `registerLUT(preferred=True)`: appended once the list has been
+    /// loaded (colors.py:1126-1133).
+    fn registered(&mut self, name: &str) {
+        if let Some(list) = self.0.as_mut()
+            && !list.iter().any(|n| n == name)
+        {
+            list.push(name.to_owned());
+        }
+    }
+}
+
+static PREFERRED: RwLock<Preferred> = RwLock::new(Preferred(None));
+
+/// silx `preferredColormaps()` (colors.py:1102-1115): the colormap names
+/// dialogs offer first. Defaults to silx's list.
+pub fn preferred_colormaps() -> Vec<String> {
+    PREFERRED.write().unwrap().list().to_vec()
+}
+
+/// silx `setPreferredColormaps` (colors.py:1118-1133): unknown names are
+/// dropped; `Err(NoColormap)` (nothing changed) when none remains.
+pub fn set_preferred_colormaps(names: &[&str]) -> Result<(), ColormapError> {
+    PREFERRED.write().unwrap().set(names)
+}
+
+/// silx `Colormap.getSupportedColormaps`: silx's registered LUT names in its
+/// order, then every other built-in and custom name sorted.
+pub fn supported_colormaps() -> Vec<String> {
+    const FIRST: [&str; 13] = [
+        "gray",
+        "reversed gray",
+        "red",
+        "green",
+        "blue",
+        "viridis",
+        "cividis",
+        "magma",
+        "inferno",
+        "plasma",
+        "temperature",
+        "twilight",
+        "twilight_shifted",
+    ];
+    let mut rest: Vec<String> = SILX_NAMES
+        .iter()
+        .map(|(n, _)| (*n).to_owned())
+        .chain(registered_colormaps())
+        .filter(|n| !FIRST.contains(&n.as_str()))
+        .collect();
+    rest.sort();
+    rest.dedup();
+    FIRST.iter().map(|n| (*n).to_owned()).chain(rest).collect()
+}
+
+/// silx `cursorColorForColormap`: the overlay colour for a colormap name,
+/// black for a name silx has no entry for.
+pub fn cursor_color_for_colormap(name: &str) -> [u8; 4] {
+    Colormap::from_name(name, 0.0, 1.0).map_or(DEFAULT_CURSOR_COLOR, |c| c.cursor_color)
 }
 
 /// The names of all currently registered custom colormaps, in sorted order
@@ -661,14 +909,15 @@ pub fn registered_colormap_cursor_color(name: &str) -> Option<[u8; 4]> {
     registry().read().unwrap().get(name).map(|c| c.cursor_color)
 }
 
-/// A 256-color lookup table with a value range and a [`Normalization`].
+/// A color lookup table (256 entries for most maps; silx's `twilight` ships 510) with a value range and a [`Normalization`].
 ///
 /// `vmin`/`vmax` are the data values mapped to the first and last LUT entries.
 /// Precondition: `vmax > vmin` (and for [`Normalization::Log`], `vmin > 0`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colormap {
-    /// 256 RGBA entries, sRGB-encoded (uploaded to an sRGB LUT texture).
-    pub lut: [[u8; 4]; 256],
+    /// RGBA entries, sRGB-encoded; never empty. The GPU texture and colorbars
+    /// read [`n_colors(256)`](Self::n_colors), not this table directly.
+    pub lut: Vec<[u8; 4]>,
     pub vmin: f64,
     pub vmax: f64,
     /// Whether `vmin` tracks the data instead of being pinned — silx
@@ -693,6 +942,11 @@ pub struct Colormap {
     /// `Colormap._percentiles`); defaults to [`DEFAULT_PERCENTILES`]. Both are
     /// in `[0, 100]`.
     pub autoscale_percentiles: (f64, f64),
+    /// How an autoscale bound is derived from data (silx
+    /// `Colormap.getAutoscaleMode`). The colormap is the only owner of the
+    /// mode: [`Self::range_for`] and [`Self::resolve`] read it. Change it with
+    /// [`Self::set_autoscale_mode`].
+    pub autoscale_mode: AutoscaleMode,
     /// Whether the editable-aware setters may change the colormap (silx
     /// `Colormap._editable`, a plain instance attribute; default `true`).
     ///
@@ -729,6 +983,7 @@ impl Colormap {
             gamma: DEFAULT_GAMMA,
             nan_color: DEFAULT_NAN_COLOR,
             autoscale_percentiles: DEFAULT_PERCENTILES,
+            autoscale_mode: AutoscaleMode::MinMax,
             editable: true,
             cursor_color: name.cursor_color(),
         }
@@ -770,8 +1025,17 @@ impl Colormap {
     }
 
     /// Set the value-to-LUT normalization (silx `Colormap.normalization`).
+    ///
+    /// Like the silx constructor, a negative pinned bound under log
+    /// normalization unpins both bounds (`Colormap.__init__`, colors.py:365).
     pub fn with_normalization(mut self, normalization: Normalization) -> Self {
         self.normalization = normalization;
+        if normalization == Normalization::Log
+            && ((!self.vmin_auto && self.vmin < 0.0) || (!self.vmax_auto && self.vmax < 0.0))
+        {
+            self.vmin_auto = true;
+            self.vmax_auto = true;
+        }
         self
     }
 
@@ -795,7 +1059,11 @@ impl Colormap {
     /// [`cursor_color`](Self::cursor_color) to black: silx's `setColormapLUT`
     /// clears the name, and a nameless colormap's cursor color is `"black"`
     /// (math/colormap.py:185-196).
-    pub fn with_lut(mut self, lut: [[u8; 4]; 256]) -> Self {
+    pub fn with_lut(mut self, lut: impl Into<Vec<[u8; 4]>>) -> Self {
+        let lut = lut.into();
+        if lut.is_empty() {
+            return self;
+        }
         self.lut = lut;
         self.cursor_color = DEFAULT_CURSOR_COLOR;
         self
@@ -813,7 +1081,7 @@ impl Colormap {
     ///
     /// Returns `None` when `colors` is empty (silx asserts a non-empty array).
     pub fn from_colors(colors: &[[u8; 4]], vmin: f64, vmax: f64) -> Option<Self> {
-        let lut = resample_lut(colors)?;
+        let lut = resample_lut(colors)?.to_vec();
         Some(Self {
             lut,
             vmin,
@@ -824,6 +1092,7 @@ impl Colormap {
             gamma: DEFAULT_GAMMA,
             nan_color: DEFAULT_NAN_COLOR,
             autoscale_percentiles: DEFAULT_PERCENTILES,
+            autoscale_mode: AutoscaleMode::MinMax,
             editable: true,
             // A raw-LUT colormap has no name; silx resolves that to "black"
             // (math/colormap.py:185-196).
@@ -841,7 +1110,7 @@ impl Colormap {
         let (lut, cursor_color) = {
             let registry = registry().read().unwrap();
             let entry = registry.get(name)?;
-            (entry.lut, entry.cursor_color)
+            (entry.lut.clone(), entry.cursor_color)
         };
         Some(Self {
             lut,
@@ -853,11 +1122,24 @@ impl Colormap {
             gamma: DEFAULT_GAMMA,
             nan_color: DEFAULT_NAN_COLOR,
             autoscale_percentiles: DEFAULT_PERCENTILES,
+            autoscale_mode: AutoscaleMode::MinMax,
             editable: true,
             // The color registered alongside the LUT (silx `registerLUT`'s
             // `cursor_color`, black by default).
             cursor_color,
         })
+    }
+
+    /// silx `Colormap(name)`: a built-in silx name (see the `preferred`
+    /// list), `"reversed <name>"`, or a registered name; `None` if unknown.
+    pub fn from_name(name: &str, vmin: f64, vmax: f64) -> Option<Self> {
+        if let Some(base) = name.strip_prefix("reversed ") {
+            return Self::from_name(base, vmin, vmax).map(Self::reversed);
+        }
+        match SILX_NAMES.iter().find(|(n, _)| *n == name) {
+            Some((_, catalog)) => Some(Self::new(*catalog, vmin, vmax)),
+            None => Self::from_registered(name, vmin, vmax),
+        }
     }
 
     /// Whether the editable-guarded setters may mutate this colormap (silx
@@ -881,8 +1163,9 @@ impl Colormap {
     /// Resets [`cursor_color`](Self::cursor_color) to black: silx's
     /// `setColormapLUT` clears the name, and a nameless colormap's cursor
     /// color is `"black"` (math/colormap.py:185-196).
-    pub fn set_lut(&mut self, lut: [[u8; 4]; 256]) -> bool {
-        if !self.editable {
+    pub fn set_lut(&mut self, lut: impl Into<Vec<[u8; 4]>>) -> bool {
+        let lut = lut.into();
+        if !self.editable || lut.is_empty() {
             return false;
         }
         self.lut = lut;
@@ -902,6 +1185,167 @@ impl Colormap {
         let hi = high.clamp(0.0, 100.0);
         self.autoscale_percentiles = if lo <= hi { (lo, hi) } else { (hi, lo) };
         true
+    }
+
+    /// The autoscale mode (silx `Colormap.getAutoscaleMode`).
+    pub fn autoscale_mode(&self) -> AutoscaleMode {
+        self.autoscale_mode
+    }
+
+    /// Set the autoscale mode if editable (silx `Colormap.setAutoscaleMode`).
+    /// Returns `true` when applied, `false` when blocked by the editable guard.
+    pub fn set_autoscale_mode(&mut self, mode: AutoscaleMode) -> bool {
+        if !self.editable {
+            return false;
+        }
+        self.autoscale_mode = mode;
+        true
+    }
+
+    /// [`Self::set_autoscale_mode`] by silx name. The deprecated
+    /// `"percentile_1_99"` selects [`AutoscaleMode::Percentile`] and sets the
+    /// percentiles to `(1, 99)`, as silx does. `false` for an unknown name or a
+    /// non-editable colormap.
+    pub fn set_autoscale_mode_name(&mut self, name: &str) -> bool {
+        if !self.editable {
+            return false;
+        }
+        if name == "percentile_1_99" {
+            self.autoscale_percentiles = (1.0, 99.0);
+            self.autoscale_mode = AutoscaleMode::Percentile;
+            return true;
+        }
+        match AutoscaleMode::from_name(name) {
+            Some(mode) => {
+                self.autoscale_mode = mode;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// silx `Colormap.setName` by string: any built-in, `"reversed <name>"` or
+    /// registered name. Keeps the range, normalization and every other
+    /// setting; refused when not editable or the name is unknown.
+    pub fn set_colormap_name(&mut self, name: &str) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        let named = Colormap::from_name(name, 0.0, 1.0).ok_or(ColormapError::UnknownName)?;
+        self.lut = named.lut;
+        self.cursor_color = named.cursor_color;
+        Ok(())
+    }
+
+    /// silx `Colormap.getVRange`: the bounds, `None` for an autoscale bound.
+    pub fn vrange(&self) -> (Option<f64>, Option<f64>) {
+        (
+            (!self.vmin_auto).then_some(self.vmin),
+            (!self.vmax_auto).then_some(self.vmax),
+        )
+    }
+
+    /// silx `Colormap.getName`: the catalog or registered name whose LUT this
+    /// colormap holds (`"reversed <name>"` for a reversed catalog entry), or
+    /// `None` for a LUT that matches none. rsplot stores the LUT, not the name.
+    pub fn name(&self) -> Option<String> {
+        let matches = |lut: &[[u8; 4]]| lut == self.lut.as_slice();
+        for (n, catalog) in SILX_NAMES {
+            let lut = catalog.build_lut();
+            if matches(&lut) {
+                return Some(n.to_owned());
+            }
+            if lut.iter().rev().eq(self.lut.iter()) {
+                return Some(format!("reversed {n}"));
+            }
+        }
+        let registry = registry().read().unwrap();
+        registry
+            .iter()
+            .find(|(_, entry)| matches(&entry.lut))
+            .map(|(n, _)| n.clone())
+    }
+
+    /// silx `Colormap.saveState`: the colormap in a Qt `QDataStream`
+    /// (big-endian) — class name, serial version 3, name, both bounds as
+    /// `QVariant` doubles, normalization, gamma (a double, only under gamma),
+    /// autoscale mode and the NaN colour.
+    pub fn save_state(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_qstring(&mut out, Some("Colormap"));
+        out.extend_from_slice(&STATE_SERIAL_VERSION.to_be_bytes());
+        write_qstring(&mut out, self.name().as_deref());
+        for (value, auto) in [(self.vmin, self.vmin_auto), (self.vmax, self.vmax_auto)] {
+            out.push(u8::from(auto));
+            if !auto {
+                out.extend_from_slice(&QVARIANT_DOUBLE.to_be_bytes());
+                out.push(0);
+                out.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        write_qstring(&mut out, Some(self.normalization.silx_name()));
+        if self.normalization == Normalization::Gamma {
+            // PySide6's writeFloat honours the stream's double precision.
+            out.extend_from_slice(&f64::from(self.gamma).to_be_bytes());
+        }
+        write_qstring(&mut out, Some(self.autoscale_mode.name()));
+        for c in self.nan_color {
+            out.extend_from_slice(&i32::from(c).to_be_bytes());
+        }
+        out
+    }
+
+    /// silx `Colormap.restoreState`: `Ok(false)` for a foreign class name, an
+    /// unknown serial version, a truncated stream or values silx's setters
+    /// reject (nothing is changed; silx would raise after a partial update),
+    /// `Err(NotEditable)` for a non-editable colormap.
+    pub fn restore_state(&mut self, bytes: &[u8]) -> Result<bool, ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        let Some(state) = parse_state(bytes) else {
+            return Ok(false);
+        };
+        let mut next = self.clone();
+        if let Some(name) = &state.name {
+            let Some(named) = Colormap::from_name(name, 0.0, 1.0) else {
+                return Ok(false);
+            };
+            next.lut = named.lut;
+            next.cursor_color = named.cursor_color;
+        }
+        next.normalization = state.normalization;
+        next.autoscale_mode = state.autoscale_mode;
+        if next.try_set_vrange(state.vmin, state.vmax).is_err() {
+            return Ok(false);
+        }
+        if let Some(gamma) = state.gamma
+            && next.set_gamma(gamma).is_err()
+        {
+            return Ok(false);
+        }
+        next.nan_color = state.nan_color;
+        *self = next;
+        Ok(true)
+    }
+
+    /// Colour every value of `data` (silx `Colormap.applyToData`). Bounds the
+    /// colormap leaves open are autoscaled from `reference`, or from `data`
+    /// when there is none.
+    pub fn apply_to_data(&self, data: &[f64], reference: Option<&[f64]>) -> Vec<[u8; 4]> {
+        let resolved = self.resolve(reference.unwrap_or(data));
+        data.iter().map(|&v| resolved.color_at(v)).collect()
+    }
+
+    /// The autoscale range over `data` under this colormap's own mode,
+    /// normalization and percentiles (silx `_computeAutoscaleRange`).
+    pub fn range_for(&self, data: &[f64]) -> (f64, f64) {
+        self.autoscale_range(data)
+    }
+
+    /// [`Self::resolved`] under this colormap's own autoscale mode.
+    pub fn resolve(&self, data: &[f64]) -> Colormap {
+        self.resolved(data)
     }
 
     /// Copy `self` (silx `Colormap.copy`): a value clone that always carries
@@ -938,8 +1382,9 @@ impl Colormap {
     }
 
     /// Map a data value to its `[0, 1]` LUT coordinate under this colormap's
-    /// normalization — the CPU mirror of the `image.wgsl` fragment math, used
-    /// to place colorbar ticks at the same position the image colors them.
+    /// normalization — the f32 mirror of the `image.wgsl` fragment math, used
+    /// to place colorbar ticks at the same position the GPU colors them. CPU
+    /// binning (silx computes in double) goes through `lut_index`.
     pub fn normalize(&self, v: f64) -> f32 {
         // Match the shader's domain guards for log/sqrt.
         match self.normalization {
@@ -969,35 +1414,106 @@ impl Colormap {
     /// `ratio · 255` (the old rule) put roughly half of all values one entry away
     /// from silx.
     pub(crate) fn lut_index(&self, v: f64) -> usize {
-        ((self.normalize(v) * 256.0) as usize).min(self.lut.len() - 1)
+        let len = self.lut.len();
+        match self.normalization {
+            Normalization::Log if v <= 0.0 => return 0,
+            Normalization::Sqrt if v < 0.0 => return 0,
+            _ => {}
+        }
+        let lo = self.normalization.transform_cpu(self.vmin);
+        let hi = self.normalization.transform_cpu(self.vmax);
+        // silx `GammaNormalization.apply_double` maps every value to 0 when
+        // vmin == vmax; the other normalizations keep `compute_cmap`'s
+        // `<= vmin` / `>= vmax` split, which an empty range still makes.
+        let degenerate_gamma = self.normalization == Normalization::Gamma && self.vmin == self.vmax;
+        if !(lo.is_finite() && hi.is_finite() && hi >= lo) || degenerate_gamma {
+            return 0;
+        }
+        let value = self.normalization.transform_cpu(v);
+        // silx `compute_cmap` (_colormap.pyx:340-360), all in double.
+        if value <= lo {
+            0
+        } else if value >= hi {
+            len - 1
+        } else if self.normalization == Normalization::Gamma {
+            let ratio = ((value - lo) / (hi - lo)).powf(f64::from(self.gamma));
+            ((ratio * len as f64) as usize).min(len - 1)
+        } else {
+            (((value - lo) * (len as f64 / (hi - lo))) as usize).min(len - 1)
+        }
+    }
+
+    /// `n` colors sampled regularly from the LUT — silx `Colormap.getNColors(n)`
+    /// (`colors.py:434-438`): entry `i` is `lut[int(i * len / (n - 1))]`,
+    /// clamped to `len - 1` (the top entry maps to the last color). The identity
+    /// for a 256-entry LUT at `n == 256`. The GPU texture and colorbars (silx
+    /// `BackendOpenGL.py:1094`, `ColorBar.py:555`) draw from `n_colors(256)`.
+    pub fn n_colors(&self, n: usize) -> Vec<[u8; 4]> {
+        (0..n).map(|i| self.sample(i, n)).collect()
+    }
+
+    /// Entry `i` of [`n_colors(n)`](Self::n_colors), without building the table.
+    pub fn sample(&self, i: usize, n: usize) -> [u8; 4] {
+        let len = self.lut.len();
+        let idx = if n > 1 { i * len / (n - 1) } else { 0 };
+        self.lut[idx.min(len - 1)]
     }
 
     /// Map a data value to its straight-alpha `[r, g, b, a]` color under this
-    /// colormap — the CPU mirror of the image shader's LUT lookup, the single
-    /// value→color entry point for items that colour their geometry on the CPU
-    /// (e.g. 3D scatter). Only `NaN` yields [`nan_color`](Self::nan_color) (silx
-    /// `_colormap.pyx:362-376` / `GLPlotImage.py:202-206`: `nancolor` is used
-    /// solely for `isnan`); `±inf` survive normalization and clamp into the LUT
-    /// ends (`+inf` → top color, `-inf` → bottom), matching the GL path. The index
-    /// is [`lut_index`](Self::lut_index) (silx's `int(ratio · 256)` binning).
+    /// colormap as silx `Colormap.applyToData` does on the CPU, for 2D items
+    /// silx colours before drawing. [`nan_color`](Self::nan_color) is for a
+    /// value whose *normalized* value is NaN (silx `_colormap.pyx:362-376`):
+    /// NaN, and a negative one under Log / Sqrt. The others index the LUT by
+    /// `lut_index`.
     pub fn color_at(&self, v: f64) -> [u8; 4] {
-        if v.is_nan() {
+        // silx `GammaNormalization.apply_double` returns 0 for every value,
+        // NaN included, when vmin == vmax.
+        let flat_gamma = self.normalization == Normalization::Gamma && self.vmin == self.vmax;
+        if !flat_gamma && self.normalization.transform(v).is_nan() {
             return self.nan_color;
         }
         self.lut[self.lut_index(v)]
     }
 
-    /// The `(vmin, vmax)` autoscale range over `data` for `mode` under *this
-    /// colormap's* normalization and percentile pair — silx
+    /// [`color_at`](Self::color_at) as silx's 3D colormap GLSL computes it
+    /// (plot3d `function.py:405-460`, uniforms `:651-677`), for 3D items, which
+    /// silx colours only in the shader. It differs from `compute_cmap` in two
+    /// ways: log is the exact `log10`, not the log2 table, and an empty
+    /// normalized range sets `oneOverRange` to 0, so every value takes the
+    /// first color instead of being split at the bound.
+    pub fn shader_color_at(&self, v: f64) -> [u8; 4] {
+        if v.is_nan() {
+            return self.nan_color;
+        }
+        let norm = self.normalization;
+        let lo = norm.transform(self.vmin);
+        let hi = norm.transform(self.vmax);
+        let one_over_range = if hi != lo { 1.0 / (hi - lo) } else { 0.0 };
+        let ratio = match norm {
+            Normalization::Log | Normalization::Sqrt if v <= 0.0 => 0.0,
+            _ => (one_over_range * (norm.transform(v) - lo)).clamp(0.0, 1.0),
+        };
+        let ratio = if norm == Normalization::Gamma {
+            ratio.powf(f64::from(self.gamma))
+        } else {
+            ratio
+        };
+        let len = self.lut.len();
+        self.lut[((ratio * len as f64) as usize).min(len - 1)]
+    }
+
+    /// The `(vmin, vmax)` autoscale range over `data` under *this colormap's*
+    /// own autoscale mode, normalization and percentile pair — silx
     /// `Colormap._computeAutoscaleRange` (colors.py:682-692), which dispatches
     /// to the normalizer's `autoscale`. This is the single entry point every
     /// raw-data autoscale should use; see [`AutoscaleMode::range`] for the
     /// per-normalization semantics.
-    pub fn autoscale_range(&self, mode: AutoscaleMode, data: &[f64]) -> (f64, f64) {
-        mode.range(self.normalization, data, self.autoscale_percentiles)
+    pub fn autoscale_range(&self, data: &[f64]) -> (f64, f64) {
+        self.autoscale_mode
+            .range(self.normalization, data, self.autoscale_percentiles)
     }
 
-    /// Clone `self` with its value range replaced by the [`AutoscaleMode`] range
+    /// Clone `self` with its value range replaced by its own [`AutoscaleMode`] range
     /// over `data` (via [`Self::autoscale_range`], so the range honors this
     /// colormap's normalization and percentile pair). The LUT, normalization,
     /// gamma, NaN color, and percentiles are preserved — only `vmin`/`vmax`
@@ -1008,18 +1524,134 @@ impl Colormap {
     /// items, `ImageStack`, `ImageComplexData`, the 3D colormapped items): a
     /// base colormap carries the name/normalization, the item re-derives the
     /// range from its data on each update.
-    pub fn autoscaled(&self, mode: AutoscaleMode, data: &[f64]) -> Colormap {
-        let (vmin, vmax) = self.autoscale_range(mode, data);
+    pub fn autoscaled(&self, data: &[f64]) -> Colormap {
+        let (vmin, vmax) = self.autoscale_range(data);
         let mut cm = self.clone();
         cm.vmin = vmin;
         cm.vmax = vmax;
         cm
     }
 
+    /// Pin both bounds to `(vmin, vmax)` — silx `Colormap.setVRange`. Writing
+    /// `vmin`/`vmax` directly keeps the auto flags, and the next
+    /// [`Self::resolved`] overwrites the write.
+    pub fn set_vrange(&mut self, vmin: f64, vmax: f64) {
+        self.vmin = vmin;
+        self.vmax = vmax;
+        self.vmin_auto = false;
+        self.vmax_auto = false;
+    }
+
+    /// silx `Colormap.setVRange(vmin, vmax)` (colors.py:759-796): `None`
+    /// autoscales that bound. Refuses a non-editable colormap, a non-finite
+    /// bound, or `vmin > vmax` between two pinned bounds, changing nothing.
+    pub fn try_set_vrange(
+        &mut self,
+        vmin: Option<f64>,
+        vmax: Option<f64>,
+    ) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        if vmin.is_some_and(|v| !v.is_finite()) || vmax.is_some_and(|v| !v.is_finite()) {
+            return Err(ColormapError::NotFinite);
+        }
+        if let (Some(lo), Some(hi)) = (vmin, vmax)
+            && lo > hi
+        {
+            return Err(ColormapError::VMinAboveVMax);
+        }
+        self.apply_bound(vmin, true);
+        self.apply_bound(vmax, false);
+        Ok(())
+    }
+
+    /// silx `Colormap.setVMin` (colors.py:609-627): `None` autoscales the
+    /// lower bound; a value above a pinned `vmax` is refused.
+    pub fn set_vmin(&mut self, vmin: Option<f64>) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        if let Some(lo) = vmin
+            && !self.vmax_auto
+            && lo > self.vmax
+        {
+            return Err(ColormapError::VMinAboveVMax);
+        }
+        self.apply_bound(vmin, true);
+        Ok(())
+    }
+
+    /// silx `Colormap.setVMax` (colors.py:636-654): `None` autoscales the
+    /// upper bound; a value below a pinned `vmin` is refused.
+    pub fn set_vmax(&mut self, vmax: Option<f64>) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        if let Some(hi) = vmax
+            && !self.vmin_auto
+            && hi < self.vmin
+        {
+            return Err(ColormapError::VMinAboveVMax);
+        }
+        self.apply_bound(vmax, false);
+        Ok(())
+    }
+
+    fn apply_bound(&mut self, bound: Option<f64>, lower: bool) {
+        let (value, auto) = if lower {
+            (&mut self.vmin, &mut self.vmin_auto)
+        } else {
+            (&mut self.vmax, &mut self.vmax_auto)
+        };
+        match bound {
+            Some(v) => {
+                *value = v;
+                *auto = false;
+            }
+            None => *auto = true,
+        }
+    }
+
+    /// silx `Colormap.setNormalization` (colors.py:526-541): refused when not
+    /// editable.
+    pub fn set_normalization(&mut self, normalization: Normalization) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        self.normalization = normalization;
+        Ok(())
+    }
+
+    /// silx `Colormap.setGammaNormalizationParameter` (colors.py:543-554):
+    /// negative or non-finite gamma is refused.
+    pub fn set_gamma(&mut self, gamma: f32) -> Result<(), ColormapError> {
+        if gamma < 0.0 || !gamma.is_finite() {
+            return Err(ColormapError::InvalidGamma);
+        }
+        self.gamma = gamma;
+        Ok(())
+    }
+
     /// Whether either bound autoscales to data ([`Self::vmin_auto`] /
     /// [`Self::vmax_auto`]) — silx `Colormap.vmin is None or vmax is None`.
     pub fn is_autoscale(&self) -> bool {
         self.vmin_auto || self.vmax_auto
+    }
+
+    /// silx `Colormap.__eq__`: equal normalization, gamma (compared only under
+    /// gamma, tolerance 0.001), autoscale mode, pinned bounds (an autoscale bound is `None`) and
+    /// LUT. The NaN colour, editable flag and values behind an autoscale flag
+    /// are ignored.
+    pub fn eq_silx(&self, other: &Colormap) -> bool {
+        let pinned = |v: f64, auto: bool| (!auto).then_some(v);
+        self.normalization == other.normalization
+            && (self.normalization != Normalization::Gamma
+                || (f64::from(self.gamma) - f64::from(other.gamma)).abs() <= 0.001)
+            && pinned(self.vmin, self.vmin_auto) == pinned(other.vmin, other.vmin_auto)
+            && pinned(self.vmax, self.vmax_auto) == pinned(other.vmax, other.vmax_auto)
+            && self.autoscale_mode == other.autoscale_mode
+            && self.lut == other.lut
     }
 
     /// Clone `self` with only its *auto* bounds refreshed from `data`, keeping
@@ -1029,12 +1661,17 @@ impl Colormap {
     /// [`Self::autoscaled`] (which forces *both* bounds): "pin `vmax`, let
     /// `vmin` track the data" resolves to `(autoscale_min, vmax)`. A fully
     /// pinned colormap resolves to an unchanged clone.
-    pub fn resolved(&self, mode: AutoscaleMode, data: &[f64]) -> Colormap {
+    pub fn resolved(&self, data: &[f64]) -> Colormap {
+        // silx `getColormapRange` (colors.py:709-720): a pinned bound the
+        // normalization cannot take counts as autoscale.
+        let valid = |v: f64| self.normalization.is_valid_autoscale_value(v);
+        let vmin_auto = self.vmin_auto || !valid(self.vmin);
+        let vmax_auto = self.vmax_auto || !valid(self.vmax);
         let mut cm = self.clone();
-        if !self.is_autoscale() {
+        if !vmin_auto && !vmax_auto {
             return cm;
         }
-        let (amin, amax) = self.autoscale_range(mode, data);
+        let (amin, amax) = self.autoscale_range(data);
         // silx `_getColormapRange` ordering-clamp tail (colors.py:739-748): the
         // auto side is clamped against the *pinned* opposite so the resolved
         // range always satisfies `vmin <= vmax`. Filling only the auto side with
@@ -1043,24 +1680,147 @@ impl Colormap {
         // with `vmin` auto gives `(3, 2)`, which violates `norm_bounds`' `vmax >
         // vmin` precondition and collapses the whole item to the low color. silx
         // returns the degenerate-but-ordered `(2, 2)` instead.
-        let vmin = if self.vmin_auto {
-            if self.vmax_auto {
-                amin
-            } else {
-                amin.min(self.vmax)
-            }
+        let vmin = if vmin_auto {
+            if vmax_auto { amin } else { amin.min(self.vmax) }
         } else {
             self.vmin
         };
-        let vmax = if self.vmax_auto {
-            amax.max(vmin)
-        } else {
-            self.vmax
-        };
+        let vmax = if vmax_auto { amax.max(vmin) } else { self.vmax };
         cm.vmin = vmin;
         cm.vmax = vmax;
         cm
     }
+}
+
+const STATE_SERIAL_VERSION: u32 = 3;
+const QVARIANT_DOUBLE: u32 = 6;
+
+/// `QDataStream::writeQString`: UTF-16 big-endian behind a byte length; a null
+/// string is `0xFFFFFFFF`.
+fn write_qstring(out: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        None => out.extend_from_slice(&u32::MAX.to_be_bytes()),
+        Some(s) => {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            out.extend_from_slice(&(units.len() as u32 * 2).to_be_bytes());
+            for u in units {
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+        }
+    }
+}
+
+struct StreamReader<'a>(&'a [u8]);
+
+impl StreamReader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let (head, tail) = self.0.split_at_checked(n)?;
+        self.0 = tail;
+        Some(head)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn i32(&mut self) -> Option<i32> {
+        Some(self.u32()? as i32)
+    }
+    fn string(&mut self) -> Option<Option<String>> {
+        let len = self.u32()?;
+        if len == u32::MAX {
+            return Some(None);
+        }
+        let bytes = self.take(len as usize)?;
+        if bytes.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = bytes
+            .iter()
+            .step_by(2)
+            .zip(bytes.iter().skip(1).step_by(2))
+            .map(|(&hi, &lo)| u16::from_be_bytes([hi, lo]))
+            .collect();
+        String::from_utf16(&units).ok().map(Some)
+    }
+    /// A `QVariant` number (`readQVariant` of a Python float or int).
+    fn variant(&mut self) -> Option<f64> {
+        let ty = self.u32()?;
+        let _is_null = self.u8()?;
+        match ty {
+            2 => Some(f64::from(self.i32()?)),
+            3 => Some(f64::from(self.u32()?)),
+            4 => Some(i64::from_be_bytes(self.take(8)?.try_into().ok()?) as f64),
+            5 => Some(u64::from_be_bytes(self.take(8)?.try_into().ok()?) as f64),
+            6 => Some(f64::from_be_bytes(self.take(8)?.try_into().ok()?)),
+            38 => Some(f64::from(f32::from_be_bytes(
+                self.take(4)?.try_into().ok()?,
+            ))),
+            _ => None,
+        }
+    }
+}
+
+struct ColormapState {
+    name: Option<String>,
+    vmin: Option<f64>,
+    vmax: Option<f64>,
+    normalization: Normalization,
+    gamma: Option<f32>,
+    autoscale_mode: AutoscaleMode,
+    nan_color: [u8; 4],
+}
+
+/// Decode a [`Colormap::save_state`] stream (serial versions 1 to 3).
+fn parse_state(bytes: &[u8]) -> Option<ColormapState> {
+    let mut r = StreamReader(bytes);
+    if r.string()?.as_deref() != Some("Colormap") {
+        return None;
+    }
+    let version = r.u32()?;
+    if !(1..=STATE_SERIAL_VERSION).contains(&version) {
+        return None;
+    }
+    let name = r.string()?;
+    let bound = |r: &mut StreamReader| -> Option<Option<f64>> {
+        if r.u8()? != 0 {
+            Some(None)
+        } else {
+            r.variant().map(Some)
+        }
+    };
+    let vmin = bound(&mut r)?;
+    let vmax = bound(&mut r)?;
+    let normalization = Normalization::from_silx_name(&r.string()??)?;
+    let gamma = if normalization == Normalization::Gamma {
+        Some(f64::from_be_bytes(r.take(8)?.try_into().ok()?) as f32)
+    } else {
+        None
+    };
+    let autoscale_mode = if version == 1 {
+        AutoscaleMode::MinMax
+    } else {
+        AutoscaleMode::from_name(&r.string()??)?
+    };
+    let nan_color = if version <= 2 {
+        DEFAULT_NAN_COLOR
+    } else {
+        let mut c = [0u8; 4];
+        for v in &mut c {
+            *v = u8::try_from(r.i32()?).ok()?;
+        }
+        c
+    };
+    Some(ColormapState {
+        name,
+        vmin,
+        vmax,
+        normalization,
+        gamma,
+        autoscale_mode,
+        nan_color,
+    })
 }
 
 /// silx's default `(low, high)` percentiles for [`AutoscaleMode::Percentile`]
@@ -1097,11 +1857,25 @@ impl AutoscaleMode {
         AutoscaleMode::Percentile,
     ];
 
+    /// The silx mode string (`Colormap.MINMAX` etc.).
+    pub fn name(self) -> &'static str {
+        match self {
+            AutoscaleMode::MinMax => "minmax",
+            AutoscaleMode::Stddev3 => "stddev3",
+            AutoscaleMode::Percentile => "percentile",
+        }
+    }
+
+    /// Inverse of [`Self::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
     /// Human-readable label.
     pub fn label(self) -> &'static str {
         match self {
-            AutoscaleMode::MinMax => "Min/Max",
-            AutoscaleMode::Stddev3 => "Mean ± 3·std",
+            AutoscaleMode::MinMax => "Min/max",
+            AutoscaleMode::Stddev3 => "Mean±3std",
             AutoscaleMode::Percentile => "Percentile",
         }
     }
@@ -1250,7 +2024,7 @@ fn autoscale_mean3std(normalization: Normalization, data: &[f64]) -> (Option<f64
         data.iter().copied().filter(|v| v.is_finite()).collect()
     } else {
         data.iter()
-            .map(|&v| normalization.transform(v))
+            .map(|&v| normalization.transform_cpu(v))
             .filter(|t| t.is_finite())
             .collect()
     };
@@ -1355,6 +2129,611 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn autoscale_mode_labels_are_silx_combo_texts() {
+        let l: Vec<_> = AutoscaleMode::ALL.iter().map(|m| m.label()).collect();
+        assert_eq!(l, ["Min/max", "Mean±3std", "Percentile"]);
+    }
+
+    /// silx `preferredColormaps()` defaults, `setPreferredColormaps` dropping
+    /// unavailable names and refusing an empty result, and `registerLUT`
+    /// appending (colors.py:1076-1133).
+    /// silx `compute_cmap` normalizes log with a 4096-entry log2 table
+    /// (`LogarithmicNormalization.apply_double`), not `log10`; the expected
+    /// indices come from `Colormap.applyToData` on a gray LUT.
+    #[test]
+    fn log_lut_index_uses_the_silx_fast_log_approximation() {
+        let cm =
+            Colormap::new(ColormapName::Gray, 0.001, 100.0).with_normalization(Normalization::Log);
+        for (v, want) in [
+            (0.0015678766124898537, 10),
+            (0.6208145770603032, 143),
+            (0.6208023765475731, 143),
+            (0.010366005395829048, 52),
+            (0.017782540055116446, 64),
+            (7.365124476961529, 198),
+        ] {
+            assert_eq!(cm.lut_index(v), want, "{v}");
+        }
+    }
+
+    #[test]
+    fn equal_bounds_split_the_data_at_the_bound_like_silx_compute_cmap() {
+        // silx `compute_cmap`: with normalized vmin == vmax, `value <= vmin`
+        // takes the first color and anything above takes the last. (Gamma
+        // normalizes every value to 0 when vmin == vmax, so all take the first.)
+        for norm in [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+            Normalization::Arcsinh,
+        ] {
+            let cm = Colormap::new(ColormapName::Viridis, 3.0, 3.0).with_normalization(norm);
+            assert_eq!(cm.lut_index(2.0), 0, "{norm:?} below");
+            assert_eq!(cm.lut_index(3.0), 0, "{norm:?} at");
+            assert_eq!(cm.lut_index(4.0), 255, "{norm:?} above");
+        }
+        let cm =
+            Colormap::new(ColormapName::Viridis, 3.0, 3.0).with_normalization(Normalization::Gamma);
+        assert_eq!(cm.lut_index(4.0), 0);
+    }
+
+    #[test]
+    fn equal_bounds_take_the_first_color_under_the_shader_rule() {
+        // silx's colormap GLSL: oneOverRange == 0 maps every value to 0.
+        for norm in [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+            Normalization::Gamma,
+            Normalization::Arcsinh,
+        ] {
+            let cm = Colormap::new(ColormapName::Viridis, 3.0, 3.0).with_normalization(norm);
+            for v in [2.0, 3.0, 4.0, f64::INFINITY] {
+                assert_eq!(cm.shader_color_at(v), cm.lut[0], "{norm:?} {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn preferred_colormaps_follow_silx() {
+        let default = [
+            "gray",
+            "reversed gray",
+            "red",
+            "green",
+            "blue",
+            "viridis",
+            "cividis",
+            "magma",
+            "inferno",
+            "plasma",
+            "temperature",
+            "jet",
+            "hsv",
+            "twilight",
+            "twilight_shifted",
+        ];
+        // Not the process-wide list: tests run in parallel threads register
+        // colormaps into it.
+        let mut preferred = Preferred::default();
+        assert_eq!(preferred.list(), default);
+        assert!(preferred.set(&["nope"]).is_err());
+        assert_eq!(preferred.list(), default, "a refused set changes nothing");
+        preferred
+            .set(&["viridis", "nope", "reversed gray"])
+            .unwrap();
+        assert_eq!(preferred.list(), ["viridis", "reversed gray"]);
+        preferred.registered("my-lut-pref");
+        preferred.registered("viridis");
+        assert_eq!(
+            preferred.list(),
+            ["viridis", "reversed gray", "my-lut-pref"]
+        );
+    }
+
+    #[test]
+    fn a_registered_colormap_joins_the_loaded_preferred_list() {
+        preferred_colormaps();
+        assert!(register_colormap(
+            "test-reg-preferred",
+            &[[0, 0, 0, 255], [9, 9, 9, 255]],
+            None
+        ));
+        assert!(
+            preferred_colormaps()
+                .iter()
+                .any(|n| n == "test-reg-preferred")
+        );
+    }
+
+    /// silx `Colormap(name)` for the names of its preferred list.
+    #[test]
+    fn save_state_matches_the_silx_qdatastream_bytes() {
+        // silx Colormap.saveState (ref23.py).
+        let hex = |b: &[u8]| b.iter().map(|v| format!("{v:02x}")).collect::<String>();
+        let a = Colormap::from_name("viridis", 1.5, 9.25)
+            .unwrap()
+            .with_normalization(Normalization::Log);
+        assert_eq!(
+            hex(&a.save_state()),
+            "000000100043006f006c006f0072006d00610070000000030000000e00760069007200690064006900730000000006003ff8000000000000000000000600402280000000000000000006006c006f00670000000c006d0069006e006d00610078000000ff000000ff000000ff00000000"
+        );
+        let mut b = Colormap::from_name("reversed gray", 0.0, 3.0).unwrap();
+        b.vmin_auto = true;
+        b.normalization = Normalization::Gamma;
+        b.gamma = 0.5;
+        b.autoscale_mode = AutoscaleMode::Stddev3;
+        b.nan_color = [10, 20, 30, 40];
+        assert_eq!(
+            hex(&b.save_state()),
+            "000000100043006f006c006f0072006d00610070000000030000001a00720065007600650072007300650064002000670072006100790100000000060040080000000000000000000a00670061006d006d00613fe00000000000000000000e00730074006400640065007600330000000a000000140000001e00000028"
+        );
+        let mut c = Colormap::autoscale(ColormapName::Jet);
+        c.normalization = Normalization::Sqrt;
+        assert_eq!(
+            hex(&c.save_state()),
+            "000000100043006f006c006f0072006d006100700000000300000006006a0065007401010000000800730071007200740000000c006d0069006e006d00610078000000ff000000ff000000ff00000000"
+        );
+    }
+
+    #[test]
+    fn restore_state_round_trips_and_rejects_foreign_streams() {
+        let mut src = Colormap::from_name("reversed gray", 2.0, 8.0).unwrap();
+        src.vmax_auto = true;
+        src.normalization = Normalization::Gamma;
+        src.gamma = 0.5;
+        src.autoscale_mode = AutoscaleMode::Percentile;
+        src.nan_color = [1, 2, 3, 4];
+        let mut dst = Colormap::viridis(0.0, 1.0);
+        assert_eq!(dst.restore_state(&src.save_state()), Ok(true));
+        assert_eq!(dst.lut, src.lut);
+        assert_eq!((dst.vmin, dst.vmin_auto, dst.vmax_auto), (2.0, false, true));
+        assert_eq!((dst.normalization, dst.gamma), (Normalization::Gamma, 0.5));
+        assert_eq!(dst.autoscale_mode, AutoscaleMode::Percentile);
+        assert_eq!(dst.nan_color, [1, 2, 3, 4]);
+        // Foreign class name, unknown version, truncation: false, unchanged.
+        let before = dst.clone();
+        let mut bad_class = src.save_state();
+        bad_class[7] ^= 1;
+        let mut bad_version = src.save_state();
+        bad_version[19] = 9;
+        for bytes in [
+            &bad_class[..],
+            &bad_version[..],
+            &src.save_state()[..30],
+            &[],
+        ] {
+            assert_eq!(dst.restore_state(bytes), Ok(false));
+            assert_eq!(dst.lut, before.lut);
+            assert_eq!(dst.vmin, before.vmin);
+        }
+        dst.editable = false;
+        assert_eq!(
+            dst.restore_state(&src.save_state()),
+            Err(ColormapError::NotEditable)
+        );
+    }
+
+    #[test]
+    fn colormap_name_api_follows_silx() {
+        // silx Colormap.getSupportedColormaps / cursorColorForColormap /
+        // setName / getVRange (ref23 listing).
+        let all = supported_colormaps();
+        assert_eq!(
+            &all[..13],
+            [
+                "gray",
+                "reversed gray",
+                "red",
+                "green",
+                "blue",
+                "viridis",
+                "cividis",
+                "magma",
+                "inferno",
+                "plasma",
+                "temperature",
+                "twilight",
+                "twilight_shifted"
+            ]
+        );
+        assert!(all.contains(&"jet".to_owned()));
+        assert_eq!(cursor_color_for_colormap("blue"), [255, 255, 0, 255]);
+        assert_eq!(
+            cursor_color_for_colormap("reversed gray"),
+            [255, 102, 255, 255]
+        );
+        assert_eq!(cursor_color_for_colormap("nonexistent"), [0, 0, 0, 255]);
+        let mut cm = Colormap::autoscale(ColormapName::Gray);
+        cm.set_vmax(Some(4.0)).unwrap();
+        assert_eq!(cm.vrange(), (None, Some(4.0)));
+        cm.set_colormap_name("reversed viridis").unwrap();
+        assert_eq!(cm.name().as_deref(), Some("reversed viridis"));
+        cm.set_colormap_name("magma").unwrap();
+        assert_eq!(cm.name().as_deref(), Some("magma"));
+        assert_eq!(cm.vrange(), (None, Some(4.0)));
+        assert_eq!(
+            cm.set_colormap_name("nope"),
+            Err(ColormapError::UnknownName)
+        );
+        cm.editable = false;
+        assert_eq!(
+            cm.set_colormap_name("gray"),
+            Err(ColormapError::NotEditable)
+        );
+    }
+
+    #[test]
+    fn from_name_resolves_silx_names() {
+        let gray = Colormap::from_name("gray", 0.0, 1.0).unwrap();
+        let rev = Colormap::from_name("reversed gray", 0.0, 1.0).unwrap();
+        let mut flipped = gray.lut.clone();
+        flipped.reverse();
+        assert_eq!(rev.lut, flipped);
+        assert_eq!(
+            Colormap::from_name("twilight_shifted", 0.0, 1.0)
+                .unwrap()
+                .lut,
+            Colormap::new(ColormapName::TwilightShifted, 0.0, 1.0).lut
+        );
+        assert!(Colormap::from_name("nope", 0.0, 1.0).is_none());
+    }
+
+    /// silx `Colormap.get/setAutoscaleMode`: the colormap owns the mode, the
+    /// deprecated `percentile_1_99` also sets the percentiles to (1, 99), and a
+    /// non-editable colormap refuses.
+    #[test]
+    fn colormap_owns_its_autoscale_mode() {
+        let data: Vec<f64> = (0..=1000).map(f64::from).collect();
+        let mut cm = Colormap::autoscale(ColormapName::Gray);
+        assert_eq!(cm.autoscale_mode(), AutoscaleMode::MinMax);
+        assert_eq!(cm.resolve(&data).vmax, 1000.0);
+        assert!(cm.set_autoscale_mode(AutoscaleMode::Stddev3));
+        let r = cm.resolve(&data);
+        assert_eq!(
+            (r.vmin, r.vmax),
+            AutoscaleMode::Stddev3.range(Normalization::Linear, &data, DEFAULT_PERCENTILES)
+        );
+        assert!(cm.set_autoscale_percentiles(10.0, 90.0));
+        assert!(cm.set_autoscale_mode_name("percentile"));
+        assert_eq!(cm.autoscale_mode(), AutoscaleMode::Percentile);
+        assert_eq!(cm.range_for(&data), (100.0, 900.0));
+        assert!(cm.set_autoscale_mode_name("percentile_1_99"));
+        assert_eq!(cm.autoscale_percentiles, (1.0, 99.0));
+        assert_eq!(cm.range_for(&data), (10.0, 990.0));
+        assert!(!cm.set_autoscale_mode_name("bogus"));
+        assert_eq!(
+            AutoscaleMode::from_name("stddev3"),
+            Some(AutoscaleMode::Stddev3)
+        );
+        assert_eq!(AutoscaleMode::Percentile.name(), "percentile");
+        cm.set_editable(false);
+        assert!(!cm.set_autoscale_mode(AutoscaleMode::MinMax));
+        assert_eq!(cm.autoscale_mode(), AutoscaleMode::Percentile);
+    }
+
+    /// silx `Colormap.__eq__` also compares the autoscale mode.
+    #[test]
+    fn eq_silx_compares_autoscale_mode() {
+        let a = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
+        let mut b = a.clone();
+        b.autoscale_mode = AutoscaleMode::Stddev3;
+        assert!(!a.eq_silx(&b));
+    }
+
+    /// silx `Colormap.__eq__`: normalization, gamma (only for gamma, within
+    /// 0.001), pinned bounds (autoscale == `None`) and the LUT; the NaN
+    /// colour, editable flag and stale autoscale values are ignored.
+    #[test]
+    fn eq_silx_follows_colormap_dunder_eq() {
+        let a = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
+        let mut b = a.clone();
+        b.nan_color = [1, 2, 3, 4];
+        b.editable = false;
+        assert!(a.eq_silx(&b));
+        let mut c = a.clone();
+        c.vmax = 2.0;
+        assert!(!a.eq_silx(&c));
+        // Stale values behind an autoscale flag do not count.
+        let (mut d, mut e) = (a.clone(), a.clone());
+        d.vmin_auto = true;
+        e.vmin_auto = true;
+        e.vmin = 7.0;
+        assert!(d.eq_silx(&e));
+        assert!(!a.eq_silx(&d));
+        // Gamma matters only under the gamma normalization, tolerance 0.001.
+        let (mut g, mut h) = (a.clone(), a.clone());
+        g.gamma = 3.0;
+        assert!(a.eq_silx(&g));
+        g.normalization = Normalization::Gamma;
+        h.normalization = Normalization::Gamma;
+        h.gamma = 2.0005;
+        g.gamma = 2.0;
+        assert!(g.eq_silx(&h));
+        h.gamma = 2.002;
+        assert!(!g.eq_silx(&h));
+        let mut l = a.clone();
+        l.lut[3][0] ^= 1;
+        assert!(!a.eq_silx(&l));
+    }
+
+    /// silx `getColormapRange` (colors.py:693-750) treats a pinned bound the
+    /// normalization cannot take (`vmin <= 0` under log, `< 0` under sqrt) as
+    /// autoscale. Values dumped from silx 3 over data `[2, 5, 10]`.
+    #[test]
+    fn set_normalization_keeps_a_negative_pin_that_only_that_bound_loses() {
+        // Only the constructor drops both bounds; `setNormalization` leaves the
+        // pins, and `getColormapRange` then unpins just the invalid one.
+        let mut cm = Colormap::new(ColormapName::Gray, -1.0, 8.0);
+        cm.set_normalization(Normalization::Log).unwrap();
+        let r = cm.resolved(&[2.0, 5.0, 10.0]);
+        assert_eq!((r.vmin, r.vmax), (2.0, 8.0));
+    }
+
+    #[test]
+    fn resolved_treats_invalid_pinned_bounds_as_autoscale() {
+        let data = [2.0, 5.0, 10.0];
+        let cases = [
+            // The silx constructor unpins BOTH bounds when one is negative under log.
+            (-1.0, 8.0, Normalization::Log, (2.0, 10.0)),
+            (-1.0, -1.0, Normalization::Log, (2.0, 10.0)),
+            (0.0, 6.0, Normalization::Log, (2.0, 6.0)),
+            (-4.0, 8.0, Normalization::Sqrt, (2.0, 8.0)),
+            (-4.0, -2.0, Normalization::Log, (2.0, 10.0)),
+        ];
+        for (vmin, vmax, norm, want) in cases {
+            let cm = Colormap::new(ColormapName::Gray, vmin, vmax).with_normalization(norm);
+            let r = cm.resolved(&data);
+            assert_eq!((r.vmin, r.vmax), want, "{vmin} {vmax} {norm:?}");
+        }
+    }
+
+    /// silx `setVMin`/`setVMax`/`setVRange` (colors.py:609-796): `None` is
+    /// autoscale, a crossed or non-finite pair raises `ValueError`, and a
+    /// non-editable colormap raises `NotEditableError`.
+    #[test]
+    fn vrange_setters_validate_like_silx() {
+        let mut cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        assert_eq!(cm.try_set_vrange(Some(2.0), None), Ok(()));
+        assert!(!cm.vmin_auto && cm.vmax_auto && cm.vmin == 2.0);
+        assert_eq!(
+            cm.set_vmax(Some(1.0)),
+            Err(ColormapError::VMinAboveVMax),
+            "setVMax below the pinned vmin"
+        );
+        assert_eq!(cm.set_vmin(Some(3.0)), Ok(()));
+        assert_eq!(cm.set_vmax(Some(5.0)), Ok(()));
+        assert_eq!(cm.set_vmin(Some(6.0)), Err(ColormapError::VMinAboveVMax));
+        assert_eq!(
+            cm.try_set_vrange(Some(f64::NAN), Some(1.0)),
+            Err(ColormapError::NotFinite)
+        );
+        assert_eq!(
+            cm.try_set_vrange(Some(4.0), Some(1.0)),
+            Err(ColormapError::VMinAboveVMax)
+        );
+        assert_eq!((cm.vmin, cm.vmax), (3.0, 5.0), "failed sets change nothing");
+        assert_eq!(cm.set_vmin(None), Ok(()));
+        assert!(cm.vmin_auto);
+        cm.set_editable(false);
+        assert_eq!(cm.set_vmax(Some(9.0)), Err(ColormapError::NotEditable));
+        assert_eq!(
+            cm.try_set_vrange(None, None),
+            Err(ColormapError::NotEditable)
+        );
+    }
+
+    /// silx `setGammaNormalizationParameter` raises for negative or non-finite
+    /// gamma; `setNormalization` is guarded by `isEditable`.
+    #[test]
+    fn gamma_and_normalization_setters_follow_silx() {
+        let mut cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        assert_eq!(cm.set_gamma(-1.0), Err(ColormapError::InvalidGamma));
+        assert_eq!(
+            cm.set_gamma(f32::INFINITY),
+            Err(ColormapError::InvalidGamma)
+        );
+        assert_eq!(cm.set_gamma(3.0), Ok(()));
+        assert_eq!(cm.gamma, 3.0);
+        assert_eq!(cm.set_normalization(Normalization::Log), Ok(()));
+        assert_eq!(cm.normalization, Normalization::Log);
+        cm.set_editable(false);
+        assert_eq!(
+            cm.set_normalization(Normalization::Sqrt),
+            Err(ColormapError::NotEditable)
+        );
+        assert_eq!(cm.normalization, Normalization::Log);
+    }
+
+    /// silx `getNColors(256)` over a 510-entry LUT reads entry `int(i * 510/255)`,
+    /// and the CPU path bins `int(ratio * len)` over all 510 entries.
+    #[test]
+    fn variable_length_lut_follows_silx_binning() {
+        let long: Vec<[u8; 4]> = (0..510u32)
+            .map(|k| [(k & 255) as u8, (k >> 8) as u8, 7, 255])
+            .collect();
+        let cm = Colormap::new(ColormapName::Gray, 0.0, 1.0).with_lut(long.clone());
+        let n = cm.n_colors(256);
+        assert_eq!(n.len(), 256);
+        for (i, c) in n.iter().enumerate() {
+            assert_eq!(*c, long[(2 * i).min(509)], "n_colors[{i}]");
+        }
+        assert_eq!(cm.color_at(0.5), long[255]);
+        assert_eq!(cm.color_at(1.0), long[509]);
+        // Identity for a 256-entry LUT.
+        let gray = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        assert_eq!(gray.n_colors(256), gray.lut);
+    }
+
+    /// silx's twilight maps keep their full 510-entry table; `getNColors(256)`
+    /// and `applyToData` over `[0, 1]` (1021 samples) are dumped from silx.
+    #[test]
+    fn twilight_matches_silx_tables_and_sampling() {
+        check_twilight(
+            ColormapName::Twilight,
+            include_bytes!("../../tests/fixtures/silx_luts/twilight_full.bin"),
+            include_bytes!("../../tests/fixtures/silx_luts/twilight.bin"),
+            include_bytes!("../../tests/fixtures/silx_luts/twilight_apply.bin"),
+        );
+        check_twilight(
+            ColormapName::TwilightShifted,
+            include_bytes!("../../tests/fixtures/silx_luts/twilight_shifted_full.bin"),
+            include_bytes!("../../tests/fixtures/silx_luts/twilight_shifted.bin"),
+            include_bytes!("../../tests/fixtures/silx_luts/twilight_shifted_apply.bin"),
+        );
+    }
+
+    fn check_twilight(name: ColormapName, full: &[u8], n256: &[u8], apply: &[u8]) {
+        let cm = Colormap::new(name, 0.0, 1.0);
+        let flat = |l: &[[u8; 4]]| l.concat();
+        assert_eq!(flat(&cm.lut), full, "{} full table", name.label());
+        assert_eq!(
+            flat(&cm.n_colors(256)),
+            n256,
+            "{} n_colors(256)",
+            name.label()
+        );
+        for k in 0..1021 {
+            // numpy.linspace(0, 1, 1021): k * step, the last point exactly 1.
+            let v = if k == 1020 {
+                1.0
+            } else {
+                k as f64 * (1.0 / 1020.0)
+            };
+            let got = cm.color_at(v);
+            assert_eq!(
+                &got[..],
+                &apply[4 * k..4 * k + 4],
+                "{} sample {k}",
+                name.label()
+            );
+        }
+        assert_eq!(name.cursor_color(), [255, 102, 255, 255]);
+    }
+
+    /// Every silx name rsplot carries must equal the 256x4 table silx draws with
+    /// (`colors._getColormap(name)`), byte for byte. Fixtures dumped from silx.
+    #[test]
+    fn luts_match_silx_byte_for_byte() {
+        let cases: [(ColormapName, &[u8]); 12] = [
+            (
+                ColormapName::Gray,
+                include_bytes!("../../tests/fixtures/silx_luts/gray.bin"),
+            ),
+            (
+                ColormapName::Red,
+                include_bytes!("../../tests/fixtures/silx_luts/red.bin"),
+            ),
+            (
+                ColormapName::Green,
+                include_bytes!("../../tests/fixtures/silx_luts/green.bin"),
+            ),
+            (
+                ColormapName::Blue,
+                include_bytes!("../../tests/fixtures/silx_luts/blue.bin"),
+            ),
+            (
+                ColormapName::Temperature,
+                include_bytes!("../../tests/fixtures/silx_luts/temperature.bin"),
+            ),
+            (
+                ColormapName::Jet,
+                include_bytes!("../../tests/fixtures/silx_luts/jet.bin"),
+            ),
+            (
+                ColormapName::Hsv,
+                include_bytes!("../../tests/fixtures/silx_luts/hsv.bin"),
+            ),
+            (
+                ColormapName::Viridis,
+                include_bytes!("../../tests/fixtures/silx_luts/viridis.bin"),
+            ),
+            (
+                ColormapName::Cividis,
+                include_bytes!("../../tests/fixtures/silx_luts/cividis.bin"),
+            ),
+            (
+                ColormapName::Magma,
+                include_bytes!("../../tests/fixtures/silx_luts/magma.bin"),
+            ),
+            (
+                ColormapName::Inferno,
+                include_bytes!("../../tests/fixtures/silx_luts/inferno.bin"),
+            ),
+            (
+                ColormapName::Plasma,
+                include_bytes!("../../tests/fixtures/silx_luts/plasma.bin"),
+            ),
+        ];
+        for (name, bytes) in cases {
+            let lut = name.build_lut();
+            let diff: Vec<usize> = (0..256)
+                .filter(|&i| lut[i] != bytes[4 * i..4 * i + 4])
+                .collect();
+            assert!(diff.is_empty(), "{name:?} differs at {diff:?}");
+        }
+    }
+
+    /// Entries of silx's resource LUTs (`colormaps/<name>.npy` quantised with
+    /// `clip(x*256, 0, 255)` truncated) at indices where `colorous` differs.
+    #[test]
+    fn resource_luts_match_silx() {
+        let cases = [
+            (
+                ColormapName::Viridis,
+                [
+                    (0, [68, 1, 84]),
+                    (100, [42, 118, 142]),
+                    (101, [42, 119, 142]),
+                    (255, [254, 231, 36]),
+                ],
+            ),
+            (
+                ColormapName::Cividis,
+                [
+                    (0, [0, 34, 78]),
+                    (100, [101, 103, 112]),
+                    (101, [101, 104, 112]),
+                    (255, [254, 232, 55]),
+                ],
+            ),
+            (
+                ColormapName::Magma,
+                [
+                    (0, [0, 0, 3]),
+                    (100, [137, 40, 129]),
+                    (101, [139, 40, 129]),
+                    (255, [252, 253, 191]),
+                ],
+            ),
+            (
+                ColormapName::Inferno,
+                [
+                    (0, [0, 0, 3]),
+                    (100, [144, 36, 104]),
+                    (101, [146, 37, 104]),
+                    (255, [253, 255, 165]),
+                ],
+            ),
+            (
+                ColormapName::Plasma,
+                [
+                    (0, [12, 7, 135]),
+                    (100, [175, 40, 146]),
+                    (101, [176, 41, 145]),
+                    (255, [240, 249, 33]),
+                ],
+            ),
+        ];
+        for (name, entries) in cases {
+            let lut = name.build_lut();
+            for (i, rgb) in entries {
+                assert_eq!(lut[i], [rgb[0], rgb[1], rgb[2], 255], "{name:?}[{i}]");
+            }
+        }
+    }
+
     use super::*;
 
     /// silx `rgba("gray")` = `#a0a0a4` = (160, 160, 164) (gui/colors.py:71;
@@ -1388,7 +2767,7 @@ mod tests {
         // Both bounds auto → both come from the data's min/max (silx
         // getColormapRange over MINMAX).
         let cm = Colormap::autoscale(ColormapName::Gray);
-        let out = cm.resolved(AutoscaleMode::MinMax, &[3.0, 7.0, 5.0]);
+        let out = cm.resolved(&[3.0, 7.0, 5.0]);
         assert_eq!((out.vmin, out.vmax), (3.0, 7.0));
         // Flags are preserved: a later data change re-resolves.
         assert!(out.vmin_auto && out.vmax_auto);
@@ -1400,7 +2779,7 @@ mod tests {
         let mut cm = Colormap::autoscale(ColormapName::Gray);
         cm.vmax = 100.0;
         cm.vmax_auto = false; // pin the upper bound
-        let out = cm.resolved(AutoscaleMode::MinMax, &[3.0, 7.0, 5.0]);
+        let out = cm.resolved(&[3.0, 7.0, 5.0]);
         assert_eq!(out.vmin, 3.0, "auto lower bound follows the data");
         assert_eq!(out.vmax, 100.0, "pinned upper bound is kept");
         assert!(out.vmin_auto && !out.vmax_auto);
@@ -1410,7 +2789,7 @@ mod tests {
     fn resolved_is_a_noop_for_a_fully_pinned_colormap() {
         // Neither bound auto → data is ignored, range unchanged.
         let cm = Colormap::new(ColormapName::Viridis, 2.0, 8.0);
-        let out = cm.resolved(AutoscaleMode::MinMax, &[100.0, 200.0]);
+        let out = cm.resolved(&[100.0, 200.0]);
         assert_eq!((out.vmin, out.vmax), (2.0, 8.0));
     }
 
@@ -1424,7 +2803,7 @@ mod tests {
         let mut cm = Colormap::autoscale(ColormapName::Gray);
         cm.vmax = 2.0;
         cm.vmax_auto = false;
-        let out = cm.resolved(AutoscaleMode::MinMax, &[3.0, 90.0]);
+        let out = cm.resolved(&[3.0, 90.0]);
         assert_eq!((out.vmin, out.vmax), (2.0, 2.0));
         assert!(out.vmin <= out.vmax, "resolved range must be ordered");
 
@@ -1433,7 +2812,7 @@ mod tests {
         let mut cm = Colormap::autoscale(ColormapName::Gray);
         cm.vmin = 100.0;
         cm.vmin_auto = false;
-        let out = cm.resolved(AutoscaleMode::MinMax, &[3.0, 90.0]);
+        let out = cm.resolved(&[3.0, 90.0]);
         assert_eq!((out.vmin, out.vmax), (100.0, 100.0));
     }
 
@@ -1703,10 +3082,15 @@ mod tests {
     // --- Catalog LUTs ----------------------------------------------------
 
     #[test]
-    fn every_name_yields_a_256_entry_lut() {
+    fn every_name_yields_an_opaque_lut_of_silx_length() {
         for name in ColormapName::ALL {
             let lut = name.build_lut();
-            assert_eq!(lut.len(), 256, "{} LUT length", name.label());
+            let want = if matches!(name, ColormapName::Twilight | ColormapName::TwilightShifted) {
+                510
+            } else {
+                256
+            };
+            assert_eq!(lut.len(), want, "{} LUT length", name.label());
             assert!(
                 lut.iter().all(|c| c[3] == 255),
                 "{} should be fully opaque",
@@ -1760,7 +3144,7 @@ mod tests {
         // matplotlib hsv starts pure red, ends near pure red (wraps the wheel).
         let hsv = Colormap::new(ColormapName::Hsv, 0.0, 1.0).lut;
         assert_eq!(hsv[0], [255, 0, 0, 255]);
-        assert_eq!(hsv[255], [255, 0, 16, 255]); // blue 0.0625 -> 16
+        assert_eq!(hsv[255], [255, 0, 24, 255]); // blue 0.09375 -> 24
     }
 
     // --- Reversed LUT ----------------------------------------------------
@@ -1772,19 +3156,25 @@ mod tests {
         for name in ColormapName::ALL {
             let base = Colormap::new(name, 0.0, 1.0);
             let rev = base.clone().reversed();
-            for i in 0..256 {
-                assert_eq!(rev.lut[i], base.lut[255 - i], "{} entry {i}", name.label());
+            let n = base.lut.len();
+            for i in 0..n {
+                assert_eq!(
+                    rev.lut[i],
+                    base.lut[n - 1 - i],
+                    "{} entry {i}",
+                    name.label()
+                );
             }
         }
     }
 
     #[test]
-    fn catalog_has_45_entries_with_unique_labels_and_usable_luts() {
-        // The catalog ships silx's analytic maps (7) plus the matplotlib-
-        // overlapping colorous gradients (38) = 45. Every entry must build a
+    fn catalog_has_47_entries_with_unique_labels_and_usable_luts() {
+        // The catalog ships silx's analytic maps (7), twilight (2) and the
+        // matplotlib-overlapping colorous gradients (38) = 47. Every entry must build a
         // usable, opaque, non-degenerate LUT, and labels must be unique so the
         // picker has no collisions.
-        assert_eq!(ColormapName::ALL.len(), 45);
+        assert_eq!(ColormapName::ALL.len(), 47);
         let mut labels = std::collections::HashSet::new();
         for name in ColormapName::ALL {
             assert!(
@@ -1931,7 +3321,7 @@ mod tests {
         let mut cm = Colormap::viridis(0.0, 1.0);
         cm.normalization = Normalization::Log;
         let data = [0.0, 0.0, 0.5, 20.0];
-        let (vmin, vmax) = cm.autoscale_range(AutoscaleMode::MinMax, &data);
+        let (vmin, vmax) = cm.autoscale_range(&data);
         assert_eq!((vmin, vmax), (0.5, 20.0));
         cm.vmin = vmin;
         cm.vmax = vmax;
@@ -1979,6 +3369,22 @@ mod tests {
     }
 
     #[test]
+    fn log_stddev3_range_uses_silx_table_log_approximation() {
+        // silx `autoscale_mean3std` maps the data through
+        // `LogarithmicNormalization.apply` (the 4096-entry log2 table), so the
+        // range differs from the exact-log10 one at the 1e-5 level.
+        // Reference: `Colormap(normalization='log', autoscaleMode='stddev3')
+        // .getColormapRange(d)` for the data below.
+        let mut data: Vec<f64> = (0..100).map(|i| 10.0 + 0.1 * i as f64).collect();
+        data.extend([1e-3, 1e5]);
+        let (vmin, vmax) =
+            AutoscaleMode::Stddev3.range(Normalization::Log, &data, DEFAULT_PERCENTILES);
+        let (rmin, rmax) = (0.289645291210056, 731.3580133258056);
+        assert!((vmin - rmin).abs() / rmin < 1e-12, "vmin {vmin}");
+        assert!((vmax - rmax).abs() / rmax < 1e-12, "vmax {vmax}");
+    }
+
+    #[test]
     fn log_stddev3_runs_in_normalized_space() {
         // silx _NormalizationMixIn.autoscale_mean3std for non-linear
         // normalizations (math/colormap.py:313-340): mean ± 3·std over
@@ -1988,9 +3394,8 @@ mod tests {
         let mut data = vec![1.0; 20];
         data.push(1e6);
         let n = 21.0f64;
-        let mean = 6.0 / n;
-        let variance: f64 = (20.0 * mean * mean + (6.0 - mean) * (6.0 - mean)) / n;
-        let hi = 10f64.powf(mean + 3.0 * variance.sqrt()); // ~1.3e4 < dmax 1e6
+        // silx's table log gives 13150.873312642623 (exact log10: 13151.45).
+        let hi = 13150.873312642623;
         let (vmin, vmax) =
             AutoscaleMode::Stddev3.range(Normalization::Log, &data, DEFAULT_PERCENTILES);
         // vmin: revert(mean - 3·std) ~ 2.8e-4 is below min_positive = 1, so
@@ -2047,6 +3452,79 @@ mod tests {
         assert!(Normalization::Linear.is_valid_autoscale_value(-0.5));
     }
 
+    /// Values from silx `Colormap.applyToData` (viridis linear; gray log with
+    /// and without a reference).
+    #[test]
+    fn apply_to_data_matches_silx() {
+        let d = [-3.0, 0.5, 1.0, 2.0, 4.0, f64::NAN, 9.0, 100.0];
+        let reference = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let got = Colormap::autoscale(ColormapName::Viridis).apply_to_data(&d, Some(&reference));
+        let want = [
+            [68, 1, 84, 255],
+            [72, 36, 117, 255],
+            [65, 67, 135, 255],
+            [41, 120, 142, 255],
+            [122, 210, 81, 255],
+            [255, 255, 255, 0],
+            [254, 231, 36, 255],
+            [254, 231, 36, 255],
+        ];
+        assert_eq!(got, want);
+        let log = Colormap::autoscale(ColormapName::Gray).with_normalization(Normalization::Log);
+        let g = |x: u8| [x, x, x, 255];
+        let want = vec![
+            [255, 255, 255, 0],
+            g(0),
+            g(0),
+            g(110),
+            g(220),
+            [255, 255, 255, 0],
+            g(255),
+            g(255),
+        ];
+        assert_eq!(log.apply_to_data(&d, Some(&reference)), want);
+        let want = vec![
+            [255, 255, 255, 0],
+            g(0),
+            g(33),
+            g(66),
+            g(100),
+            [255, 255, 255, 0],
+            g(139),
+            g(255),
+        ];
+        assert_eq!(log.apply_to_data(&d, None), want);
+    }
+
+    /// silx `Colormap("gray", ...).applyToData([nan, -5, -0.0, 0.5, 9, inf, -inf])`,
+    /// red channel, `None` for the NaN colour.
+    #[test]
+    fn color_at_takes_the_nan_color_where_silx_normalizes_to_nan() {
+        let data = [
+            f64::NAN,
+            -5.0,
+            -0.0,
+            0.5,
+            9.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        #[rustfmt::skip]
+        let cases = [
+            (Normalization::Log, 1.0, 100.0, [None, None, Some(0), Some(0), Some(122), Some(255), None]),
+            (Normalization::Sqrt, 1.0, 100.0, [None, None, Some(0), Some(0), Some(56), Some(255), None]),
+            (Normalization::Arcsinh, 1.0, 100.0, [None, Some(0), Some(0), Some(0), Some(116), Some(255), Some(0)]),
+            // vmin == vmax: silx's gamma normalization maps NaN to 0 too.
+            (Normalization::Gamma, 5.0, 5.0, [Some(0); 7]),
+        ];
+        for (norm, vmin, vmax, want) in cases {
+            let cm = Colormap::new(ColormapName::Gray, vmin, vmax).with_normalization(norm);
+            let want = want.map(|g| g.map_or([255, 255, 255, 0], |g| [g, g, g, 255]));
+            assert_eq!(data.map(|v| cm.color_at(v)), want, "{norm:?}");
+            assert_eq!(cm.apply_to_data(&data, None), want, "{norm:?}");
+        }
+    }
+
     #[test]
     fn color_at_looks_up_lut_and_uses_nan_color_only_for_nan() {
         let cmap = Colormap::new(ColormapName::Viridis, 0.0, 4.0).with_nan_color([1, 2, 3, 4]);
@@ -2082,12 +3560,11 @@ mod tests {
     }
 
     #[test]
-    fn color_at_degenerate_range_maps_infinity_to_low_color() {
-        // A degenerate range (vmin == vmax) makes norm_bounds return one_over_range
-        // 0; a +inf sample then hits the low LUT entry (not nan_color), matching
-        // silx's degenerate-range fallback (everything → low color).
+    fn color_at_degenerate_range_splits_infinity_at_the_bound() {
+        // vmin == vmax: silx `compute_cmap` sends `value <= vmin` to the first
+        // entry and everything above to the last, so +inf is the top color.
         let cmap = Colormap::new(ColormapName::Viridis, 2.0, 2.0).with_nan_color([1, 2, 3, 4]);
-        assert_eq!(cmap.color_at(f64::INFINITY), cmap.lut[0]);
+        assert_eq!(cmap.color_at(f64::INFINITY), cmap.lut[255]);
         assert_eq!(cmap.color_at(f64::NEG_INFINITY), cmap.lut[0]);
         // NaN still uses the nan color.
         assert_eq!(cmap.color_at(f64::NAN), [1, 2, 3, 4]);
@@ -2099,7 +3576,7 @@ mod tests {
         // keeping the LUT, normalization, gamma, and nan color — the shared
         // primitive for silx's autoscale-to-item-data contract.
         let base = Colormap::new(ColormapName::Gray, 0.0, 1.0).with_nan_color([9, 8, 7, 6]);
-        let cm = base.autoscaled(AutoscaleMode::MinMax, &[10.0, 20.0, 30.0]);
+        let cm = base.autoscaled(&[10.0, 20.0, 30.0]);
         assert_eq!((cm.vmin, cm.vmax), (10.0, 30.0));
         assert_eq!(cm.lut, base.lut);
         assert_eq!(cm.nan_color, [9, 8, 7, 6]);
@@ -2113,7 +3590,7 @@ mod tests {
         // proving the range derivation is normalization-aware, not plain
         // min/max.
         let base = Colormap::viridis(1.0, 10.0).with_normalization(Normalization::Log);
-        let cm = base.autoscaled(AutoscaleMode::MinMax, &[-5.0, 0.0, 2.0, 100.0]);
+        let cm = base.autoscaled(&[-5.0, 0.0, 2.0, 100.0]);
         assert_eq!((cm.vmin, cm.vmax), (2.0, 100.0));
     }
 
@@ -2353,8 +3830,8 @@ mod tests {
         assert_eq!(cm.cursor_color, [255, 102, 255, 255]);
         // …a raw LUT clears the name in silx, so the color falls to black
         // (setColormapLUT → name=None → "black", math/colormap.py:185-196).
-        let lut = cm.lut;
-        assert_eq!(cm.with_lut(lut).cursor_color, DEFAULT_CURSOR_COLOR);
+        let lut = cm.lut.clone();
+        assert_eq!(cm.with_lut(lut.clone()).cursor_color, DEFAULT_CURSOR_COLOR);
         let mut cm = Colormap::new(ColormapName::Inferno, 0.0, 1.0);
         assert!(cm.set_lut(lut));
         assert_eq!(cm.cursor_color, DEFAULT_CURSOR_COLOR);

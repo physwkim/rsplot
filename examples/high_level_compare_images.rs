@@ -25,14 +25,10 @@ impl CompareApp {
         let (data_a, data_b) = build_images();
 
         let mut cmp = CompareImages::new(rs, 0);
-        cmp.set_images(
-            (WIDTH, HEIGHT),
-            &data_a,
-            (WIDTH, HEIGHT),
-            &data_b,
-            Colormap::viridis(0.0, 1.0),
-        )
-        .expect("generated data matches dimensions");
+        cmp.set_images((WIDTH, HEIGHT), &data_a, (WIDTH, HEIGHT), &data_b)
+            .expect("generated data matches dimensions");
+        cmp.center_lines();
+        *cmp.colormap_mut() = Colormap::viridis(0.0, 1.0);
         cmp.set_graph_title("CompareImages — A vs B");
 
         Self { cmp }
@@ -71,6 +67,10 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(CompareApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(CompareApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

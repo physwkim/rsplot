@@ -2,13 +2,14 @@ use egui::Color32;
 use egui_wgpu::RenderState;
 
 use crate::core::backend::ItemHandle;
-use crate::core::plot::PlotId;
+use crate::core::plot::{DataMargins, PlotId};
 use crate::core::roi::Roi;
-use crate::core::scatter_viz::ProfileAxis;
 use crate::core::transform::YAxis;
 use crate::render::gpu_curve::CurveData;
+use crate::widget::detached::{DetachedWindow, show_detached};
 use crate::widget::high_level::{
-    Plot1D, ProfileMethod, aligned_profile_values, free_line_profile, rect_profile_values,
+    Plot1D, ProfileMethod, aligned_profile_values, free_line_profile, line_profile_band,
+    rect_profile_values,
 };
 
 /// Python-style `%g` formatting of a profile-title coordinate — silx uses `%g`
@@ -16,54 +17,13 @@ use crate::widget::high_level::{
 /// trailing zeros and a bare trailing dot stripped, and scientific notation
 /// outside `[1e-4, 1e6)`. Integer-valued coords render without a decimal point
 /// (e.g. `3`, `-2`).
-fn format_g(v: f64) -> String {
-    if v == 0.0 {
-        return "0".to_string();
-    }
-    if !v.is_finite() {
-        return if v.is_nan() {
-            "nan".to_string()
-        } else if v > 0.0 {
-            "inf".to_string()
-        } else {
-            "-inf".to_string()
-        };
-    }
-    // Normalized decimal exponent via Rust's `{:e}` (reliable at powers of ten,
-    // unlike `log10().floor()`).
-    let exp: i32 = {
-        let s = format!("{:e}", v.abs());
-        s.split_once('e')
-            .and_then(|(_, e)| e.parse().ok())
-            .unwrap_or(0)
-    };
-    let p: i32 = 6;
-    if exp < -4 || exp >= p {
-        let s = format!("{:.*e}", (p - 1) as usize, v);
-        let (mant, e) = s.split_once('e').unwrap_or((s.as_str(), "0"));
-        let mant = strip_trailing_zeros(mant);
-        let e_num: i32 = e.parse().unwrap_or(0);
-        let sign = if e_num < 0 { '-' } else { '+' };
-        format!("{mant}e{sign}{:02}", e_num.abs())
-    } else {
-        let prec = (p - 1 - exp).max(0) as usize;
-        strip_trailing_zeros(&format!("{:.*}", prec, v))
-    }
-}
-
-/// Drop trailing zeros (and a bare trailing dot) from a fixed-point string,
-/// leaving integer-free-of-dot strings untouched.
-fn strip_trailing_zeros(s: &str) -> String {
-    if s.contains('.') {
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        s.to_string()
-    }
+pub(crate) fn format_g(v: f64) -> String {
+    crate::widget::stats_widget::format_g_python(v, 6)
 }
 
 /// `%+g`: [`format_g`] with an explicit sign — silx `{b:+g}` for a diagonal
 /// line's intercept.
-fn format_g_signed(v: f64) -> String {
+pub(crate) fn format_g_signed(v: f64) -> String {
     let sign = if v < 0.0 { '-' } else { '+' };
     format!("{sign}{}", format_g(v.abs()))
 }
@@ -73,7 +33,7 @@ fn format_g_signed(v: f64) -> String {
 /// (`tools/profile/rois.py:53-65`). The source plot supplies the real
 /// fallbacks in practice (a [`Plot2D`](crate::widget::high_level::Plot2D)
 /// image plot carries `"Columns"`/`"Rows"`).
-fn relabel(template: &str, x_label: &str, y_label: &str) -> String {
+pub(crate) fn relabel(template: &str, x_label: &str, y_label: &str) -> String {
     let xl = if x_label.is_empty() { "X" } else { x_label };
     let yl = if y_label.is_empty() { "Y" } else { y_label };
     template.replace("{xlabel}", xl).replace("{ylabel}", yl)
@@ -81,7 +41,7 @@ fn relabel(template: &str, x_label: &str, y_label: &str) -> String {
 
 /// The Y-axis label of a profile plot: silx `str(method).capitalize()`
 /// (`rois.py:315`), i.e. the reduction method's name.
-fn method_label(method: ProfileMethod) -> &'static str {
+pub(crate) fn method_label(method: ProfileMethod) -> &'static str {
     match method {
         ProfileMethod::Mean => "Mean",
         ProfileMethod::Sum => "Sum",
@@ -105,7 +65,7 @@ pub(crate) fn aligned_band(position: f64, size: u32, line_width: u32) -> (i64, i
 /// free line from `(x0, y0)` to `(x1, y1)`, with `{xlabel}`/`{ylabel}` tokens
 /// unfilled: a vertical line (`x0 == x1`), a horizontal line (`y0 == y1`), or a
 /// diagonal (`y = m·x + b`).
-fn line_title_template(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+pub(crate) fn line_title_template(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
     if x0 == x1 {
         format!(
             "{{xlabel}} = {}; {{ylabel}} = [{}, {}]",
@@ -134,10 +94,18 @@ fn line_title_template(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
 /// The silx `createProfile` title + X-label templates for a free-line image
 /// profile (`core.py:405-563`), replicating [`free_line_profile`]'s
 /// aligned/general ordering so the title matches the plotted coordinates.
-/// Endpoints are `(col, row)` pixel coords (`start`/`end` of a [`Roi::Line`]).
-fn line_profile_desc(start: (f64, f64), end: (f64, f64)) -> (String, String) {
+/// Endpoints are `(col, row)` pixel coords (`start`/`end` of a [`Roi::Line`]);
+/// `origin`/`scale` map the ordered pixel endpoints back to the plot coordinates
+/// the title reports (silx `core.py:520-523`).
+pub(crate) fn line_profile_desc_in(
+    start: (f64, f64),
+    end: (f64, f64),
+    origin: (f64, f64),
+    scale: (f64, f64),
+) -> (String, String) {
     let (sc, sr) = start;
     let (ec, er) = end;
+    let plot = |col: f64, row: f64| (col * scale.0 + origin.0, row * scale.1 + origin.1);
     let aligned =
         (sr.trunc() as i64) == (er.trunc() as i64) || (sc.trunc() as i64) == (ec.trunc() as i64);
     if !aligned {
@@ -146,10 +114,9 @@ fn line_profile_desc(start: (f64, f64), end: (f64, f64)) -> (String, String) {
         if a.0 > b.0 || (a.0 == b.0 && a.1 > b.1) {
             std::mem::swap(&mut a, &mut b);
         }
-        (
-            line_title_template(a.0, a.1, b.0, b.1),
-            "{xlabel}".to_string(),
-        )
+        let (x0, y0) = plot(a.0, a.1);
+        let (x1, y1) = plot(b.0, b.1);
+        (line_title_template(x0, y0, x1, y1), "{xlabel}".to_string())
     } else {
         // Aligned: integer pixel indices, ordered per component.
         let mut s = (sr.trunc() as i64, sc.trunc() as i64); // (row, col)
@@ -157,21 +124,36 @@ fn line_profile_desc(start: (f64, f64), end: (f64, f64)) -> (String, String) {
         if s.0 > e.0 || s.1 > e.1 {
             std::mem::swap(&mut s, &mut e);
         }
-        let (x0, y0, x1, y1) = (s.1, s.0, e.1, e.0); // (col, row)
+        let (x0, y0) = plot(s.1 as f64, s.0 as f64);
+        let (x1, y1) = plot(e.1 as f64, e.0 as f64);
         if s.1 == e.1 {
             // Column-aligned (vertical line): x constant, y ranges.
             (
-                format!("{{xlabel}} = {x0}; {{ylabel}} = [{y0}, {y1}]"),
+                format!(
+                    "{{xlabel}} = {}; {{ylabel}} = [{}, {}]",
+                    format_g(x0),
+                    format_g(y0),
+                    format_g(y1)
+                ),
                 "{ylabel}".to_string(),
             )
         } else {
             // Row-aligned (horizontal line): y constant, x ranges.
             (
-                format!("{{ylabel}} = {y0}; {{xlabel}} = [{x0}, {x1}]"),
+                format!(
+                    "{{ylabel}} = {}; {{xlabel}} = [{}, {}]",
+                    format_g(y0),
+                    format_g(x0),
+                    format_g(x1)
+                ),
                 "{xlabel}".to_string(),
             )
         }
     }
+}
+
+fn line_profile_desc(start: (f64, f64), end: (f64, f64)) -> (String, String) {
+    line_profile_desc_in(start, end, (0.0, 0.0), (1.0, 1.0))
 }
 
 /// The silx `createProfile` title + X-label templates (`{xlabel}`/`{ylabel}`
@@ -239,8 +221,7 @@ fn image_profile_desc(
 
 /// The self-describing labels of a profile plot — silx `*ProfileData`'s
 /// `title`/`xLabel`/`yLabel`, already relabeled from the source plot. Passed to
-/// [`ProfileWindow::set_profile_curve`] for a precomputed profile;
-/// [`scatter_profile_labels`] builds the scatter-profile set.
+/// [`ProfileWindow::set_profile_curve`] for a precomputed profile.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileLabels {
     /// Profile-plot title (silx `profileName`).
@@ -249,31 +230,6 @@ pub struct ProfileLabels {
     pub x_label: String,
     /// Profile Y-axis label.
     pub y_label: String,
-}
-
-/// The relabeled [`ProfileLabels`] for a scatter line profile — silx
-/// `ScatterProfile*ROI.computeProfile` (`rois.py:797-821`): the title is
-/// `_lineProfileTitle` over the sampled endpoints; the X label follows the
-/// dominant [`ProfileAxis`]; the Y label is the fixed string `"Profile"`.
-/// `src_x_label`/`src_y_label` are the source scatter plot's axis labels
-/// (empty falls back to `"X"`/`"Y"`).
-pub(crate) fn scatter_profile_labels(
-    first: [f64; 2],
-    last: [f64; 2],
-    axis: ProfileAxis,
-    src_x_label: &str,
-    src_y_label: &str,
-) -> ProfileLabels {
-    let title_tpl = line_title_template(first[0], first[1], last[0], last[1]);
-    let xlabel_tpl = match axis {
-        ProfileAxis::X => "{xlabel}",
-        ProfileAxis::Y => "{ylabel}",
-    };
-    ProfileLabels {
-        title: relabel(&title_tpl, src_x_label, src_y_label),
-        x_label: relabel(xlabel_tpl, src_x_label, src_y_label),
-        y_label: "Profile".to_string(),
-    }
 }
 
 /// A single named profile curve extracted from a profile ROI: a legend label, a
@@ -428,6 +384,41 @@ fn profiles_for_roi(
     }
 }
 
+/// silx `ProfileImageDirectedLineROI.computeProfile`: the bilinear band
+/// profile from `start` to `end` as drawn, over the distance from `start`.
+/// A zero-length line has no profile.
+fn directed_line_curves(
+    src: &ProfileSource,
+    start: (f64, f64),
+    end: (f64, f64),
+    line_width: u32,
+    method: ProfileMethod,
+) -> Vec<ProfileCurve> {
+    if start == end {
+        return Vec::new();
+    }
+    let Ok((_, y)) = line_profile_band(
+        src.width,
+        src.height,
+        &src.data,
+        (start.0 - 0.5, start.1 - 0.5),
+        (end.0 - 0.5, end.1 - 0.5),
+        line_width,
+        method,
+    ) else {
+        return Vec::new();
+    };
+    let size = (end.0 - start.0).hypot(end.1 - start.1);
+    let last = y.len().saturating_sub(1).max(1) as f64;
+    let x = (0..y.len()).map(|i| size * i as f64 / last).collect();
+    vec![ProfileCurve {
+        label: "profile",
+        color: Color32::YELLOW,
+        x,
+        y,
+    }]
+}
+
 /// The image + ROI the current profile was extracted from, retained so the
 /// profile recomputes when the line width, reduction method, or image data
 /// change — not only during a fresh drag. Mirrors silx `ProfileManager`, which
@@ -453,7 +444,7 @@ pub struct ProfileWindow {
     /// for a cross ROI (the horizontal and vertical sub-profiles). Rebuilt when
     /// the curve count changes between updates (silx `ProfileImageCrossROI`).
     curve_handles: Vec<ItemHandle>,
-    window_id: egui::Id,
+    window: DetachedWindow,
     open: bool,
     /// Band width in pixels for the profile integration (silx
     /// `ProfileToolButton` line width); `1` is a single-pixel line.
@@ -461,45 +452,74 @@ pub struct ProfileWindow {
     /// Band reduction: average (silx default) or sum (silx
     /// `ProfileOptionToolButton` method).
     method: ProfileMethod,
-    /// Initial outer size of the profile viewport, in points. Reused for both
-    /// the viewport builder and the "beside the main window" placement maths.
-    size: egui::Vec2,
-    /// Position chosen for the *current* open session. Computed once when the
-    /// window opens and then left untouched so the user can freely drag it
-    /// (re-passing an unchanged position never re-issues `OuterPosition`).
-    placement: Option<egui::Pos2>,
-    /// Last observed outer position of the profile viewport, restored as the
-    /// initial placement on the next open — mirrors silx
-    /// `ProfileManager._previousWindowGeometry`.
-    remembered_pos: Option<egui::Pos2>,
     /// The source plot's X/Y axis labels, threaded in by [`update_profile`] so
     /// the computed title/axis labels relabel `{xlabel}`/`{ylabel}` from the
     /// originating image plot (silx `_relabelAxes`). Default `"Columns"`/
     /// `"Rows"` matches a [`Plot2D`](crate::widget::high_level::Plot2D).
     src_x_label: String,
     src_y_label: String,
+    /// Whether the window draws its own width/method row.
+    options_shown: bool,
+    /// Whether a line ROI is profiled start to end with the X axis as the
+    /// distance along it (silx `ProfileImageDirectedLineROI`).
+    directed: bool,
 }
+
+/// silx `ProfileWindow.__init__` titles every profile window "Profile window".
+pub(crate) const WINDOW_TITLE: &str = "Profile window";
 
 impl ProfileWindow {
     /// Create a new ProfileWindow with a backing Plot1D.
     pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
         let mut plot = Plot1D::new(render_state, plot_id);
         plot.set_graph_title("Profile");
+        // silx `ProfileWindow.createPlot1D`: `setDataMargins(yMinMargin=0.1, yMaxMargin=0.1)`.
+        plot.plot_mut().set_data_margins(DataMargins {
+            y_min: 0.1,
+            y_max: 0.1,
+            ..DataMargins::default()
+        });
 
         Self {
             plot,
             source: None,
             curve_handles: Vec::new(),
-            window_id: egui::Id::new(plot_id).with("profile_window"),
+            // silx: Qt's default size for the window's `Plot1D`.
+            window: DetachedWindow::new(
+                egui::Id::new(plot_id).with("profile_window"),
+                egui::vec2(640.0, 536.0),
+            ),
             open: false,
             line_width: 1,
             method: ProfileMethod::Mean,
-            size: egui::vec2(420.0, 320.0),
-            placement: None,
-            remembered_pos: None,
             src_x_label: "Columns".to_string(),
             src_y_label: "Rows".to_string(),
+            options_shown: true,
+            directed: false,
         }
+    }
+
+    /// Whether the window draws its own width/method row. A host whose
+    /// toolbar edits them (`Plot2D`, silx `ProfileRoiEditorAction`) hides it.
+    pub fn options_shown(&self) -> bool {
+        self.options_shown
+    }
+
+    /// Whether line ROIs are profiled as silx's directed line.
+    pub fn line_directed(&self) -> bool {
+        self.directed
+    }
+
+    /// Profile line ROIs start to end, X being the distance along the line
+    /// (silx `ProfileImageDirectedLineROI`), and recompute.
+    pub fn set_line_directed(&mut self, directed: bool) {
+        self.directed = directed;
+        self.recompute();
+    }
+
+    /// Show or hide the window's own width/method row.
+    pub fn set_options_shown(&mut self, shown: bool) {
+        self.options_shown = shown;
     }
 
     /// The current profile band width in pixels (silx `ProfileToolButton`).
@@ -537,19 +557,17 @@ impl ProfileWindow {
     /// profile without a fresh drag (the R2-4 recompute contract).
     pub fn active_profile_values(&self) -> Vec<Vec<f64>> {
         match &self.source {
-            Some(src) => profiles_for_roi(
-                src.width,
-                src.height,
-                &src.data,
-                &src.roi,
-                self.line_width,
-                self.method,
-            )
-            .into_iter()
-            .map(|c| c.y)
-            .collect(),
+            Some(src) => self.curves_for(src).into_iter().map(|c| c.y).collect(),
             None => Vec::new(),
         }
+    }
+
+    /// The legends of the curves the window shows, in draw order.
+    pub fn curve_legends(&self) -> Vec<String> {
+        self.curve_handles
+            .iter()
+            .filter_map(|&h| self.plot.item_legend(h).map(str::to_string))
+            .collect()
     }
 
     /// Is the window currently open?
@@ -557,19 +575,36 @@ impl ProfileWindow {
         self.open
     }
 
+    /// Forget the retained profile and remove its curves, leaving the window
+    /// open and empty (silx `ProfileWindow.setProfile(None)`).
+    pub fn clear(&mut self) {
+        self.source = None;
+        for handle in self.curve_handles.drain(..) {
+            self.plot.remove(handle);
+        }
+    }
+
+    /// Where the user last left the window, as its outer position and client
+    /// size (silx `ProfileManager._previousWindowGeometry`).
+    pub fn remembered_geometry(&self) -> Option<egui::Rect> {
+        self.window.remembered_geometry()
+    }
+
+    /// Reopen with `geometry` instead of at the default size beside the main
+    /// window; a manager hands the last closed window's geometry to the next
+    /// one (silx `initProfileWindow`, tools/profile/manager.py:1025-1028).
+    pub fn set_remembered_geometry(&mut self, geometry: Option<egui::Rect>) {
+        self.window.set_remembered_geometry(geometry);
+    }
+
     /// Open or close the window.
     pub fn set_open(&mut self, open: bool) {
-        // Closing forgets the current placement so the next open re-runs the
-        // beside-the-main-window logic against the latest window position.
-        if !open {
-            self.placement = None;
-        }
         self.open = open;
     }
 
     /// Re-calculate and update the profile curve based on the given ROI, using
     /// the current line width and reduction method. Retains `(data, roi)` as the
-    /// active [`ProfileSource`] so subsequent width/method edits and
+    /// active `ProfileSource` so subsequent width/method edits and
     /// [`refresh_image`](Self::refresh_image) calls recompute from it.
     /// `x_label`/`y_label` are the source image plot's axis labels, used to
     /// relabel the computed profile title/axes (silx `_relabelAxes`); an empty
@@ -609,6 +644,23 @@ impl ProfileWindow {
         self.recompute();
     }
 
+    /// The curves of `src` at the current width, method and line direction.
+    fn curves_for(&self, src: &ProfileSource) -> Vec<ProfileCurve> {
+        if self.directed
+            && let Roi::Line { start, end } = &src.roi
+        {
+            return directed_line_curves(src, *start, *end, self.line_width, self.method);
+        }
+        profiles_for_roi(
+            src.width,
+            src.height,
+            &src.data,
+            &src.roi,
+            self.line_width,
+            self.method,
+        )
+    }
+
     /// Re-extract the profile curve(s) from the retained [`ProfileSource`] with
     /// the current line width and method, and push them to the plot. The single
     /// recompute path for the image-ROI profile: shared by
@@ -620,11 +672,14 @@ impl ProfileWindow {
             return;
         };
         let (w, h, roi) = (src.width, src.height, src.roi.clone());
-        let curves = profiles_for_roi(w, h, &src.data, &roi, self.line_width, self.method);
+        let curves = self.curves_for(src);
         // Self-describing title + axis labels (silx `createProfile` +
         // `computeProfile`): relabel `{xlabel}`/`{ylabel}` from the source plot,
         // append silx's `; width = %d`, and set the Y label to the method name.
-        if let Some((title_tpl, xlabel_tpl)) = image_profile_desc(&roi, w, h, self.line_width) {
+        if let Some((title_tpl, mut xlabel_tpl)) = image_profile_desc(&roi, w, h, self.line_width) {
+            if self.directed && matches!(roi, Roi::Line { .. }) {
+                xlabel_tpl = "√({xlabel}²+{ylabel}²)".to_string();
+            }
             let title = format!(
                 "{}; width = {}",
                 relabel(&title_tpl, &self.src_x_label, &self.src_y_label),
@@ -646,8 +701,10 @@ impl ProfileWindow {
     /// reduction). `label` names the curve in the legend; `color` is its stroke.
     /// `labels` are the already-computed, already-relabeled profile-plot
     /// descriptions (silx `CurveProfileData.title`/`xLabel`/`yLabel`) — see
-    /// [`scatter_profile_labels`]. An empty `x` is ignored (the previous profile
-    /// stays shown).
+    /// [`ProfileRoi::compute_scatter`]. An empty `x` is ignored (the previous
+    /// profile stays shown).
+    ///
+    /// [`ProfileRoi::compute_scatter`]: crate::widget::profile_manager::ProfileRoi::compute_scatter
     pub fn set_profile_curve(
         &mut self,
         label: &'static str,
@@ -668,6 +725,29 @@ impl ProfileWindow {
         self.plot
             .set_graph_y_label(labels.y_label.clone(), YAxis::Left);
         self.set_curves(vec![ProfileCurve { label, color, x, y }]);
+    }
+
+    /// Display several precomputed curves `(legend, colour, x, y)` under one
+    /// title and pair of axis labels (silx `ProfileWindow._setRgbaProfile`).
+    pub fn set_profile_curves(
+        &mut self,
+        curves: Vec<(&'static str, Color32, Vec<f64>, Vec<f64>)>,
+        labels: &ProfileLabels,
+    ) {
+        if curves.first().is_none_or(|c| c.2.is_empty()) {
+            return;
+        }
+        self.source = None;
+        self.plot.set_graph_title(labels.title.clone());
+        self.plot.set_graph_x_label(labels.x_label.clone());
+        self.plot
+            .set_graph_y_label(labels.y_label.clone(), YAxis::Left);
+        self.set_curves(
+            curves
+                .into_iter()
+                .map(|(label, color, x, y)| ProfileCurve { label, color, x, y })
+                .collect(),
+        );
     }
 
     /// Push `curves` into the backing [`Plot1D`] and auto-scale, the shared body
@@ -702,6 +782,69 @@ impl ProfileWindow {
         self.plot.reset_zoom_to_data();
     }
 
+    /// The window's content, laid out in `ui` (silx's 640 x 536 client area):
+    /// a host can embed it anywhere, and [`Self::show`] draws exactly this in
+    /// its viewport. It is silx's `Plot1D` toolbar, whose options menu also
+    /// holds the width/method controls (not in silx's window; its image
+    /// toolbar owns them), then the plot.
+    ///
+    /// Each edit routes through `set_line_width`/`set_method`, which recompute
+    /// the profile at once from the retained source (silx
+    /// `setProfileLineWidth`/`setProfileMethod` -> `invalidateProfile`).
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        // silx's `QSpinBox` shows a wider width set from code limited to its
+        // range and leaves it set (tools/profile/editors.py:100-102).
+        let shown = self.line_width.min(1000);
+        let mut width = shown;
+        let mut method = self.method;
+        let options_shown = self.options_shown;
+        self.plot.show_toolbar_menu_with(ui, &mut |ui| {
+            if !options_shown {
+                return;
+            }
+            crate::widget::palette::qwidget_defaults(ui);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = crate::widget::form::body_spin_box_height(ui);
+                let caption = ui.label("Width:").id;
+                // silx's `QSpinBox` (tools/profile/editors.py:55-57, 66-67).
+                crate::widget::form::spin_box_by(
+                    ui,
+                    &mut width,
+                    &crate::widget::form::SpinSpec {
+                        range: 1..=1000,
+                        decimals: None,
+                        step: |v: u32, up| {
+                            if up {
+                                v.saturating_add(1)
+                            } else {
+                                v.saturating_sub(1)
+                            }
+                        },
+                        caption,
+                        tooltip: "Line width in pixels",
+                        up_label: "Increase value",
+                        down_label: "Decrease value",
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Method:");
+                // Not a combo box: egui holds one popup, so opening one here
+                // would close the menu.
+                ui.radio_value(&mut method, ProfileMethod::Mean, "Mean");
+                ui.radio_value(&mut method, ProfileMethod::Sum, "Sum");
+            });
+        });
+        // silx `setRoiData` (tools/profile/editors.py:90-94) writes both
+        // editor values on either edit.
+        if width != shown || method != self.method {
+            self.line_width = width;
+            self.method = method;
+            self.recompute();
+        }
+        self.plot.show(ui);
+    }
+
     /// Show the profile in its own native OS window (a separate egui viewport).
     ///
     /// Using a viewport instead of an [`egui::Window`] lets the profile be
@@ -720,86 +863,169 @@ impl ProfileWindow {
             return;
         }
 
-        // Choose the initial position once per open session: restore the last
-        // place the user left it, else sit beside the main window.
-        if self.placement.is_none() {
-            self.placement = self
-                .remembered_pos
-                .or_else(|| crate::widget::detached::beside_main_window(ctx, self.size));
-        }
-
-        let viewport_id = egui::ViewportId::from_hash_of(self.window_id);
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title("Profile")
-            .with_inner_size(self.size);
-        if let Some(pos) = self.placement {
-            builder = builder.with_position(pos);
-        }
-
-        let mut close_requested = false;
-        let mut live_pos = None;
-        ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
-            // Line-width + method controls (silx ProfileToolButton / method
-            // option). Each edit routes through `set_line_width`/`set_method`,
-            // which recompute the profile immediately from the retained source
-            // (silx `setProfileLineWidth`/`setProfileMethod` ->
-            // `invalidateProfile`), so it no longer waits for the next drag.
-            ui.horizontal(|ui| {
-                ui.label("Width:");
-                let mut width = self.line_width;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut width)
-                            .speed(1.0)
-                            .range(1..=u32::MAX),
-                    )
-                    .on_hover_text("Profile band width in pixels")
-                    .changed()
-                {
-                    self.set_line_width(width);
-                }
-                ui.separator();
-                ui.label("Method:");
-                let mut method = self.method;
-                egui::ComboBox::from_id_salt("profile_method")
-                    .selected_text(match method {
-                        ProfileMethod::Mean => "Mean",
-                        ProfileMethod::Sum => "Sum",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut method, ProfileMethod::Mean, "Mean");
-                        ui.selectable_value(&mut method, ProfileMethod::Sum, "Sum");
-                    });
-                if method != self.method {
-                    self.set_method(method);
-                }
-            });
-            ui.separator();
-            self.plot.show(ui);
-            ui.ctx().input(|i| {
-                let vp = i.viewport();
-                if vp.close_requested() {
-                    close_requested = true;
-                }
-                // Track where the user has moved the window so the next open
-                // restores it (silx `_previousWindowGeometry`).
-                live_pos = vp.outer_rect.map(|r| r.min);
-            });
-        });
-
-        if let Some(pos) = live_pos {
-            self.remembered_pos = Some(pos);
-        }
-        if close_requested {
-            self.open = false;
-            self.placement = None;
-        }
+        let position = self.window.position(ctx);
+        let signals = show_detached(
+            ctx,
+            self.window.id(),
+            WINDOW_TITLE,
+            self.window.size(),
+            position,
+            |ui| self.ui(ui),
+        );
+        self.window.apply_signals(&signals, &mut self.open);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn window() -> ProfileWindow {
+        let rs = crate::test_util::render_state();
+        crate::install(&rs);
+        ProfileWindow::new(&rs, 7)
+    }
+
+    #[test]
+    fn window_opens_at_silx_default_size() {
+        let w = window();
+        assert_eq!(w.window.size(), egui::vec2(640.0, 536.0));
+    }
+
+    #[test]
+    fn profile_axes_carry_silx_y_data_margins() {
+        let w = window();
+        let m = w.plot.plot().data_margins();
+        assert_eq!((m.x_min, m.x_max, m.y_min, m.y_max), (0.0, 0.0, 0.1, 0.1));
+    }
+
+    #[test]
+    fn window_shows_the_plot1d_toolbar() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
+        h.run();
+        assert!(h.query_by_label("Open a fit dialog").is_some());
+    }
+
+    #[test]
+    fn width_and_method_live_in_the_overflow_menu() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
+        h.run();
+        assert!(h.query_by_label("Width:").is_none());
+        h.get_by_label("Plot options").click();
+        h.run();
+        assert!(h.query_by_label("Width:").is_some());
+    }
+
+    /// The options are widget actions: choosing in one leaves the menu open,
+    /// and a plot action closes it.
+    #[test]
+    fn a_click_on_an_option_leaves_the_menu_open() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        let method = std::cell::Cell::new(ProfileMethod::Mean);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            method.set(w.method());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        h.get_by_label("Sum").click();
+        h.run();
+        assert_eq!(method.get(), ProfileMethod::Sum);
+        assert!(h.query_by_label("Method:").is_some());
+        h.get_by_label("Pan with arrow keys").click();
+        h.run();
+        assert!(h.query_by_label("Method:").is_none());
+    }
+
+    /// silx's `QSpinBox` (editors.py:55-57): arrows step it within 1..1000, and
+    /// a click on one leaves the menu open.
+    #[test]
+    fn the_width_spin_box_steps_in_the_open_menu() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_line_width(999);
+        let width = std::cell::Cell::new(0);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            width.set(w.line_width());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        for (button, expected) in [
+            ("Increase value", 1000),
+            ("Increase value", 1000),
+            ("Decrease value", 999),
+        ] {
+            h.get_by_label(button).click();
+            h.run();
+            assert_eq!(width.get(), expected, "{button}");
+        }
+    }
+
+    #[test]
+    fn a_width_over_1000_from_code_stays_until_the_user_steps_it() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_line_width(5000);
+        let width = std::cell::Cell::new(0);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            width.set(w.line_width());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        h.get_by_label("Increase value").click();
+        h.run();
+        assert_eq!(width.get(), 5000);
+        h.get_by_label("Decrease value").click();
+        h.run();
+        assert_eq!(width.get(), 999);
+    }
+
+    /// silx `setRoiData` (editors.py:90-94): a method pick writes the width
+    /// the spin box shows with it.
+    #[test]
+    fn a_method_pick_writes_the_shown_width() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_line_width(5000);
+        let written = std::cell::Cell::new((0, ProfileMethod::Mean));
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            written.set((w.line_width(), w.method()));
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        h.get_by_label("Sum").click();
+        h.run();
+        assert_eq!(written.get(), (1000, ProfileMethod::Sum));
+    }
+
+    #[test]
+    fn the_content_fills_the_640_by_536_client_area() {
+        let mut w = window();
+        let used = std::cell::Cell::new(egui::Rect::NOTHING);
+        let client = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 536.0));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 600.0))
+            .build_ui(|ui| {
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(client));
+                w.ui(&mut c);
+                used.set(c.min_rect());
+            });
+        h.run();
+        let r = used.get();
+        assert_eq!((r.min, r.max), (client.min, client.max), "{r:?}");
+    }
 
     // A 3×3 ramp where value == row*10 + col, so band reductions are easy to
     // verify by hand.
@@ -894,6 +1120,15 @@ mod tests {
         assert_eq!(format_g(1_234_567.0), "1.23457e+06");
         // '%g' % 0.00001234 == '1.234e-05'.
         assert_eq!(format_g(0.00001234), "1.234e-05");
+    }
+
+    /// C/Python `%g` picks fixed vs exponential from the exponent after
+    /// rounding to 6 significant digits.
+    #[test]
+    fn format_g_classifies_the_rounded_exponent() {
+        assert_eq!(format_g(999_999.5), "1e+06");
+        assert_eq!(format_g(0.000_099_999_95), "0.0001");
+        assert_eq!(format_g(-0.0), "-0");
     }
 
     #[test]
@@ -1037,14 +1272,5 @@ mod tests {
             1,
         );
         assert_eq!(forward, reversed);
-    }
-
-    #[test]
-    fn scatter_labels_pick_the_dominant_axis_and_relabel() {
-        // Y span (8) > X span (6): X label follows Y ("Rows"); Y label fixed.
-        let labels = scatter_profile_labels([0.0, 0.0], [6.0, 8.0], ProfileAxis::Y, "Cols", "Rows");
-        assert_eq!(labels.title, "Rows = 1.33333 * Cols +0");
-        assert_eq!(labels.x_label, "Rows");
-        assert_eq!(labels.y_label, "Profile");
     }
 }

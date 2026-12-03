@@ -90,13 +90,14 @@ plot.set_active_item(Some(handle));
 ```
 
 For multiple curves, pass a different color and legend label per curve. The
-legend row uses that label and draws the curve swatch with the retained color:
+legend list (`LegendSelector`) shows that label with the curve's icon:
 
 ```rust
 plot.add_curve_with_legend(&x, &temperature, egui::Color32::YELLOW, "temperature");
 plot.add_curve_with_legend(&x, &pressure, egui::Color32::LIGHT_BLUE, "pressure");
 plot.add_curve_with_legend(&x, &reference, egui::Color32::LIGHT_RED, "reference");
-plot.show_legend(ui);
+let mut legend_selector = rsplot::LegendSelector::new(); // kept in the app
+plot.show_legend_selector(ui, &mut legend_selector);
 ```
 
 The active item drives `show_active_stats` and emits an event:
@@ -155,15 +156,13 @@ let row = plot.horizontal_profile(width, height, &pixels, row_index)?;
 let col = plot.vertical_profile(width, height, &pixels, column_index)?;
 ```
 
-`PlotWidget::show_profile_toolbar` (accessible from any `Plot2D` via `DerefMut`)
-shows compact None / Horizontal / Vertical toggle buttons. `Plot2D::profile_at_cursor`
-extracts the row or column under the cursor each frame:
+`Plot2D` owns the profile tool: its toolbar's profile button and mode menu set
+`Plot2D::profile_mode`, and a drag on the image fills `Plot2D::profile_window`.
+`Plot2D::profile_at_cursor` extracts the row or column under the cursor each frame:
 
 ```rust
-let (_, mode) = plot.show_toolbar_with(ui, |ui, plot| {
-    ui.separator();
-    plot.show_profile_toolbar(ui)
-});
+plot.show_toolbar(ui);
+let mode = plot.profile_mode();
 let response = plot.show(ui);
 if let Some((x, y)) = plot.profile_at_cursor(&response, &pixels, width, height, mode) {
     profile_plot.update_curve_data(handle, &CurveData::new(x, y, Color32::YELLOW));
@@ -224,7 +223,8 @@ split slider, mirroring silx `CompareImages.py`:
 
 ```rust
 let mut cmp = CompareImages::new(render_state, 0);
-cmp.set_images(width, height, &data_a, &data_b, Colormap::viridis(0.0, 1.0))?;
+cmp.set_images((width, height), &data_a, (width, height), &data_b)?;
+*cmp.colormap_mut() = Colormap::viridis(0.0, 1.0);
 // frame loop
 cmp.show_toolbar(ui);  // A / B / ½ / A-B buttons + split slider
 cmp.show(ui);
@@ -317,7 +317,7 @@ let mut sync = SyncAxes::new();          // sync both X and Y
 // in frame loop, before show():
 {
     let [a, b, c, d] = &mut self.plots;
-    sync.sync(&mut [a.plot_mut(), b.plot_mut(), c.plot_mut(), d.plot_mut()]);
+    sync.sync(&mut [a.plot_mut(), b.plot_mut(), c.plot_mut(), d.plot_mut()])?;
 }
 ```
 

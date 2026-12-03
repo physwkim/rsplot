@@ -43,7 +43,7 @@ impl LogAxisApp {
         // Y limits must be strictly positive for a log axis; span the full four
         // decades the curve covers, with a little headroom.
         plot.limits = (0.0, 48.0, 1.0, 1.0e4);
-        plot.y_scale = Scale::Log10;
+        plot.set_y_scale(Scale::Log10);
 
         Self { plot }
     }

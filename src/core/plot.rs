@@ -10,11 +10,13 @@ use egui::{Color32, Rect};
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::Colormap;
 use crate::core::dtime_ticks::TimeZone;
+use crate::core::items::LineStyle;
 use crate::core::marker::Marker;
 use crate::core::roi::{DEFAULT_ROI_COLOR, ManagedRoi};
-use crate::core::shape::{Line, Shape};
+use crate::core::shape::{DrawSeq, Line, Shape};
 use crate::core::transform::{
-    Axis, AxisSide, Margins, Scale, Transform, clamp_axis_limits, keep_aspect_limits,
+    AspectFit, Axis, AxisSide, KeepDim, Margins, Scale, Transform, clamp_axis_limits,
+    ensure_aspect_ratio, expand_to_aspect, find_dim_to_keep,
 };
 use crate::core::triangles::Triangles;
 
@@ -83,10 +85,14 @@ impl AxisConstraints {
             span = max;
         }
 
-        // 3. Re-center the clamped span on the original midpoint.
-        let mid = (lo + hi) * 0.5;
-        let mut new_lo = mid - span * 0.5;
-        let mut new_hi = mid + span * 0.5;
+        // 3. Re-center the clamped span on the original midpoint, only when
+        //    the span changed (silx edits bounds only to satisfy a constraint).
+        let (mut new_lo, mut new_hi) = if span == hi - lo {
+            (lo, hi)
+        } else {
+            let mid = (lo + hi) * 0.5;
+            (mid - span * 0.5, mid + span * 0.5)
+        };
 
         // 4. Clamp the position window (silx ViewConstraints.normalize,
         //    panzoom.py:337-363). Both ends out -> snap to the window so the
@@ -128,6 +134,27 @@ impl AxisConstraints {
     }
 }
 
+/// Appearance of the crosshair cursor (silx `setGraphCursor(flag, color,
+/// linewidth, linestyle)`; defaults black, 1, solid).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphCursor {
+    pub color: Color32,
+    /// Line width in device pixels: silx's OpenGL backend passes it straight to
+    /// `glLineWidth` (BackendOpenGL.py:815).
+    pub linewidth: f32,
+    pub linestyle: crate::core::items::LineStyle,
+}
+
+impl Default for GraphCursor {
+    fn default() -> Self {
+        Self {
+            color: Color32::BLACK,
+            linewidth: 1.0,
+            linestyle: crate::core::items::LineStyle::Solid,
+        }
+    }
+}
+
 /// Identifier for a single `Plot` instance.
 ///
 /// `egui_wgpu`'s `callback_resources` is a global type map, so multi-plot keeps
@@ -162,7 +189,8 @@ pub enum GraphGrid {
     None,
     /// Major tick grid lines only.
     Major,
-    /// Major and minor tick grid lines.
+    /// silx's "both". It draws as [`Self::Major`]: the OpenGL backend has no
+    /// sub-tick grid (`BackendOpenGL.setGraphGrid`, BackendOpenGL.py:1627-1629).
     MajorAndMinor,
 }
 
@@ -170,11 +198,6 @@ impl GraphGrid {
     /// Whether major grid lines are drawn.
     pub fn major(self) -> bool {
         matches!(self, Self::Major | Self::MajorAndMinor)
-    }
-
-    /// Whether minor grid lines are drawn.
-    pub fn minor(self) -> bool {
-        matches!(self, Self::MajorAndMinor)
     }
 }
 
@@ -233,8 +256,7 @@ pub struct DataRange {
 /// autoscale flag, and label — the per-axis state the left/right axes spread
 /// across dedicated `Plot` fields, generalized to N axes for silx-style
 /// multi-axis plots. Curves bound to an axis with no `range` fall back to the
-/// left transform (so they still draw), mirroring the right axis' `y2 == None`
-/// fallback.
+/// left transform (so they still draw).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtraAxis {
     /// Data range `(min, max)`, or `None` until set explicitly or autoscaled.
@@ -291,51 +313,247 @@ pub struct DataMargins {
 }
 
 impl DataMargins {
-    /// Expand `(lo, hi)` on a single axis by the low/high ratios, in log space
-    /// when `is_log` (silx `addMarginsToLimits`). For a log axis with a
-    /// non-positive bound the margin is skipped (silx "Do not apply margins if
-    /// limits < 0").
-    fn expand_axis(lo: f64, hi: f64, low_ratio: f64, high_ratio: f64, is_log: bool) -> (f64, f64) {
-        if !is_log {
-            let range = hi - lo;
-            (lo - low_ratio * range, hi + high_ratio * range)
-        } else if lo > 0.0 && hi > 0.0 {
-            let lo_log = lo.log10();
-            let hi_log = hi.log10();
-            let range_log = hi_log - lo_log;
-            (
-                10f64.powf(lo_log - low_ratio * range_log),
-                10f64.powf(hi_log + high_ratio * range_log),
-            )
+    /// Expand `(lo, hi)` on a single axis by the low/high ratios in the axis
+    /// scale space, mirroring silx `_addMargins` (`_utils/__init__.py`): limits
+    /// invalid on the scale (a non-positive log bound) and results outside its
+    /// safe range leave the limits unchanged.
+    pub(crate) fn expand_axis(
+        lo: f64,
+        hi: f64,
+        low_ratio: f64,
+        high_ratio: f64,
+        scale: Scale,
+    ) -> (f64, f64) {
+        if !scale.is_valid(lo) || !scale.is_valid(hi) {
+            return (lo, hi);
+        }
+        let (s_lo, s_hi) = (scale.apply(lo), scale.apply(hi));
+        let range = s_hi - s_lo;
+        let new_lo = scale.revert(s_lo - low_ratio * range);
+        let new_hi = scale.revert(s_hi + high_ratio * range);
+        if scale.in_safe_range(new_lo) && scale.in_safe_range(new_hi) {
+            (new_lo, new_hi)
         } else {
             (lo, hi)
         }
     }
 }
 
+/// silx `DEFAULT_PLOT_CURVE_COLORS` (`_config.py:86`): the matplotlib 2.0 cycle.
+const DEFAULT_CURVE_COLORS: [(u8, u8, u8); 10] = [
+    (0x1f, 0x77, 0xb4),
+    (0xff, 0x7f, 0x0e),
+    (0x2c, 0xa0, 0x2c),
+    (0xd6, 0x27, 0x28),
+    (0x94, 0x67, 0xbd),
+    (0x8c, 0x56, 0x4b),
+    (0xe3, 0x77, 0xc2),
+    (0x7f, 0x7f, 0x7f),
+    (0xbc, 0xbd, 0x22),
+    (0x17, 0xbe, 0xcf),
+];
+
+/// silx `PlotWidget._styleList`: the line styles tried once the colours run out.
+const CURVE_CYCLE_STYLES: [LineStyle; 4] = [
+    LineStyle::Solid,
+    LineStyle::Dashed,
+    LineStyle::DashDot,
+    LineStyle::Dotted,
+];
+
+/// The colour and line style given to curves added without them (silx
+/// `PlotWidget._colorIndex`/`_styleIndex`/`_getColorAndStyle`).
+#[derive(Clone, Debug, Default)]
+pub struct CurveColorCycle {
+    color_index: usize,
+    style_index: usize,
+    /// The colour list (silx `_defaultColors`); `None` is
+    /// `DEFAULT_PLOT_CURVE_COLORS`.
+    colors: Option<Vec<Color32>>,
+}
+
+impl CurveColorCycle {
+    /// The colours the cycle draws from (silx `getDefaultColors`).
+    pub fn colors(&self) -> Vec<Color32> {
+        match &self.colors {
+            Some(colors) => colors.clone(),
+            None => DEFAULT_CURVE_COLORS
+                .iter()
+                .map(|&(r, g, b)| Color32::from_rgb(r, g, b))
+                .collect(),
+        }
+    }
+
+    /// Replace the colour list and restart the cycle (silx `setDefaultColors`);
+    /// `None` restores the silx defaults. An empty list is refused (`false`):
+    /// silx would raise on the first curve.
+    pub fn set_colors(&mut self, colors: Option<Vec<Color32>>) -> bool {
+        if colors.as_ref().is_some_and(Vec::is_empty) {
+            return false;
+        }
+        self.colors = colors;
+        self.color_index = 0;
+        self.style_index = 0;
+        true
+    }
+
+    /// Start again from the first colour and the solid style (silx
+    /// `_resetColorAndStyle`).
+    pub fn reset(&mut self) {
+        self.color_index = 0;
+        self.style_index = 0;
+    }
+
+    /// The style the cycle is on, without advancing it (silx
+    /// `_styleList[_styleIndex]`, used for curves added with a colour).
+    pub fn current_style(&self) -> LineStyle {
+        CURVE_CYCLE_STYLES[self.style_index].clone()
+    }
+
+    /// The next colour and style. Colours are looped first, then styles. A colour
+    /// equal to `skip` (silx: the active-curve colour) is passed over for the
+    /// next one; `plot_lines == false` gives [`LineStyle::None`].
+    pub fn next(&mut self, skip: Option<Color32>, plot_lines: bool) -> (Color32, LineStyle) {
+        let palette = self.colors();
+        let n = palette.len();
+        // silx: "handle list length updated".
+        if self.color_index >= n {
+            self.color_index = 0;
+        }
+        let mut picked = None;
+        // One pass over the colours at most: silx would recurse forever on a
+        // palette made only of the skipped colour.
+        for _ in 0..n {
+            let color = palette[self.color_index];
+            let style = CURVE_CYCLE_STYLES[self.style_index].clone();
+            self.color_index += 1;
+            if self.color_index >= n {
+                self.color_index = 0;
+                self.style_index = (self.style_index + 1) % CURVE_CYCLE_STYLES.len();
+            }
+            picked = Some((color, style));
+            if Some(color) != skip {
+                break;
+            }
+        }
+        let (color, style) = picked.expect("palette is not empty");
+        (color, if plot_lines { style } else { LineStyle::None })
+    }
+}
+
+/// One ROI taken out of [`Plot::rois`], for the owner to report; later ROIs
+/// have shifted down by one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoiRemoval {
+    /// Where the ROI sat just before this removal.
+    pub index: usize,
+    /// It was the current ROI, so no ROI is current now.
+    pub was_current: bool,
+    /// The ROI taken out.
+    pub roi: ManagedRoi,
+}
+
+impl RoiRemoval {
+    /// Where the ROI at `index` sits after removing the ones at `removed`, in
+    /// order; `None` if one of them took it.
+    pub(crate) fn shift(removed: &[usize], index: usize) -> Option<usize> {
+        removed.iter().try_fold(index, |i, r| match i.cmp(r) {
+            std::cmp::Ordering::Less => Some(i),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(i - 1),
+        })
+    }
+}
+
+/// The silx backend a plot is drawn by. `PlotWidget` defaults to OpenGL;
+/// `ColormapDialog`'s histogram plot takes matplotlib's, the `silx._config`
+/// default, so everything the two draw differently follows this one value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BackendLook {
+    #[default]
+    OpenGl,
+    Matplotlib,
+}
+
+/// The settings of the side colorbar (silx `PlotWindow.getColorBarWidget()`),
+/// kept across the colormaps it follows. The interactive histogram colorbar,
+/// which silx lacks, takes none of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorBarSettings {
+    /// Title drawn along the bar, widening its column; empty hides it (silx
+    /// `ColorBarWidget.setLegend`).
+    pub legend: String,
+    /// Whether the min/max end labels show (silx `setMinMaxVisible`).
+    pub min_max_visible: bool,
+    /// Fixed tick count, `None` following the bar's length (silx
+    /// `_TickBar.setTicksNumber`).
+    pub ticks_number: Option<usize>,
+}
+
+impl Default for ColorBarSettings {
+    fn default() -> Self {
+        Self {
+            legend: String::new(),
+            min_max_visible: true,
+            ticks_number: None,
+        }
+    }
+}
+
+/// Whether an axis' limits are a change to tell listeners of (silx
+/// `sigLimitsChanged`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AxisSignal {
+    /// Counts the limit writes that were signalled.
+    pub(crate) revision: u64,
+    /// Where the aspect lock last left the axis while another one was set,
+    /// which silx signals for the set axis only (items/axis.py:123-142).
+    pub(crate) unsignalled: Option<(f64, f64)>,
+}
+
 /// One plot.
+#[derive(Clone)]
 pub struct Plot {
     /// Instance identifier.
     pub id: PlotId,
+    /// Device pixels per logical point of the widget that last showed the plot,
+    /// which a snapshot keeps.
+    pub(crate) pixels_per_point: f32,
+    /// [`dots_per_inch`](crate::core::items::dots_per_inch) of the widget that
+    /// last showed the plot, which a snapshot and a pick between frames keep.
+    pub(crate) dots_per_inch: f32,
     /// Data-area background color (maps to silx `setBackgroundColors`' data background).
     pub data_background: Color32,
+    /// Colour and style handed to curves added without them.
+    pub curve_cycle: CurveColorCycle,
     /// Chrome background color — the surround behind the gutters, axes and
-    /// labels (silx `setBackgroundColors`' first colour). `None` (the default)
-    /// paints nothing there, so the host panel's fill shows through.
-    pub background: Option<Color32>,
+    /// labels (silx `setBackgroundColors`' first colour). Defaults to white,
+    /// whatever the host theme.
+    pub background: Color32,
     /// Data-space limits `(x_min, x_max, y_min, y_max)`.
     pub limits: (f64, f64, f64, f64),
-    /// Margins reserving extra space inside the chrome gutters. Zero by default.
+    /// silx `setAxesMargins`: the one rule sizing the data area inside the plot
+    /// rect. Defaults to silx's (0.15, 0.1, 0.1, 0.15).
     pub margins: Margins,
     /// Colormap drawn as the colorbar (mirrors the displayed image's colormap).
     /// `None` hides the colorbar (`doc/design.md` §5·§8).
     pub colormap: Option<Colormap>,
+    /// The colorbar follows the plot's items but has no colormap to show (an
+    /// RGB(A) active image, or the active image removed): draw silx's empty bar
+    /// (a disabled outline) instead of hiding the gutter. Meaningful only while
+    /// [`colormap`](Self::colormap) is `None`.
+    pub colorbar_empty: bool,
     /// Whether the built-in colorbar is drawn when a [`colormap`](Self::colormap)
     /// is present. Defaults to `true`. Composite views that render their own
     /// dedicated colorbar (e.g. `ImageView`, whose internal image plot still
     /// carries the active image's colormap) set this `false` so the colorbar is
     /// not drawn twice.
     pub show_colorbar: bool,
+    /// What a caller sets on the static side colorbar.
+    pub colorbar_settings: ColorBarSettings,
+    /// Fill behind the static side colorbar's column, `None` leaving the
+    /// host's background (silx `ScatterView` paints it white).
+    pub colorbar_background: Option<Color32>,
     /// When `true` (and a [`colormap`](Self::colormap) is shown), the colorbar is
     /// the interactive pyqtgraph-style histogram colorbar (drag the handles to set
     /// the colormap's `vmin`/`vmax`) instead of a static strip. Defaults to
@@ -352,17 +570,6 @@ pub struct Plot {
     /// (handles move within it). `None` falls back to the colormap's
     /// `vmin`/`vmax`.
     pub colorbar_value_range: Option<(f64, f64)>,
-    /// Reserve the title gutter even when [`title`](Self::title) is `None`. Lets a
-    /// side panel (e.g. an `ImageView` profile) keep its data area aligned with a
-    /// reference plot that *does* carry a title, so the two data areas coincide
-    /// by construction. Defaults to `false`.
-    pub reserve_title_gutter: bool,
-    /// Reserve the X-axis-label gutter even when [`x_label`](Self::x_label) is
-    /// `None` (see [`reserve_title_gutter`](Self::reserve_title_gutter)).
-    pub reserve_x_label_gutter: bool,
-    /// Reserve the (left) Y-axis-label gutter even when [`y_label`](Self::y_label)
-    /// is `None` (see [`reserve_title_gutter`](Self::reserve_title_gutter)).
-    pub reserve_y_label_gutter: bool,
     /// Armed by a view reset (Reset Zoom / Zoom Back / reset-to-data) so residual
     /// pointer-scroll *momentum* cannot immediately re-zoom and undo the reset.
     /// The pointer sits over the data area during a right-click "Reset Zoom", and
@@ -376,22 +583,35 @@ pub struct Plot {
     /// zoom, the toolbar Home/Zoom buttons, and the context menu still work); the
     /// whole wheel handler — including the momentum settle guard — is then skipped.
     pub scroll_zoom: bool,
-    /// X-axis scale (linear or log10) (`doc/design.md` §13 A3).
-    pub x_scale: Scale,
-    /// Y-axis scale (linear or log10).
-    pub y_scale: Scale,
+    /// X-axis scale (linear, log10 or asinh) (`doc/design.md` §13 A3).
+    /// Private: [`Plot::set_x_scale`] is the one write, so a switch to log
+    /// cannot skip the refit.
+    x_scale: Scale,
+    /// Y-axis scale (linear, log10 or asinh); see [`Plot::set_y_scale`].
+    y_scale: Scale,
     /// Reverse the X-axis on-screen direction (`doc/design.md` §13 A2).
     pub x_inverted: bool,
     /// Reverse the Y-axis on-screen direction.
     pub y_inverted: bool,
-    /// Keep data square on screen by expanding the tighter axis' display range
-    /// (silx `setKeepDataAspectRatio`). Only honored when both axes are linear
-    /// (`doc/design.md` §13 A4).
+    /// Keep data square on screen (silx `setKeepDataAspectRatio`). Only a
+    /// request: read [`Plot::keeps_data_aspect`], which also needs both axes
+    /// linear. While it holds, [`Plot::fit_aspect`] keeps `limits` equal to
+    /// the displayed range.
     pub keep_aspect: bool,
-    /// Secondary right Y axis limits `(y2_min, y2_max)`, or `None` for no y2
-    /// axis. Curves bound to [`crate::YAxis::Right`] are plotted against it and
-    /// its ticks are drawn in the right gutter (linear, `doc/design.md` §13 A5).
-    pub y2: Option<(f64, f64)>,
+    /// The data area the aspect fit last used; lets limit writers inside
+    /// `Plot` refit without being handed the area.
+    aspect_area: Option<Rect>,
+    /// The dimension the last limits write kept; see [`Plot::fit_aspect`].
+    aspect_keep: Option<KeepDim>,
+    /// The signalling state of X, Y and y2.
+    pub(crate) signals: [AxisSignal; 3],
+    /// Right Y axis limits `(y2_min, y2_max)`. They always exist, starting at
+    /// 0..100 (silx `PlotWidget.__init__`); whether the axis is drawn is
+    /// [`Self::has_right_axis`]. Curves bound to [`crate::YAxis::Right`] are
+    /// plotted against it.
+    pub y2: (f64, f64),
+    /// Whether the right axis is drawn; see [`Self::has_right_axis`].
+    right_axis: bool,
     /// Additional stacked Y axes beyond the built-in left/right pair (silx-style
     /// multi-axis). `extra[i]` backs [`crate::YAxis::Extra(i)`](crate::YAxis::Extra);
     /// curves bound there plot against its range/scale and its ticks/label are
@@ -400,26 +620,42 @@ pub struct Plot {
     /// Draw a crosshair + coordinate readout following the pointer when it is
     /// over the data area (silx `setGraphCursor`, `doc/design.md` §13 C1).
     pub crosshair: bool,
+    /// Also draw the cursor's data coordinates in a box beside the crosshair.
+    /// Off by default: silx draws only the two lines.
+    pub crosshair_readout: bool,
+    /// Colour, width and style of the crosshair lines.
+    pub crosshair_style: GraphCursor,
+    /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
+    /// color=)`, default black); `None` draws no selection area.
+    pub zoom_color: Option<Color32>,
+    /// Thin large monotonic-x curves to a per-column min/max envelope before
+    /// drawing. Off by default: silx draws every vertex, and the envelope
+    /// leaves a dense curve's interior sparse.
+    pub decimate_curves: bool,
     /// Regions of interest drawn over the data area with draggable edge
     /// handles, each carrying its own appearance (color, name, selection,
     /// line width/style, fill — silx `RegionOfInterest`). Dragging an edge
     /// updates that ROI's geometry in place and the widget reports the changed
     /// index (`doc/design.md` §13 C3).
-    pub rois: Vec<ManagedRoi>,
-    /// Default ROI outline color applied to ROIs without an explicit color
-    /// override (silx `RegionOfInterestManager.getColor`/`setColor`, default
-    /// red). The render resolves each ROI's color as
-    /// `managed.color.unwrap_or(roi_color)`.
+    pub rois: StackList<ManagedRoi>,
+    /// Colour stamped onto an ROI without its own when it is added (silx
+    /// `RegionOfInterestManager.getColor`/`setColor`, default red). Changing
+    /// it does not recolour ROIs already added.
     pub roi_color: Color32,
+    /// Which silx backend the plot's overlay items are drawn as.
+    pub(crate) look: BackendLook,
     /// Index of the current/highlighted ROI, or `None` (silx
     /// `RegionOfInterestManager.getCurrentRoi`). Private so
     /// [`Self::set_current_roi`] is the sole writer of each ROI's `selected`
     /// flag, keeping "exactly the current ROI is highlighted" true by
     /// construction.
     current_roi: Option<usize>,
+    /// The ROI being drawn was removed, so the draw that built it must start
+    /// over (silx `removeRoi` → `_restart`; `clear` does not).
+    restart_roi_draw: bool,
     /// Point / line markers drawn over the data area (silx `addMarker`). Each is
     /// a static overlay; the widget draws the list every frame.
-    pub markers: Vec<Marker>,
+    pub markers: StackList<Marker>,
     /// Backend item handles parallel to [`Self::markers`]: `marker_handles[i]` is
     /// the [`ItemHandle`] of `markers[i]`. Both vectors are rebuilt together by
     /// the backend's `sync_plot_items` (same length and order), so a marker drag
@@ -431,10 +667,17 @@ pub struct Plot {
     pub marker_handles: Vec<ItemHandle>,
     /// Polygon / rectangle / polyline / line shapes drawn over the data area
     /// (silx `addShape`). Static overlays drawn every frame.
-    pub shapes: Vec<Shape>,
+    pub shapes: StackList<Shape>,
     /// Per-vertex-colored filled triangle meshes drawn in the data layer (silx
     /// `addTriangles`). Drawn every frame under the chrome.
     pub triangles: Vec<Triangles>,
+    /// Stacking keys parallel to [`Self::triangles`] (missing entries stack as
+    /// z 0 below everything stamped).
+    pub(crate) triangle_stack: Vec<DrawSeq>,
+    /// Stacking keys of the backend's GPU items (images and curves) in GPU draw
+    /// order, so [`Self::base_draw_list`] can interleave them with shapes.
+    /// Empty when no backend manages the GPU items.
+    pub(crate) gpu_stack: Vec<DrawSeq>,
     /// Graph title, drawn centered above the data area (silx `setGraphTitle`,
     /// `BackendBase.setGraphTitle`). `None` reserves no top space for it.
     pub title: Option<String>,
@@ -445,7 +688,7 @@ pub struct Plot {
     /// `None` reserves no extra left space.
     pub y_label: Option<String>,
     /// Right (y2) Y-axis label, drawn rotated at the far right; only shown when
-    /// a [`Self::y2`] axis exists. `None` reserves no extra right space.
+    /// the right axis is drawn ([`Self::has_right_axis`]). `None` reserves no extra right space.
     pub y2_label: Option<String>,
     /// Active curve's X label, overriding [`Self::x_label`] while that curve is
     /// active (silx `Axis._currentLabel`, set by `_setActiveItem` from the active
@@ -461,11 +704,11 @@ pub struct Plot {
     /// `Axis._currentLabel`). Set only when the active curve is bound to the right
     /// Y axis. See [`Self::active_x_label`].
     pub active_y2_label: Option<String>,
-    /// Foreground color override for axes/frame/ticks/labels (silx
-    /// `setForegroundColor`). `None` follows the egui theme's text color.
-    pub foreground: Option<Color32>,
-    /// Grid-line color override (silx `setGridColor`). `None` uses a faint tint
-    /// of the foreground color.
+    /// Foreground color of axes/frame/ticks/labels (silx `setForegroundColor`).
+    /// Defaults to black, whatever the host theme.
+    pub foreground: Color32,
+    /// Grid-line color (silx `setGridColor`); defaults to silx's grey 0.7.
+    /// `None` follows the foreground color.
     pub grid_color: Option<Color32>,
     /// Grid lines drawn in the data area (`setGraphGrid`).
     pub grid: GraphGrid,
@@ -499,9 +742,11 @@ pub struct Plot {
     y2_autoscale: bool,
     /// Cached per-axis data bounds, mirroring silx `PlotWidget._dataRange`
     /// (returned by `getDataRange`). The high-level widget owns item data and
-    /// pushes the accumulated bounds here via [`Self::set_data_range`]; the model
-    /// layer holds no items, so this is `None` until populated.
-    data_range: Option<DataRange>,
+    /// pushes the accumulated bounds here via
+    /// [`Self::set_scaled_data_ranges`], one per pair of log scales and indexed
+    /// as there; the model layer holds no items, so this is `None` until
+    /// populated.
+    data_ranges: Option<[DataRange; 4]>,
     /// Per-side data margins applied around the visible data on reset-zoom
     /// (silx `setDataMargins`). Zero by default.
     data_margins: DataMargins,
@@ -524,7 +769,8 @@ pub struct Plot {
     x_tick_mode: TickMode,
     /// X-axis time zone used to lay out date-time ticks when
     /// [`TickMode::TimeSeries`] is active (silx `getXAxis().setTimeZone`).
-    /// Defaults to [`TimeZone::Utc`], matching the previous UTC-only behavior.
+    /// Defaults to the local zone, UTC if it cannot be read: silx's default
+    /// `None` means local time (`items/axis.py:248`, `_PlotAxis.py:50,482`).
     x_time_zone: TimeZone,
     /// Epoch offset added to X tick *values* before they are formatted as
     /// date-times under [`TickMode::TimeSeries`] (rsplot extension, no silx
@@ -540,49 +786,141 @@ pub struct Plot {
     /// Infinite line items drawn over the data area (silx `Line`,
     /// `items/shape.py:289`). Each is clipped to the current viewport and drawn
     /// every frame.
-    lines: Vec<Line>,
+    lines: StackList<Line>,
+    /// Next insertion-order stamp ([`Self::next_draw_seq`]).
+    next_seq: u64,
     /// Whether the arrow keys pan the data area when the plot is focused (silx
     /// `setPanWithArrowKeys` / `isPanWithArrowKeys`). Defaults to `true`,
     /// matching silx `PlotWidget._panWithArrowKeys = True`. When `false` the
     /// widget ignores arrow-key presses (silx gates the same handler on
     /// `if self._panWithArrowKeys` in `PlotWidget._handleArrowKey`).
     pan_with_arrow_keys: bool,
-    /// Whether a box zoom changes the X axis (silx `ZoomEnabledAxesMenu` /
-    /// `Zoom.enabledAxes.xaxis`). Defaults to `true`. When `false` a box zoom
-    /// keeps the current X range, matching silx `Zoom._getAxesExtent`, which
-    /// replaces a disabled axis's selection extent with the full plot bounds so
-    /// that axis is left unchanged.
-    zoom_x_enabled: bool,
-    /// Whether a box zoom changes the (left) Y axis (silx
-    /// `Zoom.enabledAxes.yaxis`). Defaults to `true`. silx also tracks the right
-    /// (y2) axis here, but rsplot's box zoom operates on the left axes only, so
-    /// there is no y2 counterpart.
-    zoom_y_enabled: bool,
+    /// Which axes a box or wheel zoom changes (silx
+    /// `PlotInteraction.getZoomEnabledAxes`). A disabled axis keeps its range
+    /// (silx `Zoom._getAxesExtent` substitutes the full plot bounds).
+    zoom_enabled_axes: EnabledAxes,
+}
+
+/// Which axes a zoom changes (silx `_utils.panzoom.EnabledAxes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnabledAxes {
+    /// X axis.
+    pub x: bool,
+    /// Left Y axis.
+    pub y: bool,
+    /// Right Y axis.
+    pub y2: bool,
+}
+
+impl EnabledAxes {
+    pub const fn new(x: bool, y: bool, y2: bool) -> Self {
+        Self { x, y, y2 }
+    }
+
+    /// True only if every axis is disabled (silx `EnabledAxes.isDisabled`).
+    pub const fn is_disabled(self) -> bool {
+        !(self.x || self.y || self.y2)
+    }
+}
+
+impl Default for EnabledAxes {
+    fn default() -> Self {
+        Self::new(true, true, true)
+    }
 }
 
 /// One snapshot in [`Plot::limits_history`]: the left-axes limits plus the
 /// optional right (y2) axis range, mirroring silx `LimitsHistory`'s
 /// `(xmin, xmax, ymin, ymax, y2min, y2max)` tuple.
-type LimitsHistoryEntry = ((f64, f64, f64, f64), Option<(f64, f64)>);
+type LimitsHistoryEntry = ((f64, f64, f64, f64), (f64, f64));
+
+/// One entry of the base layer's back-to-front list
+/// ([`Plot::base_draw_list`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BaseEntry {
+    /// Position in the backend's GPU draw order (an image or a curve).
+    Gpu(usize),
+    Triangles(usize),
+    Shape(usize),
+    Line(usize),
+}
+
+/// A list of stacked overlay items (shapes, markers, ROIs, lines). Reads like a
+/// slice and keeps `remove` / `retain` / `clear`, but has no public `push` or
+/// `insert`: items enter only through `Plot::add_*`, which stamp their
+/// insertion order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackList<T>(Vec<T>);
+
+impl<T> StackList<T> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn push(&mut self, item: T) {
+        self.0.push(item);
+    }
+
+    fn insert(&mut self, index: usize, item: T) {
+        self.0.insert(index, item);
+    }
+
+    /// Remove and return the item at `index`, shifting later items down.
+    pub fn remove(&mut self, index: usize) -> T {
+        self.0.remove(index)
+    }
+
+    /// Keep only the items for which `keep` returns `true`.
+    pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.0.retain(keep);
+    }
+
+    /// Remove every item.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl<T> Default for StackList<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> std::ops::Deref for StackList<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for StackList<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
 
 impl Plot {
-    /// Create a plot with the given id, a default dark background, unit limits,
+    /// Create a plot with the given id, silx's white data background, silx's 0..100 limits,
     /// no margins, and no colorbar.
     pub fn new(id: PlotId) -> Self {
         Self {
             id,
-            data_background: Color32::from_rgb(16, 16, 24),
-            background: None,
-            limits: (0.0, 1.0, 0.0, 1.0),
-            margins: Margins::ZERO,
+            pixels_per_point: 1.0,
+            dots_per_inch: crate::core::items::DEFAULT_DOTS_PER_INCH,
+            data_background: Color32::WHITE,
+            curve_cycle: CurveColorCycle::default(),
+            background: Color32::WHITE,
+            limits: (0.0, 100.0, 0.0, 100.0),
+            margins: Margins::default(),
             colormap: None,
+            colorbar_empty: false,
             show_colorbar: true,
             colorbar_interactive: false,
+            colorbar_settings: ColorBarSettings::default(),
+            colorbar_background: None,
             colorbar_histogram: None,
             colorbar_value_range: None,
-            reserve_title_gutter: false,
-            reserve_x_label_gutter: false,
-            reserve_y_label_gutter: false,
             reset_scroll_guard: false,
             scroll_zoom: true,
             x_scale: Scale::Linear,
@@ -590,15 +928,25 @@ impl Plot {
             x_inverted: false,
             y_inverted: false,
             keep_aspect: false,
-            y2: None,
+            aspect_area: None,
+            aspect_keep: None,
+            signals: Default::default(),
+            y2: (0.0, 100.0),
+            right_axis: false,
             extra: Vec::new(),
             crosshair: false,
-            rois: Vec::new(),
+            crosshair_readout: false,
+            crosshair_style: GraphCursor::default(),
+            zoom_color: Some(Color32::BLACK),
+            decimate_curves: false,
+            rois: StackList::new(),
             roi_color: DEFAULT_ROI_COLOR,
+            look: BackendLook::default(),
             current_roi: None,
-            markers: Vec::new(),
+            restart_roi_draw: false,
+            markers: StackList::new(),
             marker_handles: Vec::new(),
-            shapes: Vec::new(),
+            shapes: StackList::new(),
             triangles: Vec::new(),
             title: None,
             x_label: None,
@@ -607,8 +955,8 @@ impl Plot {
             active_x_label: None,
             active_y_label: None,
             active_y2_label: None,
-            foreground: None,
-            grid_color: None,
+            foreground: Color32::BLACK,
+            grid_color: Some(Color32::from_gray(179)),
             grid: GraphGrid::None,
             x_constraints: AxisConstraints::default(),
             y_constraints: AxisConstraints::default(),
@@ -618,18 +966,20 @@ impl Plot {
             x_autoscale: true,
             y_autoscale: true,
             y2_autoscale: true,
-            data_range: None,
+            data_ranges: None,
             data_margins: DataMargins::default(),
             axes_displayed: true,
             dirty: DirtyState::Clean,
             autoreplot: true,
             x_tick_mode: TickMode::Numeric,
-            x_time_zone: TimeZone::Utc,
+            x_time_zone: TimeZone::local().unwrap_or(TimeZone::Utc),
             x_time_offset: 0.0,
-            lines: Vec::new(),
+            lines: StackList::new(),
+            next_seq: 0,
+            triangle_stack: Vec::new(),
+            gpu_stack: Vec::new(),
             pan_with_arrow_keys: true,
-            zoom_x_enabled: true,
-            zoom_y_enabled: true,
+            zoom_enabled_axes: EnabledAxes::default(),
         }
     }
 
@@ -646,10 +996,47 @@ impl Plot {
     /// invariant "exactly the current ROI is highlighted" holds by construction.
     pub fn set_current_roi(&mut self, index: Option<usize>) {
         self.current_roi = match index {
-            Some(i) if i < self.rois.len() => Some(i),
+            Some(i) if i < self.rois.len() => Some(self.focus_target(i)),
             _ => None,
         };
         self.sync_roi_selection();
+    }
+
+    /// The ROI selected when `index` is: the end of its focus-proxy chain (silx
+    /// `setCurrentRoi`). Terminates because `set_roi_focus_proxy` keeps the
+    /// chains acyclic.
+    fn focus_target(&self, mut index: usize) -> usize {
+        while let Some(next) = self.rois[index].focus_proxy {
+            index = next;
+        }
+        index
+    }
+
+    /// Make `proxy` the ROI selected in place of the one at `index` (silx
+    /// `setFocusProxy`), or clear it with `None`. Rejected (`false`, nothing
+    /// changed) for an out-of-range index, or a proxy that is out of range or
+    /// would close a cycle; silx instead raises when selection follows a chain
+    /// deeper than 10.
+    pub fn set_roi_focus_proxy(&mut self, index: usize, proxy: Option<usize>) -> bool {
+        if index >= self.rois.len() {
+            return false;
+        }
+        if let Some(mut p) = proxy {
+            if p >= self.rois.len() {
+                return false;
+            }
+            loop {
+                if p == index {
+                    return false;
+                }
+                match self.rois[p].focus_proxy {
+                    Some(next) => p = next,
+                    None => break,
+                }
+            }
+        }
+        self.rois[index].focus_proxy = proxy;
+        true
     }
 
     /// Mirror [`Self::current_roi`] onto each ROI's `selected` flag so exactly
@@ -664,20 +1051,59 @@ impl Plot {
     /// Remove the ROI at `index`, adjusting [`Self::current_roi`] so it keeps
     /// pointing at the same ROI (or clears when the current one is removed),
     /// then re-syncing the `selected` flags (silx
-    /// `RegionOfInterestManager.removeRoi`). An out-of-range index is ignored.
+    /// `RegionOfInterestManager.removeRoi`) and returns what was removed. An
+    /// out-of-range index is ignored.
     /// This is the sole removal path, so the current-ROI invariant holds across
     /// every removal (no caller pokes `rois`/`current_roi` directly).
-    pub fn remove_roi(&mut self, index: usize) {
+    pub fn remove_roi(&mut self, index: usize) -> Option<RoiRemoval> {
         if index >= self.rois.len() {
-            return;
+            return None;
         }
-        self.rois.remove(index);
+        let was_current = self.current_roi == Some(index);
+        let roi = self.rois.remove(index);
+        self.restart_roi_draw |= roi.is_being_created();
+        // A proxy whose target is gone is dropped (silx weakref); later targets
+        // shift down.
+        for r in self.rois.iter_mut() {
+            r.focus_proxy = match r.focus_proxy {
+                Some(p) if p == index => None,
+                Some(p) if p > index => Some(p - 1),
+                other => other,
+            };
+        }
         self.current_roi = match self.current_roi {
             Some(c) if c == index => None,
             Some(c) if c > index => Some(c - 1),
             other => other,
         };
         self.sync_roi_selection();
+        Some(RoiRemoval {
+            index,
+            was_current,
+            roi,
+        })
+    }
+
+    /// End the ROI draw in progress, removing its ROI (silx
+    /// `__roiInteractiveModeEnded`).
+    pub fn end_roi_draw(&mut self) -> Option<RoiRemoval> {
+        self.drawn_roi().and_then(|index| self.remove_roi(index))
+    }
+
+    /// Index of the ROI the user is drawing (silx `_drawnROI`), if any.
+    #[must_use]
+    pub fn drawn_roi(&self) -> Option<usize> {
+        self.rois.iter().position(ManagedRoi::is_being_created)
+    }
+
+    /// Where the ROI stamped `order` now sits, if it is still in the plot.
+    pub(crate) fn roi_index(&self, order: u64) -> Option<usize> {
+        self.rois.iter().position(|r| r.seq.order() == order)
+    }
+
+    /// Whether the ROI draw must start over, clearing the request.
+    pub(crate) fn take_roi_draw_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restart_roi_draw)
     }
 
     /// Remove every ROI and clear the current selection (silx
@@ -686,6 +1112,25 @@ impl Plot {
     pub fn clear_rois(&mut self) {
         self.rois.clear();
         self.current_roi = None;
+    }
+
+    /// Whether the right Y axis is drawn (silx `BackendOpenGL`
+    /// `_plotFrame.isY2Axis`). The backend sets it only when a curve on the
+    /// right axis is drawn or undrawn, to whether an item, hidden or not,
+    /// curve or marker, is then on the right axis. So it stays on after the
+    /// only right curve is hidden, and adding or removing a marker leaves it
+    /// as it is. The one rule for the right axis' ticks, label, gutter and
+    /// transform.
+    pub fn has_right_axis(&self) -> bool {
+        self.right_axis
+    }
+
+    /// Set [`Self::has_right_axis`]. The backend sets it when a right curve is
+    /// drawn or undrawn ([`crate::WgpuBackend::remove_hosted`] for a host that
+    /// keeps its own items); a caller that uploads curves without a backend
+    /// sets it itself.
+    pub fn set_right_axis(&mut self, on: bool) {
+        self.right_axis = on;
     }
 
     /// Append the current view (left limits plus the y2 range) to the limits
@@ -701,8 +1146,7 @@ impl Plot {
     /// the caller decides, and `false` signals that nothing was restored).
     pub fn zoom_back(&mut self) -> bool {
         if let Some((limits, y2)) = self.limits_history.pop() {
-            self.limits = limits;
-            self.y2 = y2;
+            self.set_limits(limits, y2);
             self.reset_scroll_guard = true;
             true
         } else {
@@ -755,20 +1199,81 @@ impl Plot {
         self.y2_autoscale = on;
     }
 
-    /// The cached per-axis data range, mirroring silx `getDataRange`. Returns a
-    /// [`DataRange`] with each member `None` until the high-level widget pushes
-    /// bounds via [`Self::set_data_range`]. silx lazily recomputes from items
+    /// The cached per-axis data range under the current scales, mirroring silx
+    /// `getDataRange`. Returns a [`DataRange`] with each member `None` until
+    /// the high-level widget pushes bounds. silx lazily recomputes from items
     /// here; this model layer holds no items, so an unset range reads as all
     /// `None`.
     pub fn data_range(&self) -> DataRange {
-        self.data_range.unwrap_or_default()
+        let log = |scale| usize::from(scale == Scale::Log10);
+        let index = log(self.x_scale) | log(self.y_scale) << 1;
+        self.data_ranges
+            .map_or_else(DataRange::default, |ranges| ranges[index])
+    }
+
+    /// Store one data range for every scale.
+    pub fn set_data_range(&mut self, range: DataRange) {
+        self.data_ranges = Some([range; 4]);
     }
 
     /// Store the accumulated per-axis data bounds (silx populates `_dataRange`
-    /// from its items in `_updateDataRange`). The high-level widget owns the
-    /// item data and calls this; [`Self::reset_zoom`] then refits from it.
-    pub fn set_data_range(&mut self, range: DataRange) {
-        self.data_range = Some(range);
+    /// from its items in `_updateDataRange`) under each pair of log scales,
+    /// `(x, y)` = linear/linear, log/linear, linear/log, log/log. The
+    /// high-level widget owns the item data and calls this.
+    pub fn set_scaled_data_ranges(&mut self, ranges: [DataRange; 4]) {
+        self.data_ranges = Some(ranges);
+    }
+
+    /// The X-axis scale.
+    pub fn x_scale(&self) -> Scale {
+        self.x_scale
+    }
+
+    /// The Y-axis scale, shared by the left and right axes.
+    pub fn y_scale(&self) -> Scale {
+        self.y_scale
+    }
+
+    /// Set the X axis scale. A switch to log with a lower limit `<= 0` refits
+    /// the axis to its positive data (silx `XAxis._internalSetScale`,
+    /// items/axis.py:398-420).
+    pub fn set_x_scale(&mut self, scale: Scale) {
+        if self.x_scale == scale {
+            return;
+        }
+        self.x_scale = scale;
+        let (x0, x1, y0, y1) = self.limits;
+        if scale == Scale::Log10 && x0 <= 0.0 {
+            let (lo, hi) = self.log_refit(x1, |r| r.x);
+            let x = clamp_axis_limits(lo, hi, true);
+            self.set_axis_limits((x.0, x.1, y0, y1), self.y2, KeepDim::X);
+        }
+    }
+
+    /// Set the left Y axis scale; the right axis shares it and keeps its
+    /// limits (silx `YAxis._internalSetScale`, items/axis.py:463-482).
+    pub fn set_y_scale(&mut self, scale: Scale) {
+        if self.y_scale == scale {
+            return;
+        }
+        self.y_scale = scale;
+        let (x0, x1, y0, y1) = self.limits;
+        if scale == Scale::Log10 && y0 <= 0.0 {
+            let (lo, hi) = self.log_refit(y1, |r| r.y);
+            let y = clamp_axis_limits(lo, hi, true);
+            self.set_axis_limits((x0, x1, y.0, y.1), self.y2, KeepDim::Y);
+        }
+    }
+
+    /// The range a log axis with upper limit `vmax` refits to, called with the
+    /// new scale already set.
+    fn log_refit(&self, vmax: f64, axis: fn(DataRange) -> Option<(f64, f64)>) -> (f64, f64) {
+        let positive = axis(self.data_range()).filter(|&(lo, _)| lo > 0.0);
+        match positive {
+            None => (1.0, 100.0),
+            Some((lo, _)) if vmax > 0.0 && lo < vmax => (lo, vmax),
+            Some(range) => range,
+        }
     }
 
     /// Refit the view from the cached [`Self::data_range`], honoring the per-axis
@@ -832,15 +1337,9 @@ impl Plot {
         self.pan_with_arrow_keys = pan;
     }
 
-    /// Whether a box zoom changes the X axis (silx `Zoom.enabledAxes.xaxis`).
-    pub fn zoom_x_enabled(&self) -> bool {
-        self.zoom_x_enabled
-    }
-
-    /// Whether a box zoom changes the (left) Y axis (silx
-    /// `Zoom.enabledAxes.yaxis`).
-    pub fn zoom_y_enabled(&self) -> bool {
-        self.zoom_y_enabled
+    /// The axes enabled for zoom (silx `PlotInteraction.getZoomEnabledAxes`).
+    pub fn zoom_enabled_axes(&self) -> EnabledAxes {
+        self.zoom_enabled_axes
     }
 
     /// Choose which axes a box zoom affects (silx
@@ -848,9 +1347,8 @@ impl Plot {
     /// range when a box zoom is applied. Like silx's setter this is a plain
     /// flag set: it does not mark the plot dirty (it only changes how a future
     /// box zoom is applied, not the current frame).
-    pub fn set_zoom_enabled_axes(&mut self, x_enabled: bool, y_enabled: bool) {
-        self.zoom_x_enabled = x_enabled;
-        self.zoom_y_enabled = y_enabled;
+    pub fn set_zoom_enabled_axes(&mut self, enabled: EnabledAxes) {
+        self.zoom_enabled_axes = enabled;
     }
 
     /// The current redraw-dirty state (silx `_getDirtyPlot`).
@@ -933,8 +1431,124 @@ impl Plot {
 
     /// Append an infinite line item (silx `addItem` of a `Line`). The widget
     /// clips each line to the current viewport and draws it every frame.
-    pub fn add_line(&mut self, line: Line) {
+    pub fn add_line(&mut self, mut line: Line) {
+        line.seq = self.next_draw_seq();
         self.lines.push(line);
+    }
+
+    /// Append a polygon / rectangle / polyline shape (silx `addShape`),
+    /// stacked above every item added before it.
+    pub fn add_shape(&mut self, mut shape: Shape) {
+        shape.seq = self.next_draw_seq();
+        self.shapes.push(shape);
+    }
+
+    /// Append a marker (silx `addMarker`), stacked above every item added
+    /// before it. Returns its index in [`Self::markers`].
+    pub fn add_marker(&mut self, mut marker: Marker) -> usize {
+        marker.seq = self.next_draw_seq();
+        self.markers.push(marker);
+        self.markers.len() - 1
+    }
+
+    /// Append a region of interest, stacked above every item added before it.
+    /// Returns its index in [`Self::rois`]. The ROI takes the current
+    /// [`Self::roi_color`] now (silx `addRoi` with `useManagerColor=True`), so a
+    /// later change of the manager colour leaves it alone.
+    pub fn add_roi(&mut self, roi: ManagedRoi) -> usize {
+        self.insert_roi(self.rois.len(), roi, true)
+    }
+
+    /// [`Self::add_roi`] at position `index` (silx `addRoi(index=)`); an index
+    /// past the end appends. The current ROI keeps pointing at the same ROI.
+    /// `use_manager_color` overwrites the ROI's colour with [`Self::roi_color`]
+    /// (silx `useManagerColor`); `false` keeps its own, taking the manager
+    /// colour only when it has none. Returns the position the ROI took.
+    pub fn insert_roi(
+        &mut self,
+        index: usize,
+        mut roi: ManagedRoi,
+        use_manager_color: bool,
+    ) -> usize {
+        let index = index.min(self.rois.len());
+        roi.seq = self.next_draw_seq();
+        if use_manager_color {
+            roi.color = Some(self.roi_color);
+        } else {
+            roi.color.get_or_insert(self.roi_color);
+        }
+        roi.focus_proxy = None;
+        // A drag held on the ROI ended when it left a plot.
+        roi.release_handles();
+        self.rois.insert(index, roi);
+        for r in self.rois.iter_mut() {
+            if let Some(p) = r.focus_proxy.as_mut()
+                && *p >= index
+            {
+                *p += 1;
+            }
+        }
+        if let Some(c) = self.current_roi.as_mut()
+            && *c >= index
+        {
+            *c += 1;
+        }
+        index
+    }
+
+    /// The base layer's items back to front (silx `_renderItems(overlay=False)`):
+    /// GPU items, triangles and non-overlay shapes and lines, ordered by z and
+    /// then insertion order. Overlay items are drawn after the frame.
+    pub(crate) fn base_draw_list(&self) -> Vec<BaseEntry> {
+        let mut entries: Vec<(DrawSeq, BaseEntry)> = Vec::new();
+        entries.extend(
+            self.gpu_stack
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (*k, BaseEntry::Gpu(i))),
+        );
+        entries.extend((0..self.triangles.len()).map(|i| {
+            let key = self.triangle_stack.get(i).copied().unwrap_or_default();
+            (key, BaseEntry::Triangles(i))
+        }));
+        entries.extend(
+            self.shapes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.is_overlay)
+                .map(|(i, s)| (s.seq, BaseEntry::Shape(i))),
+        );
+        entries.extend(
+            self.lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| !l.is_overlay)
+                .map(|(i, l)| (l.seq, BaseEntry::Line(i))),
+        );
+        entries.sort_by(|a, b| a.0.cmp_stack(b.0));
+        entries.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// The next insertion-order stamp. One counter serves every item kind, so
+    /// shapes, lines, markers and ROIs interleave in the order they were added.
+    pub(crate) fn next_draw_seq(&mut self) -> DrawSeq {
+        let seq = DrawSeq::stamped(self.next_seq);
+        self.next_seq += 1;
+        seq
+    }
+
+    /// Replace the shape and marker lists with a backend mirror whose items
+    /// were already stamped by [`Self::next_draw_seq`] when they were added.
+    pub(crate) fn set_overlay_mirror(
+        &mut self,
+        shapes: Vec<Shape>,
+        markers: Vec<Marker>,
+        marker_handles: Vec<ItemHandle>,
+    ) {
+        debug_assert_eq!(markers.len(), marker_handles.len());
+        self.shapes = StackList(shapes);
+        self.markers = StackList(markers);
+        self.marker_handles = marker_handles;
     }
 
     /// The infinite line items (silx `Line` items).
@@ -943,7 +1557,7 @@ impl Plot {
     }
 
     /// Mutable access to the infinite line items.
-    pub fn lines_mut(&mut self) -> &mut Vec<Line> {
+    pub fn lines_mut(&mut self) -> &mut StackList<Line> {
         &mut self.lines
     }
 
@@ -990,26 +1604,6 @@ impl Plot {
         (!label.is_empty()).then_some(label)
     }
 
-    /// Whether the title gutter must be reserved this frame: a title is present,
-    /// or [`reserve_title_gutter`](Self::reserve_title_gutter) forces it (e.g. an
-    /// `ImageView` profile aligning to a titled reference plot). Single source of
-    /// truth for the chrome request bool, so the three gutters stay parallel.
-    pub fn needs_title_gutter(&self) -> bool {
-        self.title.is_some() || self.reserve_title_gutter
-    }
-
-    /// Whether the X-axis-label gutter must be reserved this frame. See
-    /// [`needs_title_gutter`](Self::needs_title_gutter).
-    pub fn needs_x_label_gutter(&self) -> bool {
-        self.x_label.is_some() || self.reserve_x_label_gutter
-    }
-
-    /// Whether the (left) Y-axis-label gutter must be reserved this frame. See
-    /// [`needs_title_gutter`](Self::needs_title_gutter).
-    pub fn needs_y_label_gutter(&self) -> bool {
-        self.y_label.is_some() || self.reserve_y_label_gutter
-    }
-
     /// The explicit grid-line color override (silx `getGridColor`). `None` means
     /// the grid follows the foreground color; see [`Self::effective_grid_color`].
     pub fn grid_color(&self) -> Option<Color32> {
@@ -1019,7 +1613,7 @@ impl Plot {
     /// Set (or clear, with `None`) the grid-line color override (silx
     /// `setGridColor`). Marks the plot dirty on change, mirroring silx's
     /// `_foregroundColorsUpdated` -> `_setDirtyPlot()`. Wired: the widget passes
-    /// this through `chrome::Theme::with_overrides(foreground, grid_color)`
+    /// this through `chrome::Style::new(foreground, background, grid_color)`
     /// (`plot_widget.rs`), so the grid renders with this color independently of
     /// the foreground (axis/frame) color; see [`Self::effective_grid_color`].
     pub fn set_grid_color(&mut self, color: Option<Color32>) {
@@ -1047,12 +1641,13 @@ impl Plot {
     /// Every range then goes through `setLimits(margins=True)` semantics: the
     /// silx `checkAxisLimits` repair first, then the data margins
     /// (`PlotWidget.py:2705-2716`).
-    ///
-    /// rsplot's `y2 == None` means "no right axis displayed" (silx always has
-    /// one), so the y2 range is written only when a right axis already exists
-    /// or right-axis data is present; a `None` y2 on a y2-less plot stays
-    /// `None` rather than conjuring an axis.
     pub fn force_reset_zoom_to_data_range(&mut self, data: DataRange) {
+        self.force_reset_zoom_with_margins(data, self.data_margins);
+    }
+
+    /// [`Self::force_reset_zoom_to_data_range`] with explicit margins instead
+    /// of the stored ones (silx `resetZoom(dataMargins=...)`).
+    pub fn force_reset_zoom_with_margins(&mut self, data: DataRange, m: DataMargins) {
         // Cross-axis defaults (silx _forceResetZoom, PlotWidget.py:3326-3335).
         let (mut x_min, mut x_max) = data.x.unwrap_or((1.0, 100.0));
         let (mut y_min, mut y_max) = data.y.unwrap_or((1.0, 100.0));
@@ -1066,7 +1661,6 @@ impl Plot {
             }
         };
 
-        let m = self.data_margins;
         let x_is_log = self.x_scale == Scale::Log10;
         let y_is_log = self.y_scale == Scale::Log10;
 
@@ -1083,70 +1677,110 @@ impl Plot {
 
         // Then the data margins (setLimits margins=True; addMarginsToLimits
         // respects log axes, and y2 reuses the Y margin ratios).
-        (x_min, x_max) = DataMargins::expand_axis(x_min, x_max, m.x_min, m.x_max, x_is_log);
-        (y_min, y_max) = DataMargins::expand_axis(y_min, y_max, m.y_min, m.y_max, y_is_log);
-        (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, y_is_log);
+        (x_min, x_max) = DataMargins::expand_axis(x_min, x_max, m.x_min, m.x_max, self.x_scale);
+        (y_min, y_max) = DataMargins::expand_axis(y_min, y_max, m.y_min, m.y_max, self.y_scale);
+        (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, self.y_scale);
 
+        self.set_limits((x_min, x_max, y_min, y_max), (y2_min, y2_max));
+    }
+
+    /// Display checked limits as silx `PlotWidget.setLimits` does, for the
+    /// writes silx sends through it: set limits, reset zoom, zoom back,
+    /// interactive zoom and pan, and a constraint change. The aspect lock first
+    /// grows the request to the plot ratio, the constraints bind X and the left
+    /// Y only (`_viewConstrains.normalize(*limits[:4])`, PlotWidget.py:2807),
+    /// and the backend's aspect lock is applied last.
+    pub(crate) fn set_limits(&mut self, mut limits: (f64, f64, f64, f64), y2: (f64, f64)) {
+        if let Some(area) = self.aspect_area
+            && self.keeps_data_aspect()
+        {
+            limits = expand_to_aspect(limits, area);
+        }
+        let (x_min, x_max, y_min, y_max) = limits;
+        let (x_min, x_max) = self.x_constraints.apply(x_min, x_max);
+        let (y_min, y_max) = self.y_constraints.apply(y_min, y_max);
         self.limits = (x_min, x_max, y_min, y_max);
-        if self.y2.is_some() || data.y2.is_some() {
-            self.y2 = Some((y2_min, y2_max));
+        self.y2 = y2;
+        self.refit_aspect_keeping(None);
+        for signal in &mut self.signals {
+            signal.revision += 1;
         }
     }
 
-    /// Refit the view to `data` honoring the per-axis autoscale flags,
-    /// mirroring silx `PlotWidget.resetZoom` (`PlotWidget.py:3347-3399`): run
-    /// the forced refit ([`Self::force_reset_zoom_to_data_range`], with its
-    /// cross-axis defaults), then restore the saved range on every axis whose
-    /// autoscale flag is off. Restored values pass through the silx
-    /// `checkAxisLimits` repair (silx restores via `Axis.setLimits` →
-    /// `_checkLimits`, `PlotWidget.py:3385-3395`) but get no data margins.
+    /// Display checked limits of one axis, `keep`, as silx `Axis.setLimits`
+    /// does: exactly what is given, with no view constraint, and `keep` left
+    /// alone by the aspect lock. The other axis is passed as it is.
+    pub(crate) fn set_axis_limits(
+        &mut self,
+        limits: (f64, f64, f64, f64),
+        y2: (f64, f64),
+        keep: KeepDim,
+    ) {
+        let old = self.axis_ranges();
+        self.limits = limits;
+        self.y2 = y2;
+        let set = self.axis_ranges();
+        self.refit_aspect_keeping(Some(keep));
+        let kept = match keep {
+            KeepDim::X => [true, false, false],
+            KeepDim::Y => [false, true, true],
+        };
+        for (k, now) in self.axis_ranges().into_iter().enumerate() {
+            if !kept[k] && now != set[k] {
+                self.signals[k].unsignalled = Some(now);
+            } else if set[k] != old[k] {
+                self.signals[k].revision += 1;
+            }
+        }
+    }
+
+    /// The limits of X, Y and y2.
+    fn axis_ranges(&self) -> [(f64, f64); 3] {
+        let (x0, x1, y0, y1) = self.limits;
+        [(x0, x1), (y0, y1), self.y2]
+    }
+
+    /// Which axes `reset_zoom` refits: `(x, y, y2)` autoscale flags, each
+    /// forced on for a log axis whose lower limit is `<= 0` (silx
+    /// `__getAxesLimitState`). The axes that are off keep their limits.
+    pub(crate) fn reset_axes_auto(&self) -> (bool, bool, bool) {
+        let (x_lo, _, y_lo, _) = self.limits;
+        let x_auto = self.x_autoscale || (self.x_scale == Scale::Log10 && x_lo <= 0.0);
+        let y_log_force = self.y_scale == Scale::Log10 && (y_lo <= 0.0 || self.y2.0 <= 0.0);
+        (
+            x_auto,
+            self.y_autoscale || y_log_force,
+            self.y2_autoscale || y_log_force,
+        )
+    }
+
+    /// Refit the view to `data`, mirroring silx `PlotWidget.resetZoom`
+    /// (`_resetZoom`): returns untouched when no axis is auto (silx "No reset
+    /// required"), an axis being auto when its autoscale flag is on or, on a
+    /// log scale, when its lower limit is `<= 0`, Y and y2 together when
+    /// either's is (silx `__getAxesLimitState`); otherwise
+    /// [`Self::force_reset_zoom_to_data_range`] with its cross-axis defaults
+    /// and margins on every axis.
     ///
-    /// silx also forces autoscale on a log axis whose current lower limit is
-    /// `<= 0` (so toggling to log re-fits to positive data); that rule is
-    /// applied here per axis via the [`Scale::Log10`] check (matches
-    /// `PlotWidget.resetZoom`:3372-3379). With every axis pinned this returns
-    /// without touching anything (silx "Nothing to autoscale", `:3380-3383`).
+    /// `data` is the silx reset range: the caller already restricts it to the
+    /// fixed axes' limits and gives a fixed axis its own limits, so a fixed
+    /// axis comes back unchanged apart from the margins.
     ///
     /// This is the pure model operation; the high-level widget owns the actual
-    /// `data` accumulation (its `DataBounds`) and calls this with the current
+    /// `data` accumulation and calls this with the current
     /// range.
     pub fn reset_zoom_to_data_range(&mut self, data: DataRange) {
-        let saved = self.limits;
-        let saved_y2 = self.y2;
+        self.reset_zoom_with_margins(data, self.data_margins);
+    }
 
-        // Force autoscale on a log axis whose lower limit is <= 0 (silx
-        // resetZoom:3372-3379).
-        let x_auto = self.x_autoscale || (self.x_scale == Scale::Log10 && saved.0 <= 0.0);
-        let y_log_force = self.y_scale == Scale::Log10
-            && (saved.2 <= 0.0 || saved_y2.map(|(lo, _)| lo <= 0.0).unwrap_or(false));
-        let y_auto = self.y_autoscale || y_log_force;
-        let y2_auto = self.y2_autoscale || y_log_force;
-
-        // Nothing to autoscale: silx `resetZoom` returns without touching any
-        // axis (PlotWidget.py:3380-3383), so the pinned view is not even
-        // re-checked here.
+    /// [`Self::reset_zoom_to_data_range`] with explicit margins (silx
+    /// `resetZoom(dataMargins=...)`).
+    pub fn reset_zoom_with_margins(&mut self, data: DataRange, m: DataMargins) {
+        let (x_auto, y_auto, y2_auto) = self.reset_axes_auto();
         if !(x_auto || y_auto || y2_auto) {
             return;
         }
-
-        self.force_reset_zoom_to_data_range(data);
-
-        // Restore the saved range on pinned axes (silx resetZoom:3385-3395;
-        // silx's y2 restore rides the left-Y autoscale flag, and rsplot's
-        // separate `y2_autoscale` extension generalizes that per axis).
-        // Restored values are `_checkLimits`-repaired but get no margins,
-        // matching silx restoring through `Axis.setLimits`.
-        let x_is_log = self.x_scale == Scale::Log10;
-        let y_is_log = self.y_scale == Scale::Log10;
-        if !x_auto {
-            (self.limits.0, self.limits.1) = clamp_axis_limits(saved.0, saved.1, x_is_log);
-        }
-        if !y_auto {
-            (self.limits.2, self.limits.3) = clamp_axis_limits(saved.2, saved.3, y_is_log);
-        }
-        if !y2_auto {
-            self.y2 = saved_y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_is_log));
-        }
+        self.force_reset_zoom_with_margins(data, m);
         // NB: this low-level refit deliberately does NOT arm `reset_scroll_guard`.
         // It is the shared path for the widget's autoscale-refit-on-content-change
         // (every add/clear/remove), which is not a user gesture and must not
@@ -1154,43 +1788,122 @@ impl Plot {
         // guard after calling this; `zoom_back` arms its own.
     }
 
-    /// Build the data↔screen transform for the given data-area rect, honoring
-    /// the per-axis scale, inversion, and (linear-only) aspect-ratio lock.
+    /// Whether the aspect lock is in effect: the flag, and both axes linear
+    /// (silx `BackendOpenGL.isKeepDataAspectRatio`, any non-linear scale
+    /// disables it). The `keep_aspect` field is only the request.
+    pub fn keeps_data_aspect(&self) -> bool {
+        self.keep_aspect && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear
+    }
+
+    /// Make `limits` (and `y2`) the displayed range under keep-aspect for a
+    /// plot whose data area is `area` (silx `_ensureAspectRatio`, called from
+    /// `resizeGL`). This and [`Self::refit_aspect`] are the only writers of the
+    /// aspect adjustment, so "while [`Self::keeps_data_aspect`] and the plot
+    /// has a size, `limits` is what is displayed" holds: the widget calls this
+    /// every frame, and every limits write inside the crate ends in
+    /// `refit_aspect`.
     ///
-    /// Aspect correction is derived here from the stable requested `limits`, so
-    /// it is the same view used for rendering, chrome, and pointer mapping —
-    /// and resizing never compounds the expansion (`doc/design.md` §13 A4).
+    /// A resize re-derives the dimension from the data range (silx `resizeGL`
+    /// → `_ensureAspectRatio(None)`); an unchanged area reuses the one the
+    /// last write kept.
+    pub fn fit_aspect(&mut self, area: Rect) {
+        if self.aspect_area != Some(area) {
+            self.aspect_keep = None;
+        }
+        self.aspect_area = Some(area);
+        let keep = self.aspect_keep;
+        let ((limits, y2), keep) = self.aspect_fitted_with(area, keep);
+        self.limits = limits;
+        self.y2 = y2;
+        self.aspect_keep = keep;
+    }
+
+    /// Fit after a limits write (silx `_setPlotBounds(keepDim)`): `keep` is the
+    /// dimension the caller pins (`set_graph_x_limits` X, `set_graph_y_limits`
+    /// Y); `None` picks it from the data range like `setLimits` and the
+    /// keep-aspect toggle. Remembered for the frames until the next resize. A
+    /// no-op before the first frame, as silx's `setLimits` is before the plot
+    /// has a size.
+    pub fn refit_aspect_keeping(&mut self, keep: Option<KeepDim>) {
+        self.aspect_keep = keep;
+        if let Some(area) = self.aspect_area {
+            self.fit_aspect(area);
+        }
+    }
+
+    /// [`Self::refit_aspect_keeping`] with the dimension picked from the data range.
+    pub fn refit_aspect(&mut self) {
+        self.refit_aspect_keeping(None);
+    }
+
+    /// The `(limits, y2)` [`Self::fit_aspect`] would store for `area`, without
+    /// storing them: what an offscreen render of another size displays.
+    pub fn aspect_fitted(&self, area: Rect) -> AspectFit {
+        self.aspect_fitted_with(area, self.aspect_keep).0
+    }
+
+    fn aspect_fitted_with(
+        &self,
+        area: Rect,
+        keep: Option<KeepDim>,
+    ) -> (AspectFit, Option<KeepDim>) {
+        if !self.keeps_data_aspect() {
+            return ((self.limits, self.y2), keep);
+        }
+        let keep = keep.unwrap_or_else(|| {
+            let data = self.data_range();
+            find_dim_to_keep(area.width() as f64, area.height() as f64, data.x, data.y)
+        });
+        (
+            ensure_aspect_ratio(self.limits, self.y2, area, keep),
+            Some(keep),
+        )
+    }
+
+    /// Build the data↔screen transform for the given data-area rect, honoring
+    /// the per-axis scale and inversion. Under keep-aspect the caller has
+    /// already run [`Self::fit_aspect`] for this `area`.
     pub fn transform(&self, area: Rect) -> Transform {
-        let linear = self.x_scale == Scale::Linear && self.y_scale == Scale::Linear;
-        let (x_min, x_max, y_min, y_max) = if self.keep_aspect && linear {
-            keep_aspect_limits(self.limits, area)
-        } else {
-            self.limits
-        };
-        let x = Axis {
-            min: x_min,
-            max: x_max,
-            scale: self.x_scale,
-            inverted: self.x_inverted,
-        };
-        let y = Axis {
-            min: y_min,
-            max: y_max,
-            scale: self.y_scale,
-            inverted: self.y_inverted,
-        };
+        self.transform_in(area, self.limits)
+    }
+
+    /// [`Self::transform`] as displayed at an `area` other than the one the
+    /// plot was last fitted to (offscreen renders).
+    pub fn transform_fitted(&self, area: Rect) -> Transform {
+        self.transform_in(area, self.aspect_fitted(area).0)
+    }
+
+    /// [`Self::transform_y2`] for [`Self::transform_fitted`].
+    pub fn transform_y2_fitted(&self, area: Rect) -> Transform {
+        let (_, y2) = self.aspect_fitted(area);
+        self.y2_in(self.transform_fitted(area), area, y2)
+    }
+
+    /// [`Self::transform_extra`] for [`Self::transform_fitted`].
+    pub fn transform_extra_fitted(&self, index: usize, area: Rect) -> Option<Transform> {
+        self.extra_in(self.transform_fitted(area), index, area)
+    }
+
+    fn transform_in(&self, area: Rect, limits: (f64, f64, f64, f64)) -> Transform {
+        let (x_min, x_max, y_min, y_max) = limits;
+        let x = Axis::displayed(x_min, x_max, self.x_scale, self.x_inverted);
+        let y = Axis::displayed(y_min, y_max, self.y_scale, self.y_inverted);
         Transform::with_axes(x, y, area)
     }
 
     /// Build the transform for the secondary right (y2) axis, sharing the left
     /// transform's X axis exactly (including any aspect expansion) so curves on
-    /// both axes stay aligned in X. `None` when the plot has no y2 axis. The y2
-    /// axis is linear, non-inverted (`doc/design.md` §13 A5).
-    pub fn transform_y2(&self, area: Rect) -> Option<Transform> {
-        let (y2_min, y2_max) = self.y2?;
-        let left = self.transform(area);
-        let y2 = Axis::linear(y2_min, y2_max);
-        Some(Transform::with_axes(left.x, y2, area))
+    /// both axes stay aligned in X. The limits always exist, so this is
+    /// defined whether or not the axis is drawn ([`Self::has_right_axis`]). The y2
+    /// axis takes its scale and inversion from the left Y axis (silx
+    /// `GLPlotFrame.isYAxisInverted`, `BackendOpenGL.setYAxisScale`).
+    pub fn transform_y2(&self, area: Rect) -> Transform {
+        self.y2_in(self.transform(area), area, self.y2)
+    }
+
+    fn y2_in(&self, left: Transform, area: Rect, (y2_min, y2_max): (f64, f64)) -> Transform {
+        let y2 = Axis::displayed(y2_min, y2_max, self.y_scale, self.y_inverted);
+        Transform::with_axes(left.x, y2, area)
     }
 
     /// Append an extra Y axis on `side` (range/label unset, linear, autoscaling)
@@ -1219,17 +1932,15 @@ impl Plot {
     /// X axis exactly (including any aspect expansion) so curves on every axis
     /// stay aligned in X, and using the extra axis' own range and scale as Y.
     /// `None` when the index is unknown or the axis has no range yet (the caller
-    /// then falls back to the left transform, matching [`Self::transform_y2`]).
+    /// then falls back to the left transform).
     pub fn transform_extra(&self, index: usize, area: Rect) -> Option<Transform> {
+        self.extra_in(self.transform(area), index, area)
+    }
+
+    fn extra_in(&self, left: Transform, index: usize, area: Rect) -> Option<Transform> {
         let ax = self.extra.get(index)?;
         let (min, max) = ax.range?;
-        let left = self.transform(area);
-        let y = Axis {
-            min,
-            max,
-            scale: ax.scale,
-            inverted: false,
-        };
+        let y = Axis::displayed(min, max, ax.scale, self.y_inverted);
         Some(Transform::with_axes(left.x, y, area))
     }
 
@@ -1254,7 +1965,7 @@ impl Plot {
                 // PlotWidget.py:2705-2712): a single-point `(v, v)` range
                 // becomes a ±10% window instead of a degenerate span.
                 let (lo, hi) = clamp_axis_limits(lo, hi, is_log);
-                ax.range = Some(DataMargins::expand_axis(lo, hi, m.y_min, m.y_max, is_log));
+                ax.range = Some(DataMargins::expand_axis(lo, hi, m.y_min, m.y_max, ax.scale));
             }
         }
     }
@@ -1274,6 +1985,19 @@ mod tests {
         let c = AxisConstraints::default();
         assert_eq!(c.apply(0.0, 10.0), (0.0, 10.0));
         assert!(c.is_unconstrained());
+    }
+
+    #[test]
+    fn axis_constraints_leave_a_satisfying_range_bit_exact() {
+        // silx `normalize` only edits a bound that violates a constraint; a
+        // re-centred midpoint would turn (1.17e-38, 10) into (0, 10).
+        let tiny = 1.1754943508222875e-38;
+        assert_eq!(AxisConstraints::default().apply(tiny, 10.0), (tiny, 10.0));
+        let c = AxisConstraints {
+            min_pos: Some(-1.0e9),
+            ..AxisConstraints::default()
+        };
+        assert_eq!(c.apply(tiny, 10.0), (tiny, 10.0));
     }
 
     #[test]
@@ -1369,6 +2093,26 @@ mod tests {
     }
 
     #[test]
+    fn reset_zoom_and_zoom_back_honor_the_constraints() {
+        let mut plot = Plot::new(0);
+        plot.set_data_margins(DataMargins::default());
+        plot.limits = (-50.0, 50.0, -50.0, 50.0);
+        plot.push_limits();
+        plot.x_constraints.min_pos = Some(0.0);
+        plot.y_constraints.max_range = Some(4.0);
+
+        assert!(plot.zoom_back());
+        assert_eq!(plot.limits, (0.0, 100.0, -2.0, 2.0));
+
+        plot.reset_zoom_to_data_range(DataRange {
+            x: Some((-10.0, 10.0)),
+            y: Some((0.0, 10.0)),
+            y2: None,
+        });
+        assert_eq!(plot.limits, (0.0, 20.0, 3.0, 7.0));
+    }
+
+    #[test]
     fn axis_constraints_degenerate_span_is_passthrough() {
         let c = AxisConstraints {
             min_range: Some(1.0),
@@ -1379,9 +2123,12 @@ mod tests {
     }
 
     #[test]
-    fn transform_y2_is_none_without_y2_axis() {
+    fn right_axis_limits_exist_before_the_axis_is_drawn() {
+        // silx `PlotWidget.__init__` gives the right axis 0..100 up front;
+        // only an item on it makes the axis visible.
         let plot = Plot::new(0);
-        assert!(plot.transform_y2(area()).is_none());
+        assert_eq!(plot.y2, (0.0, 100.0));
+        assert!(!plot.has_right_axis());
     }
 
     #[test]
@@ -1399,19 +2146,25 @@ mod tests {
     }
 
     #[test]
+    fn a_new_plot_starts_at_silx_default_limits() {
+        // silx PlotWidget.__init__: setGraphXLimits(0, 100), setGraphYLimits(0, 100).
+        assert_eq!(Plot::new(0).limits, (0.0, 100.0, 0.0, 100.0));
+    }
+
+    #[test]
     fn limits_history_push_then_zoom_back_restores_previous() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 2.0));
+        plot.y2 = (0.0, 2.0);
         // Push the initial view, then change the view (as a zoom would).
         plot.push_limits();
         assert_eq!(plot.limits_history_len(), 1);
         plot.limits = (0.25, 0.75, 0.25, 0.75);
-        plot.y2 = Some((0.5, 1.5));
+        plot.y2 = (0.5, 1.5);
         // zoom_back restores the pushed view (limits AND y2) and pops the entry.
         assert!(plot.zoom_back());
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
-        assert_eq!(plot.y2, Some((0.0, 2.0)));
+        assert_eq!(plot.y2, (0.0, 2.0));
         assert_eq!(plot.limits_history_len(), 0);
     }
 
@@ -1503,9 +2256,9 @@ mod tests {
     fn transform_y2_shares_left_x_and_maps_its_own_y() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 100.0);
-        plot.y2 = Some((-1.0, 1.0));
+        plot.y2 = (-1.0, 1.0);
         let left = plot.transform(area());
-        let right = plot.transform_y2(area()).expect("y2 transform");
+        let right = plot.transform_y2(area());
 
         // X axis is shared exactly, so curves on both axes align in X.
         assert_eq!(left.x, right.x);
@@ -1515,6 +2268,40 @@ mod tests {
         let top = right.data_to_pixel(0.0, 1.0).y;
         assert!((bottom - area().bottom()).abs() <= 1e-3, "{bottom}");
         assert!((top - area().top()).abs() <= 1e-3, "{top}");
+    }
+
+    #[test]
+    fn transform_y2_follows_the_left_axis_inversion_and_scale() {
+        // silx GLPlotFrame shares one `isYAxisInverted` (:707, :752, :796) and
+        // BackendOpenGL.setYAxisScale (:1580-1589) sets both Y axes' scale.
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 1.0, 1000.0);
+        plot.y2 = (1.0, 1000.0);
+        plot.y_inverted = true;
+        let t = plot.transform_y2(area());
+        assert!(
+            (t.data_to_pixel(0.0, 1.0).y - area().top()).abs() < 1e-3,
+            "inverted"
+        );
+        plot.y_inverted = false;
+        plot.y_scale = Scale::Log10;
+        let t = plot.transform_y2(area());
+        let expected = area().bottom() + (area().top() - area().bottom()) / 3.0;
+        assert!(
+            (t.data_to_pixel(0.0, 10.0).y - expected).abs() < 1e-2,
+            "log"
+        );
+    }
+
+    #[test]
+    fn transform_extra_follows_the_left_axis_inversion() {
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 1.0);
+        plot.y_inverted = true;
+        let i = plot.add_extra_axis(AxisSide::Right);
+        plot.extra_axis_mut(i).unwrap().range = Some((-1.0, 1.0));
+        let t = plot.transform_extra(i, area()).expect("extra transform");
+        assert!((t.data_to_pixel(0.0, -1.0).y - area().top()).abs() < 1e-3);
     }
 
     #[test]
@@ -1532,8 +2319,9 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(true);
+        // The caller gives the fixed X axis as its own limits.
         plot.reset_zoom_to_data_range(DataRange {
-            x: Some((10.0, 20.0)),
+            x: Some((0.0, 1.0)),
             y: Some((-5.0, 5.0)),
             y2: None,
         });
@@ -1549,7 +2337,7 @@ mod tests {
         plot.set_y_autoscale(false);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((10.0, 20.0)),
-            y: Some((-5.0, 5.0)),
+            y: Some((0.0, 1.0)),
             y2: None,
         });
         // X refit, Y preserved.
@@ -1560,7 +2348,7 @@ mod tests {
     fn reset_zoom_with_all_autoscale_off_is_noop() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 2.0));
+        plot.y2 = (0.0, 2.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(false);
         plot.set_y2_autoscale(false);
@@ -1571,7 +2359,7 @@ mod tests {
         });
         // Nothing changes: every axis pinned.
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
-        assert_eq!(plot.y2, Some((0.0, 2.0)));
+        assert_eq!(plot.y2, (0.0, 2.0));
     }
 
     #[test]
@@ -1598,8 +2386,9 @@ mod tests {
         plot.limits = (3.0, 7.0, 2.0, 8.0);
         plot.reset_zoom_to_data_range(DataRange::default());
         assert_eq!(plot.limits, (1.0, 100.0, 1.0, 100.0));
-        // No right axis exists and no right data arrived: y2 stays absent.
-        assert_eq!(plot.y2, None);
+        // No right data: the right limits follow the left range
+        // (`_forceResetZoom` `yr = yl`).
+        assert_eq!(plot.y2, (1.0, 100.0));
     }
 
     #[test]
@@ -1609,14 +2398,14 @@ mod tests {
         // (PlotWidget.py:3330-3335). This is the y2-only-plot refit.
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 1.0));
+        plot.y2 = (0.0, 1.0);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((10.0, 20.0)),
             y: None,
             y2: Some((100.0, 200.0)),
         });
         assert_eq!(plot.limits, (10.0, 20.0, 100.0, 200.0));
-        assert_eq!(plot.y2, Some((100.0, 200.0)));
+        assert_eq!(plot.y2, (100.0, 200.0));
     }
 
     #[test]
@@ -1625,14 +2414,14 @@ mod tests {
         // (PlotWidget.py:3331-3332). Only applies when a right axis exists.
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((50.0, 60.0));
+        plot.y2 = (50.0, 60.0);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((10.0, 20.0)),
             y: Some((-5.0, 5.0)),
             y2: None,
         });
         assert_eq!(plot.limits, (10.0, 20.0, -5.0, 5.0));
-        assert_eq!(plot.y2, Some((-5.0, 5.0)));
+        assert_eq!(plot.y2, (-5.0, 5.0));
     }
 
     #[test]
@@ -1662,7 +2451,7 @@ mod tests {
         plot.set_y_autoscale(false);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((1.0, 1000.0)),
-            y: Some((-5.0, 5.0)),
+            y: Some((0.0, 1.0)),
             y2: None,
         });
         // X refit despite autoscale off (forced by log + nonpositive lower).
@@ -1673,11 +2462,17 @@ mod tests {
     }
 
     #[test]
-    fn grid_color_defaults_none_and_follows_foreground() {
+    fn grid_color_defaults_to_silx_grey() {
+        // silx PlotWidget `_gridColor = 0.7, 0.7, 0.7, 1.0`.
         let plot = Plot::new(0);
-        assert_eq!(plot.grid_color(), None);
+        assert_eq!(plot.grid_color(), Some(Color32::from_gray(179)));
+    }
+
+    #[test]
+    fn grid_color_none_follows_foreground() {
+        let mut plot = Plot::new(0);
+        plot.set_grid_color(None);
         let fg = Color32::from_rgb(200, 200, 200);
-        // No explicit grid color -> effective is the foreground.
         assert_eq!(plot.effective_grid_color(fg), fg);
     }
 
@@ -1695,8 +2490,8 @@ mod tests {
     #[test]
     fn set_grid_color_change_marks_full_dirty() {
         let mut plot = Plot::new(0);
-        // Setting to the same value (None) is a no-op for dirty.
-        plot.set_grid_color(None);
+        // Setting to the same value is a no-op for dirty.
+        plot.set_grid_color(plot.grid_color());
         assert_eq!(plot.dirty(), DirtyState::Clean);
         // A real change marks dirty (silx _foregroundColorsUpdated).
         plot.set_grid_color(Some(Color32::RED));
@@ -1858,19 +2653,22 @@ mod tests {
     fn zoom_enabled_axes_default_true_and_set_does_not_dirty() {
         let mut plot = Plot::new(0);
         // silx ZoomEnabledAxesMenu: all axes checked by default.
-        assert!(plot.zoom_x_enabled());
-        assert!(plot.zoom_y_enabled());
+        assert_eq!(plot.zoom_enabled_axes(), EnabledAxes::new(true, true, true));
 
         // setZoomEnabledAxes is a plain flag set (it only changes how a future
         // box zoom applies), so it must not mark the plot dirty.
-        plot.set_zoom_enabled_axes(true, false);
-        assert!(plot.zoom_x_enabled());
-        assert!(!plot.zoom_y_enabled());
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, true));
+        assert_eq!(
+            plot.zoom_enabled_axes(),
+            EnabledAxes::new(true, false, true)
+        );
         assert_eq!(plot.dirty(), DirtyState::Clean);
 
-        plot.set_zoom_enabled_axes(false, true);
-        assert!(!plot.zoom_x_enabled());
-        assert!(plot.zoom_y_enabled());
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, true, false));
+        assert_eq!(
+            plot.zoom_enabled_axes(),
+            EnabledAxes::new(false, true, false)
+        );
         assert_eq!(plot.dirty(), DirtyState::Clean);
     }
 
@@ -1882,9 +2680,9 @@ mod tests {
         plot.add_line(Line::new(0.0, 1.0));
         assert_eq!(plot.lines().len(), 2);
         // lines_mut allows in-place edits.
-        plot.lines_mut()[1].intercept = 2.0;
-        assert_eq!(plot.lines()[1].intercept, 2.0);
-        assert!(!plot.lines()[0].slope.is_finite());
+        plot.lines_mut()[1].set_intercept(2.0);
+        assert_eq!(plot.lines()[1].intercept(), 2.0);
+        assert!(!plot.lines()[0].slope().is_finite());
     }
 
     #[test]
@@ -1898,9 +2696,14 @@ mod tests {
     }
 
     #[test]
-    fn time_zone_defaults_utc_and_round_trips() {
+    fn time_zone_defaults_to_the_local_zone() {
+        let local = TimeZone::local().unwrap_or(TimeZone::Utc);
+        assert_eq!(Plot::new(0).x_time_zone(), local);
+    }
+
+    #[test]
+    fn time_zone_round_trips() {
         let mut plot = Plot::new(0);
-        assert_eq!(plot.x_time_zone(), TimeZone::Utc);
         let jst = TimeZone::FixedOffset {
             seconds_east: 32400,
         };
@@ -1993,18 +2796,36 @@ mod tests {
     }
 
     #[test]
+    fn data_margins_asinh_expand_in_asinh_space() {
+        // Expected values from silx `_addMargins("asinh", ...)`.
+        let (lo, hi) = DataMargins::expand_axis(-100.0, 100.0, 0.1, 0.2, Scale::Asinh);
+        assert!((lo - -288.5477707810609).abs() < 1e-9, "{lo}");
+        assert!((hi - 832.5820459107742).abs() < 1e-9, "{hi}");
+        let (lo, hi) = DataMargins::expand_axis(0.0, 1e6, 0.05, 0.05, Scale::Asinh);
+        assert!((lo - -0.7907550659979667).abs() < 1e-9, "{lo}");
+        assert!((hi - 2065625.0885502477).abs() < 1e-3, "{hi}");
+    }
+
+    #[test]
+    fn data_margins_log_expand_in_log_space() {
+        let (lo, hi) = DataMargins::expand_axis(1.0, 100.0, 0.1, 0.2, Scale::Log10);
+        assert!((lo - 0.6309573444801932).abs() < 1e-12, "{lo}");
+        assert!((hi - 251.18864315095797).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
     fn data_margins_log_skips_nonpositive_bound() {
         // Boundary: log axis with a non-positive lower bound -> margin skipped
         // (silx "Do not apply margins if limits < 0"), but the bound itself is
         // still the refit value.
-        let (lo, hi) = DataMargins::expand_axis(0.0, 100.0, 0.1, 0.1, true);
+        let (lo, hi) = DataMargins::expand_axis(0.0, 100.0, 0.1, 0.1, Scale::Log10);
         assert_eq!((lo, hi), (0.0, 100.0));
     }
 
     #[test]
-    fn data_margins_only_applied_to_refit_axes() {
-        // X autoscale off -> X keeps its range and gets NO margin even though a
-        // left margin is set; Y refit and margined.
+    fn data_margins_apply_to_a_fixed_axis_too() {
+        // silx `_resetZoom` ends in `setLimits(margins=True)` for every axis,
+        // so the fixed X (given as its own limits) is margined as well.
         let mut plot = Plot::new(0);
         plot.limits = (5.0, 6.0, 0.0, 0.0);
         plot.set_x_autoscale(false);
@@ -2013,20 +2834,13 @@ mod tests {
             y_min: 0.1,
             ..Default::default()
         });
-        plot.set_data_range(DataRange {
-            x: Some((0.0, 10.0)),
+        plot.reset_zoom_to_data_range(DataRange {
+            x: Some((5.0, 6.0)),
             y: Some((0.0, 10.0)),
             y2: None,
         });
-        plot.reset_zoom();
-        // X pinned, no margin applied.
-        assert_eq!((plot.limits.0, plot.limits.1), (5.0, 6.0));
-        // Y refit with 0.1 bottom margin: ymin = 0 - 0.1*10 = -1.
-        assert!(
-            (plot.limits.2 - (-1.0)).abs() < 1e-9,
-            "ymin={}",
-            plot.limits.2
-        );
+        assert!((plot.limits.0 - 4.5).abs() < 1e-9, "xmin={}", plot.limits.0);
+        assert!((plot.limits.2 + 1.0).abs() < 1e-9, "ymin={}", plot.limits.2);
     }
 
     #[test]
@@ -2054,18 +2868,44 @@ mod tests {
     fn reset_zoom_refits_y2_independently() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 1.0));
+        plot.y2 = (0.0, 1.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(false);
         plot.set_y2_autoscale(true);
         plot.reset_zoom_to_data_range(DataRange {
-            x: Some((10.0, 20.0)),
-            y: Some((-5.0, 5.0)),
+            x: Some((0.0, 1.0)),
+            y: Some((0.0, 1.0)),
             y2: Some((100.0, 200.0)),
         });
         // Only y2 refit.
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
-        assert_eq!(plot.y2, Some((100.0, 200.0)));
+        assert_eq!(plot.y2, (100.0, 200.0));
+    }
+
+    #[test]
+    fn keep_aspect_is_off_for_any_non_linear_axis() {
+        // silx BackendOpenGL.isKeepDataAspectRatio (line 1619): False when any
+        // axis scale is not linear, whatever the flag says.
+        for (xs, ys, on) in [
+            (Scale::Linear, Scale::Linear, true),
+            (Scale::Linear, Scale::Asinh, false),
+            (Scale::Asinh, Scale::Linear, false),
+            (Scale::Log10, Scale::Linear, false),
+        ] {
+            let mut plot = Plot::new(0);
+            plot.limits = (1.0, 10.0, 1.0, 10.0);
+            plot.keep_aspect = true;
+            plot.x_scale = xs;
+            plot.y_scale = ys;
+            assert_eq!(plot.keeps_data_aspect(), on, "{xs:?} {ys:?}");
+            plot.fit_aspect(area());
+            let t = plot.transform(area());
+            assert_eq!(
+                (t.x.min, t.x.max) != (1.0, 10.0) || (t.y.min, t.y.max) != (1.0, 10.0),
+                on,
+                "{xs:?} {ys:?}"
+            );
+        }
     }
 
     #[test]
@@ -2075,9 +2915,16 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.keep_aspect = true;
-        plot.y2 = Some((0.0, 5.0));
+        plot.y2 = (0.0, 5.0);
+        // Tall data: the Y dimension is kept, so X is the one expanded.
+        plot.set_data_range(DataRange {
+            x: Some((0.0, 1.0)),
+            y: Some((0.0, 100.0)),
+            y2: None,
+        });
+        plot.fit_aspect(area());
         let left = plot.transform(area());
-        let right = plot.transform_y2(area()).expect("y2 transform");
+        let right = plot.transform_y2(area());
         assert_eq!(left.x, right.x);
         // Sanity: the lock actually widened X beyond the raw [0, 10].
         assert!(left.x.min < 0.0 && left.x.max > 10.0, "{:?}", left.x);
@@ -2196,7 +3043,9 @@ mod tests {
     #[test]
     fn set_current_roi_highlights_exactly_one() {
         let mut plot = Plot::new(0);
-        plot.rois = (0..3).map(point_roi).collect();
+        for i in 0..3 {
+            plot.add_roi(point_roi(i));
+        }
 
         plot.set_current_roi(Some(1));
         assert_eq!(plot.current_roi(), Some(1));
@@ -2218,7 +3067,7 @@ mod tests {
     #[test]
     fn set_current_roi_out_of_range_clears_selection() {
         let mut plot = Plot::new(0);
-        plot.rois = vec![point_roi(0)];
+        plot.add_roi(point_roi(0));
         plot.set_current_roi(Some(1));
         assert_eq!(plot.current_roi(), None);
         assert!(!plot.rois[0].selected);
@@ -2227,7 +3076,9 @@ mod tests {
     #[test]
     fn remove_roi_adjusts_current_index() {
         let mut plot = Plot::new(0);
-        plot.rois = (0..3).map(point_roi).collect();
+        for i in 0..3 {
+            plot.add_roi(point_roi(i));
+        }
 
         // Current after the removed index shifts down by one.
         plot.set_current_roi(Some(2));
@@ -2242,7 +3093,9 @@ mod tests {
         assert!(plot.rois.iter().all(|r| !r.selected));
 
         // Current before the removed index is unaffected.
-        plot.rois = (0..3).map(point_roi).collect();
+        for i in 0..3 {
+            plot.add_roi(point_roi(i));
+        }
         plot.set_current_roi(Some(0));
         plot.remove_roi(2);
         assert_eq!(plot.current_roi(), Some(0));
@@ -2252,46 +3105,27 @@ mod tests {
     #[test]
     fn clear_rois_resets_current() {
         let mut plot = Plot::new(0);
-        plot.rois = (0..3).map(point_roi).collect();
+        for i in 0..3 {
+            plot.add_roi(point_roi(i));
+        }
         plot.set_current_roi(Some(1));
         plot.clear_rois();
         assert_eq!(plot.current_roi(), None);
         assert!(plot.rois.is_empty());
     }
 
+    /// silx sorts the base layer by z first: a z=0 shape added after a z=1
+    /// curve still draws under it, but after an equal-z image added before it.
     #[test]
-    fn needs_gutter_defaults_false_without_label_or_reserve() {
-        let plot = Plot::new(0);
-        assert!(!plot.needs_title_gutter());
-        assert!(!plot.needs_x_label_gutter());
-        assert!(!plot.needs_y_label_gutter());
-    }
-
-    #[test]
-    fn needs_gutter_true_when_label_present() {
+    fn base_draw_list_sorts_by_z_then_insertion() {
         let mut plot = Plot::new(0);
-        plot.title = Some("T".into());
-        plot.x_label = Some("X".into());
-        plot.y_label = Some("Y".into());
-        assert!(plot.needs_title_gutter());
-        assert!(plot.needs_x_label_gutter());
-        assert!(plot.needs_y_label_gutter());
-    }
-
-    #[test]
-    fn needs_gutter_true_when_reserve_flag_set_without_label() {
-        // The ImageView-profile path: labels cleared (no text drawn), gutter
-        // still reserved so the data area aligns with the reference plot.
-        let mut plot = Plot::new(0);
-        assert!(plot.title.is_none() && plot.x_label.is_none() && plot.y_label.is_none());
-        plot.reserve_title_gutter = true;
-        plot.reserve_x_label_gutter = true;
-        plot.reserve_y_label_gutter = true;
-        assert!(plot.needs_title_gutter());
-        assert!(plot.needs_x_label_gutter());
-        assert!(plot.needs_y_label_gutter());
-        // Reservation must not synthesise label text.
-        assert!(plot.displayed_x_label().is_none());
-        assert!(plot.displayed_y_label().is_none());
+        let image = plot.next_draw_seq();
+        let curve = plot.next_draw_seq().with_z(1.0);
+        plot.gpu_stack = vec![image, curve];
+        plot.add_shape(Shape::rectangle(0.0, 0.0, 1.0, 1.0).with_overlay(false));
+        assert_eq!(
+            plot.base_draw_list(),
+            vec![BaseEntry::Gpu(0), BaseEntry::Shape(0), BaseEntry::Gpu(1)]
+        );
     }
 }

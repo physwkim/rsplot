@@ -237,7 +237,7 @@ the LUT in place keeping the value range), value range, autoscale-over-the-volum
 `ColorBarWidget` driven by the cut-plane colormap; silx's `plot3d` package ships
 **no** colorbar of its own (verified — nothing matches `colorbar` under
 `gui/plot3d/`), so this is a rsplot convenience, not silx parity, and is labelled
-as such. Verified through an AccessKit harness (`tests/scalar_field_properties_render.rs`):
+as such. Verified through an AccessKit harness (`tests/it/scalar_field_properties_render.rs`):
 the Visible checkbox shows the cut plane, Autoscale fits `[5,10] → [0,1]`, and Add
 appends an iso-surface at the data-range midpoint. **Deferred (documented):** silx's
 generic `plot3d._model` (`core.py`/`items.py`/`model.py` — a `QAbstractItemModel`
@@ -270,9 +270,9 @@ the color/depth views as parameters, so the on-screen `prepare` path and the
 snapshot path share one draw sequence (the snapshot is pixel-for-pixel the
 rendered scene); the persistent blit target stays `TEXTURE_BINDING`-only and the
 snapshot uses its own copyable target. Verified by headless readback
-(`tests/scene_window_render.rs`: the iso-surface renders through the composed
+(`tests/it/scene_window_render.rs`: the iso-surface renders through the composed
 window, the View toolbar + properties controls are present, and the Properties
-toggle hides the panel; `tests/scene_snapshot_render.rs`: a snapshot captures the
+toggle hides the panel; `tests/it/scene_snapshot_render.rs`: a snapshot captures the
 iso colour and encodes to a valid PNG, and a non-square size returns a
 `width*height*4` buffer). **N/A (Qt chrome):** the `QFileDialog` save/print
 dialogs, clipboard copy, and the `VideoAction` PNG-serie/MNG export are Qt-shell
@@ -287,7 +287,7 @@ the existing `CameraFace`); `SceneWidget::rotate_scene(angle_degrees)` ports
 the caller animates. `viewpoint_menu` (`widget::scene_widget`) ports
 `tools.ViewpointTools.ViewpointToolButton` — a "View" drop-down whose items invoke
 the presets, verified end-to-end through an AccessKit harness click
-(`tests/scene_viewpoint_render.rs`). **Relocated (now delivered):**
+(`tests/it/scene_viewpoint_render.rs`). **Relocated (now delivered):**
 `tools.PositionInfoWidget` is built entirely on `SceneWidget.pickItems(x, y, …)`
 — 3D scene picking — so it could not ship in P3.1 without that picker. Picking is
 CPU ray-geometry (not GPU readback, as the earlier notes wrongly framed it) and is
@@ -339,7 +339,7 @@ the world `position`, `ndc_depth`, and `kind` (`Surface` or `Point { index }`).
 accessors, so the widget never reaches into vertex structs. Covers every
 triangle item (mesh / iso-surface / box / cylinder / hexagon) and every point
 item (scatter / height-map) — the work the P1.x/P2.x notes called "`_pickFull`
-deferred". Verified render-free (`tests/scene_pick.rs`).
+deferred". Verified render-free (`tests/it/scene_pick.rs`).
 
 PK3 notes: `ScalarField3D::value_at(world) -> Option<f32>` samples the field at a
 world position (box test, then the voxel-centre sampler used by the cut plane,
@@ -370,8 +370,8 @@ pixel indices for `ImageData3D`, marching-cubes bin for iso-surfaces. rsplot's
 pick returns world position + field value + point index, which is exactly what the
 `PositionInfoWidget` consumes; the richer per-item index payloads are a later
 enhancement, not a separate "GPU picking" effort. Verified
-`tests/scalar_field_pick.rs` (cut-plane hit + value, and the empty-pick case) and
-the `Data: -` readout assertion in `tests/scene_window_render.rs`.
+`tests/it/scalar_field_pick.rs` (cut-plane hit + value, and the empty-pick case) and
+the `Data: -` readout assertion in `tests/it/scene_window_render.rs`.
 
 ## Verification
 

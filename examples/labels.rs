@@ -43,7 +43,9 @@ impl LabelsApp {
         plot.x_label = Some("t  [rad]".to_owned());
         plot.y_label = Some("amplitude".to_owned());
         // Warm foreground for the frame/ticks/labels.
-        plot.foreground = Some(Color32::from_rgb(230, 210, 180));
+        plot.foreground = Color32::from_rgb(230, 210, 180);
+        plot.background = Color32::from_gray(27);
+        plot.data_background = Color32::from_gray(27);
 
         Self { plot }
     }

@@ -111,9 +111,7 @@ fn build_colors(
     values
         .iter()
         .map(|&v| {
-            let t = colormap.normalize(v);
-            let idx = (t * 255.0).clamp(0.0, 255.0) as usize;
-            let [r, g, b, _] = colormap.lut[idx];
+            let [r, g, b, _] = colormap.color_at(v);
             let a = if v >= lo && v <= hi {
                 alpha
             } else {
@@ -196,6 +194,10 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(ScatterMaskApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(ScatterMaskApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }
