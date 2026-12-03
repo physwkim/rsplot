@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use epics_pva_rs::FieldDesc;
 use epics_pva_rs::nt::nd_array::{
-    NdAlarm, NdArrayBuffer, NdCodec, NdDimension, NdTimeStamp, NtNdArray, nt_nd_array_desc,
-    nt_nd_array_value,
+    NdAlarm, NdArrayBuffer, NdCodec, NdDimension, NdDisplay, NdTimeStamp, NtNdArray,
+    nt_nd_array_desc, nt_nd_array_value,
 };
 use epics_pva_rs::nt::{NTEnum, NTScalar, NTTable};
 use epics_pva_rs::pvdata::ScalarType;
@@ -41,6 +41,8 @@ fn nd_array(buffer: NdArrayBuffer, codec: &str) -> NtNdArray {
         data_time_stamp: NdTimeStamp::default(),
         alarm: NdAlarm::default(),
         time_stamp: NdTimeStamp::default(),
+        descriptor: String::new(),
+        display: NdDisplay::default(),
         attribute: Vec::new(),
     }
 }
@@ -311,7 +313,7 @@ fn pva_ntndarray_ubyte_image_lands_as_bytes() {
             source,
             "rsdm:test:pva:img",
             nt_nd_array_desc(),
-            nt_nd_array_value(&nd_array(NdArrayBuffer::UByte(vec![1, 2, 3, 4]), "")),
+            nt_nd_array_value(&nd_array(NdArrayBuffer::UByte(vec![1, 2, 3, 4].into()), "")),
         );
     });
 
@@ -340,7 +342,7 @@ fn pva_compressed_ntndarray_decodes_lz4_end_to_end() {
     // (pva_codec.py:36-38) and the image lands as `Bytes`.
     let img: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
     let compressed = lz4_flex::block::compress(&img);
-    let mut array = nd_array(NdArrayBuffer::UByte(compressed), "lz4");
+    let mut array = nd_array(NdArrayBuffer::UByte(compressed.into()), "lz4");
     array.uncompressed_size = img.len() as i64;
     let (engine, _server, _server_rt) = pva_engine(|source| {
         add_pv(
@@ -376,7 +378,7 @@ fn pva_undecodable_compressed_ntndarray_connects_without_a_value() {
             source,
             "rsdm:test:pva:imgbad",
             nt_nd_array_desc(),
-            nt_nd_array_value(&nd_array(NdArrayBuffer::UByte(vec![9, 9]), "blosc")),
+            nt_nd_array_value(&nd_array(NdArrayBuffer::UByte(vec![9, 9].into()), "blosc")),
         );
     });
 

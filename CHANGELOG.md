@@ -18,6 +18,9 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
   order, with the buttons silx does not show in a trailing `…` menu.
   `PlotWidget::set_toolbar_compact` / `toolbar_compact` are removed; the full
   silx row is always drawn.
+- **rsdm**: built on epics-rs 0.36. The CA control-metadata read takes
+  pyepics' 5 s `get_ctrlvars` timeout, since epics-ca-rs no longer reads
+  without a bound.
 
 ## [0.6.1] - 2026-10-18
 
