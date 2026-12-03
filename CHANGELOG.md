@@ -13,6 +13,17 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ### Changed
 
+- **rsplot**: the plot widgets and tool dialogs match silx's OpenGL backend
+  drawn in the same Qt font. Of the 22 scenes compared pixel for pixel, all
+  differ by 1.5% of pixels or less except colormap_dialog (12.2%, the NaN
+  colour row rsplot keeps), fit_config_background (4.6%) and median_filter
+  (3.1%). The 3D windows were not compared.
+- **rsplot**: `PlotWidget::add_scatter`, `add_scatter_with_legend` and
+  `add_scatter_with_symbol` take values and colour them through the item
+  colormap, as silx `addScatter`; `add_scatter_values` is removed.
+  Single-colour markers are `CurveSpec::markers`.
+- **rsplot**: `PlotWidget::show_legend` is removed; the curve legend list is
+  `LegendSelector`.
 - **rsplot**: every widget's `show_toolbar` is built from the silx toolbars of
   `widget/toolbars.rs` (interactive mode, curve/image/scatter, output) in silx
   order, with the buttons silx does not show in a trailing `…` menu.
@@ -21,6 +32,11 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 - **rsdm**: built on epics-rs 0.36. The CA control-metadata read takes
   pyepics' 5 s `get_ctrlvars` timeout, since epics-ca-rs no longer reads
   without a bound.
+
+### Fixed
+
+- **rsdm**: `TimePlot` scrolls its X window to now before a redraw, so the Y
+  fit covers the data in view.
 
 ## [0.6.1] - 2026-10-18
 
