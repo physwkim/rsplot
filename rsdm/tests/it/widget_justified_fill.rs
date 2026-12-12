@@ -177,6 +177,7 @@ fn pixel_probe(
 /// The bounding-box size of the near-white pixels (the dashed disconnect
 /// border, pure `Color32::WHITE`; default text at gray ~140 stays below the
 /// threshold) in a [`PROBE_SIZE`]-wide probe image. `(0, 0)` when none.
+#[cfg(feature = "ca")]
 fn white_bbox(raw: &[u8]) -> (u32, u32) {
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
     for (i, px) in raw.as_chunks::<4>().0.iter().enumerate() {
@@ -317,6 +318,7 @@ fn justified_enum_combo_box_fills_the_available_rect() {
 /// (the label's own response/count can't be used: justification expands the
 /// outer allocation even when the face hugs its galley).
 #[test]
+#[cfg(feature = "ca")]
 fn justified_label_fills_the_available_rect() {
     let engine = Engine::new();
     let mut filled = RsdmLabel::new(&engine, "ca://rsdm:jf:l1").expect("connect");
