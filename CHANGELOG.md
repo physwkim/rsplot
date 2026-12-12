@@ -11,6 +11,11 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+### Changed
+
+- **rsdm**: built on epics-rs 0.38. None of the epics-rs 0.37 or 0.38
+  breaking changes reach rsdm, so its API is unchanged.
+
 ## [0.7.0] - 2026-12-03
 
 ### Changed
