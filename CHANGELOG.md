@@ -11,6 +11,8 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-13
+
 ### Changed
 
 - **rsdm**: built on epics-rs 0.38. None of the epics-rs 0.37 or 0.38
@@ -656,7 +658,8 @@ instead of Qt `.ui` XML.
 - rsplot is now the root of a three-crate workspace; `rsdm` reaches egui/wgpu
   through `rsplot::egui` to keep a single egui/wgpu in the tree.
 
-[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/physwkim/rsplot/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/physwkim/rsplot/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/physwkim/rsplot/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/physwkim/rsplot/compare/v0.5.6...v0.6.0
