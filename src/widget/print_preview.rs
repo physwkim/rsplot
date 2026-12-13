@@ -601,11 +601,11 @@ fn system_clipboard_has_text() -> bool {
     }
 }
 
-/// wasm32 has no clipboard backend to ask: left to the paste itself, as for any
-/// clipboard that cannot be asked.
+/// eframe's web backend drops the `RequestPaste` the Paste entry sends, so it
+/// stays disabled there; Ctrl+V still arrives as the browser's paste event.
 #[cfg(target_arch = "wasm32")]
 fn system_clipboard_has_text() -> bool {
-    true
+    false
 }
 
 /// The `TextEdit` of the text being edited in the page `ui`.
