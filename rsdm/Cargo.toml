@@ -21,8 +21,6 @@ readme = "README.md"
 # them); `calc` is also default-on (pure-Rust evalexpr, no network). `loc://`/
 # `fake://` are always compiled, so `--no-default-features` gives the headless,
 # dependency-light core.
-# wasm32 needs `default-features = false`: `ca`, `pva` and `calc` (through
-# epics-base-rs) pull socket crates that do not build there.
 default = ["ca", "pva", "calc"]
 # Channel Access backend (`ca://`). Pulls epics-ca-rs (client + in-process
 # CaServer for tests) and epics-base-rs (the `Snapshot`/`DbrClass`/`EpicsValue`
@@ -60,7 +58,13 @@ rsplot = { path = "..", version = "0.8.0" }
 # Async runtime for the data engine. The connection tasks live on a tokio
 # runtime the `Engine` owns; widgets read shared state on the GUI thread. `net`
 # is enabled so `enable_all()` (and the EPICS backends, later) work.
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "sync",
+    "time",
+    "macros",
+    "net",
+] }
 # CancellationToken — fired when the last Channel for a connection drops, to
 # stop that connection's task deterministically.
 tokio-util = "0.7"
@@ -124,9 +128,6 @@ log = "0.4"
 # reaches only the CLIPBOARD selection, so the copy plugin sets PRIMARY
 # directly. Text-only (no `image-data`); eframe already carries arboard via
 # egui-winit, so a full build gains no new crate.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "net"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.6", default-features = false }
 

@@ -74,9 +74,7 @@ pub struct Engine {
 impl Engine {
     /// Create an engine with its own 2-worker tokio runtime and the always-on
     /// plugins registered (`loc://`). Must not be called from within a tokio
-    /// runtime. Absent on wasm32, which has no threads: use
-    /// [`Engine::with_handle`].
-    #[cfg(not(target_arch = "wasm32"))]
+    /// runtime.
     pub fn new() -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -264,7 +262,6 @@ impl Engine {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Default for Engine {
     fn default() -> Self {
         Self::new()
