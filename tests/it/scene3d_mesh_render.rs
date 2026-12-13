@@ -86,6 +86,7 @@ fn scene3d_mesh_is_shaded_by_its_normal() {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

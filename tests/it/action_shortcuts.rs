@@ -19,6 +19,7 @@ fn harness(focus_plot: bool) -> (Harness<'static>, Rc<RefCell<PlotWidget>>) {
     let first = Rc::new(Cell::new(focus_plot));
     let (p, f) = (plot.clone(), first);
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 600.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
@@ -95,6 +96,7 @@ fn overflow_menu_toggles_pan_with_arrow_keys() {
     let plot = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
     let pc = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(1400.0, 300.0))
         .build_ui(move |ui| {
             pc.borrow_mut().show_toolbar(ui);

@@ -329,7 +329,7 @@ fn bound_field(
     value: f64,
     width: f32,
 ) -> (Option<f64>, egui::Response) {
-    let id = ui.id().with(("cmap_bound_field", bound as u8));
+    let id = ui.scope_id().with(("cmap_bound_field", bound as u8));
     // Only a text the user edited is kept, and only it is read back: the shown
     // one is rounded (silx `__textWasEdited`).
     let edit = ui.data(|d| d.get_temp::<String>(id));
@@ -390,13 +390,12 @@ fn bound_toggle(
     let response = ui
         .interact(
             slot,
-            ui.id().with(("cmap_bound_toggle", bound as u8)),
+            ui.scope_id().with(("cmap_bound_toggle", bound as u8)),
             egui::Sense::click(),
         )
         .on_hover_text("Toggle auto scale");
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Toggle auto scale")
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Toggle auto scale"));
     icons::paint_icon(
         ui,
         egui::Rect::from_min_size(slot.min + egui::vec2(3.0, 1.0), egui::vec2(ICON, ICON)),
@@ -482,7 +481,7 @@ impl Default for ColormapDialog {
             active: false,
             nan_picker: Default::default(),
             win: crate::widget::detached::DetachedWindow::new(
-                egui::Id::new("colormap_dialog"),
+                egui::Id::unique("colormap_dialog"),
                 egui::vec2(352.0, 499.0),
             ),
             open: false,
@@ -516,7 +515,7 @@ impl ColormapDialog {
     pub(crate) fn for_plot(plot: crate::core::plot::PlotId) -> Self {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
-                egui::Id::new(("colormap_dialog", plot)),
+                egui::Id::unique(("colormap_dialog", plot)),
                 egui::vec2(352.0, 499.0),
             ),
             ..Self::default()
@@ -1307,7 +1306,7 @@ impl ColormapDialog {
                     );
                     ui.interact(
                         cell,
-                        ui.id().with("autoscale_mode_tip"),
+                        ui.scope_id().with("autoscale_mode_tip"),
                         egui::Sense::hover(),
                     )
                     .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
@@ -1427,7 +1426,7 @@ impl ColormapDialog {
                         egui::Sense::hover(),
                     );
                     response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Fixed scale on:")
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, "Fixed scale on:")
                     });
                     let shift = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
                     ui.painter()
@@ -2196,6 +2195,7 @@ mod tests {
             let d = dialog.clone();
             let mut cmap = Colormap::autoscale(ColormapName::Gray);
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(500.0, 700.0))
                 .build_ui(move |ui| {
                     d.borrow_mut()
@@ -2775,6 +2775,7 @@ mod tests {
         let mut cmap = Colormap::autoscale(ColormapName::Gray);
         cmap.set_editable(editable);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 700.0))
             .build_ui(move |ui| {
                 let source = ColormapSource {
@@ -3160,6 +3161,7 @@ mod tests {
         let pixels = [1.0, 2.0, 3.0, 4.0];
         let (c, d) = (cmap.clone(), dialog.clone());
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 700.0))
             .build_ui(move |ui| {
                 let source = ColormapSource {
@@ -3187,7 +3189,9 @@ mod tests {
         pixels: &'static [f64],
     ) -> egui_kittest::Harness<'static> {
         dialog_harness_in(
-            egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 700.0)),
+            egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .with_size(egui::vec2(500.0, 700.0)),
             dialog,
             pixels,
         )
@@ -3295,7 +3299,9 @@ mod tests {
                 _ => None,
             })
             .expect("the typed text");
-        assert_eq!(x - left, 29.0);
+        // The text is on whole pixels; the frame's are where its fractional
+        // left edge rounds.
+        assert_eq!(x - left.round(), 29.0);
     }
 
     #[test]
@@ -3396,6 +3402,7 @@ mod tests {
         crate::install(&rs);
         let mut h = dialog_harness_in(
             egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(500.0, 700.0))
                 .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs)),
             &dialog,
@@ -3561,6 +3568,7 @@ mod tests {
         )));
         let (d, c) = (dialog.clone(), cmap.clone());
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 700.0))
             .build_ui(move |ui| {
                 ui.allocate_space(ui.available_size());
@@ -3602,6 +3610,7 @@ mod tests {
         dialog.borrow_mut().open = true;
         let (d, m) = (dialog.clone(), modal.clone());
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 700.0))
             .build_ui(move |ui| {
                 ui.allocate_space(ui.available_size());
@@ -3609,7 +3618,7 @@ mod tests {
                 d.borrow_mut()
                     .show_colormap(ui.ctx(), &mut cmap, &ColormapSource::default());
                 if let Some(modal) = m.borrow().as_ref() {
-                    let id = egui::Id::new("modal");
+                    let id = egui::Id::unique("modal");
                     let size = egui::vec2(100.0, 80.0);
                     crate::widget::detached::show_modal_detached(
                         ui.ctx(),
@@ -3692,6 +3701,7 @@ mod tests {
         dialog.borrow_mut().open = true;
         let mut cmap = locked.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 700.0))
             .build_ui(move |ui| {
                 let source = ColormapSource {
@@ -3847,6 +3857,7 @@ mod tests {
             dialog.borrow_mut().open = true;
             let mut cmap = Colormap::autoscale(ColormapName::Gray);
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(500.0, 700.0))
                 .build_ui(move |ui| {
                     let source = ColormapSource {

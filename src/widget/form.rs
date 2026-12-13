@@ -49,7 +49,7 @@ fn caption_row<R>(
     valign: Align,
     add_field: impl FnOnce(&mut Ui, egui::Id) -> R,
 ) -> R {
-    let id = ui.id().with(("form_caption", caption));
+    let id = ui.scope_id().with(("form_caption", caption));
     ui.horizontal(|ui| {
         let font = body_text_font(ui);
         let galley = ui.painter().layout_no_wrap(
@@ -65,8 +65,7 @@ fn caption_row<R>(
         let cell = Rect::from_min_size(origin, egui::vec2(cell_width, height));
         let response = ui.interact(cell, id, egui::Sense::hover());
         let enabled = ui.is_enabled();
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, caption));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, enabled, caption));
         let top = match valign {
             Align::Min => cell.top() + crate::widget::qt_font_metrics::galley_shift(ui, &font),
             _ => cell.center().y - galley.size().y / 2.0,
@@ -381,7 +380,7 @@ fn text_edit(
             .font(font)
             .interactive(spec.editable)
             .frame(frame)
-            .horizontal_align(spec.align)
+            .align(egui::Align2([spec.align, egui::Align::TOP]))
             .return_key(return_key)
             .desired_width(f32::INFINITY)
             .min_size(egui::vec2(0.0, size.y)),
@@ -1509,7 +1508,7 @@ pub(crate) fn keyboard_focus(ui: &Ui, response: &egui::Response) -> bool {
 /// (`Qt::TabFocusReason`, `Qt::BacktabFocusReason`): egui moves it on the
 /// pass of a Tab, and on the next for a Backtab (memory/mod.rs:660-670).
 fn tab_focused(ui: &Ui, response: &egui::Response) -> bool {
-    let id = egui::Id::new("form::tab_pass");
+    let id = egui::Id::unique("form::tab_pass");
     let pass = ui.ctx().cumulative_pass_nr();
     if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
         ui.data_mut(|d| d.insert_temp(id, pass));
@@ -1696,7 +1695,7 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                 // Placed on the column rather than laid out, so the
                 // digits never widen the box.
                 let r = ui.interact(rect, arrows.with(i), egui::Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 // A press on the button focuses the box
                 // (`Qt::WheelFocus` holds `ClickFocus`,
                 // qabstractspinbox.cpp:1568), which egui's line edit
@@ -2070,7 +2069,7 @@ fn group_box_check_title(
         response.mark_changed();
     }
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, title)
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *checked, title)
     });
     // `d->hover || d->overCheckBox`: a held Space sinks it only under the pointer.
     let sunken = (response.is_pointer_button_down_on() && pressed_on_title
@@ -2712,12 +2711,13 @@ mod tests {
         let rects = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = rects.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 90.0))
             .with_pixels_per_point(1.0)
             .renderer(WgpuTestRenderer::from_render_state(rs))
             .build_ui_state(
                 move |ui, current: &mut usize| {
-                    let id = ui.id().with("tabs");
+                    let id = ui.scope_id().with("tabs");
                     tab_widget(ui, id, &["Copies", "Options"], current, |ui, _| {
                         ui.label("page");
                     });
@@ -3006,6 +3006,7 @@ mod tests {
         let seen = std::rc::Rc::new(std::cell::Cell::new([Rect::NOTHING; 2]));
         let out = seen.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 90.0))
             .with_pixels_per_point(1.0)
             .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -3013,7 +3014,7 @@ mod tests {
                 let left = ui.min_rect().left();
                 let mut contents = Rect::NOTHING;
                 let mut current = 0;
-                let id = ui.id().with("tabs");
+                let id = ui.scope_id().with("tabs");
                 tab_widget(ui, id, &["Copies"], &mut current, |ui, _| {
                     ui.set_width(ui.available_width());
                     ui.allocate_space(egui::vec2(10.0, 10.0));
@@ -3115,7 +3116,7 @@ mod tests {
                         range: 0..=100u8,
                         decimals: None,
                         step: |v: u8, up| if up { v + 1 } else { v - 1 },
-                        caption: egui::Id::new("cap"),
+                        caption: egui::Id::unique("cap"),
                         tooltip: "t",
                         up_label: "up",
                         down_label: "down",
@@ -3146,6 +3147,7 @@ mod tests {
         let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
         let o = out.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 60.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -3157,7 +3159,7 @@ mod tests {
                     range: 1..=1000u16,
                     decimals: None,
                     step: |v: u16, up| if up { v + 1 } else { v - 1 },
-                    caption: egui::Id::new("cap"),
+                    caption: egui::Id::unique("cap"),
                     tooltip: "Line width in pixels",
                     up_label: "up",
                     down_label: "down",
@@ -3463,6 +3465,7 @@ mod tests {
             let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
             let o = out.clone();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(140.0, 60.0))
                 .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                     crate::test_util::render_state(),
@@ -3472,7 +3475,7 @@ mod tests {
                         .set_visuals(crate::widget::palette::fusion_visuals());
                     ui.set_width(100.0);
                     let mut text = "10".to_owned();
-                    let id = egui::Id::new("edit");
+                    let id = egui::Id::unique("edit");
                     o.set(line_edit_with(ui, id, &mut text, LineEditSpec::FLOAT_EDIT).rect);
                 });
             with_noto(&h.ctx);
@@ -3516,6 +3519,7 @@ mod tests {
         let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
         let o = out.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(160.0, 40.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -3525,7 +3529,7 @@ mod tests {
                     .set_visuals(crate::widget::palette::fusion_visuals());
                 let mut text = "12".to_owned();
                 let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-                o.set(line_edit_with(ui, egui::Id::new("edit"), &mut text, spec).rect);
+                o.set(line_edit_with(ui, egui::Id::unique("edit"), &mut text, spec).rect);
             });
         with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
@@ -3548,7 +3552,7 @@ mod tests {
     #[test]
     fn a_framed_line_edit_outlines_its_focus() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("edit");
+        let id = egui::Id::unique("edit");
         for focus in [false, true] {
             if focus {
                 ctx.memory_mut(|m| m.request_focus(id));
@@ -3612,7 +3616,7 @@ mod tests {
                             editable: true,
                         };
                         let mut text = "1,000".to_owned();
-                        let id = egui::Id::new(("edit", i));
+                        let id = egui::Id::unique(("edit", i));
                         rects.push(line_edit_with(ui, id, &mut text, spec).rect);
                     }
                 });
@@ -3646,6 +3650,7 @@ mod tests {
     #[test]
     fn the_wheel_steps_every_spin_box() {
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 60.0))
             .build_ui_state(
                 |ui, value: &mut u8| {
@@ -3653,7 +3658,7 @@ mod tests {
                         range: 0..=30u8,
                         decimals: None,
                         step: |v: u8, up| if up { v + 2 } else { v - 2 },
-                        caption: egui::Id::new("cap"),
+                        caption: egui::Id::unique("cap"),
                         tooltip: "",
                         up_label: "up",
                         down_label: "down",
@@ -3675,6 +3680,7 @@ mod tests {
                 phase: egui::TouchPhase::Move,
                 delta: egui::vec2(0.0, y),
                 modifiers,
+                source: egui::MouseWheelSource::Wheel,
             });
             h.run();
             *h.state()
@@ -3690,6 +3696,7 @@ mod tests {
     /// `Elsewhere` button to take its focus.
     fn spin_harness() -> egui_kittest::Harness<'static, u8> {
         egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 80.0))
             .build_ui_state(
                 |ui, value: &mut u8| {
@@ -3801,6 +3808,7 @@ mod tests {
         start: i32,
     ) -> egui_kittest::Harness<'static, (i32, usize)> {
         egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 80.0))
             .build_ui_state(
                 move |ui, (value, changes): &mut (i32, usize)| {
@@ -3915,6 +3923,7 @@ mod tests {
     fn a_double_spin_box_rounds_its_range_and_value_to_its_decimals() {
         use egui::Key;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 80.0))
             .build_ui_state(
                 |ui, value: &mut f32| {
@@ -3982,6 +3991,7 @@ mod tests {
         let hint = std::rc::Rc::new(std::cell::Cell::new(egui::Vec2::ZERO));
         let hint_in = hint.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 200.0))
             .build_ui(move |ui| {
                 let pitch = &pitch_in;
@@ -3989,7 +3999,7 @@ mod tests {
                     range: 0.01..=100.0f64,
                     decimals: Some(4),
                     step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
-                    caption: egui::Id::new("cap"),
+                    caption: egui::Id::unique("cap"),
                     tooltip: "t",
                     up_label: "up",
                     down_label: "down",
@@ -4024,13 +4034,14 @@ mod tests {
         let widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let w = widths.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 400.0))
             .build_ui(move |ui| {
                 let spec = |range| SpinSpec {
                     range,
                     decimals: None,
                     step: |v: i32, up| if up { v + 1 } else { v - 1 },
-                    caption: egui::Id::new("cap"),
+                    caption: egui::Id::unique("cap"),
                     tooltip: "t",
                     up_label: "up",
                     down_label: "down",
@@ -4265,11 +4276,12 @@ mod tests {
     /// button to take its focus.
     fn field_harness(value: &str) -> egui_kittest::Harness<'static, Field> {
         egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 80.0))
             .build_ui_state(
                 |ui, field: &mut Field| {
                     ui.set_width(120.0);
-                    let id = egui::Id::new("field");
+                    let id = egui::Id::unique("field");
                     let spec = LineEditSpec::FLOAT_EDIT;
                     let validator = DoubleValidator::UNBOUNDED;
                     let (response, ended) =
@@ -4400,10 +4412,11 @@ mod tests {
     #[test]
     fn a_kept_text_gives_way_to_a_new_model_text() {
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 80.0))
             .build_ui_state(
                 |ui, value: &mut f64| {
-                    let id = egui::Id::new("field");
+                    let id = egui::Id::unique("field");
                     float_edit(
                         ui,
                         id,
@@ -4435,7 +4448,7 @@ mod tests {
     #[test]
     fn a_float_field_reads_its_text() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("field");
+        let id = egui::Id::unique("field");
         assert_eq!(float_field_value(&ctx, id, 1234567.0), 1234570.0);
         let kept = Editing {
             text: "-".into(),
@@ -4536,6 +4549,7 @@ mod tests {
     /// title's changed responses.
     fn checkable_harness(checked: bool) -> egui_kittest::Harness<'static, (bool, usize)> {
         egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 120.0))
             .build_ui_state(
                 |ui, (checked, changes): &mut (bool, usize)| {
@@ -4644,6 +4658,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         for (backdrop, fill, outline) in [(239, 236, 215), (251, 248, 225)] {
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(200.0, 120.0))
                 .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                     crate::test_util::render_state(),
@@ -4682,6 +4697,7 @@ mod tests {
     fn a_title_focused_by_tab_is_outlined() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(200.0, 120.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),

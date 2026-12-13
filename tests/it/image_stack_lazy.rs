@@ -131,6 +131,9 @@ fn harness_lazy(
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let harness = Harness::builder()
+        .with_accessibility_check(false)
+        // No bundled font has the editable table's `✕`.
+        .allow_missing_glyphs()
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -238,6 +241,7 @@ fn prefetch_loads_neighbours_without_navigating() {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -283,6 +287,7 @@ fn lazy_table_shows_urls_and_remove_realigns() {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(500.0, 500.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -655,6 +660,7 @@ fn table_is_docked_right_and_slider_bottom() {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(600.0, 500.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

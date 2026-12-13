@@ -33,15 +33,15 @@ impl Rasterizer {
         let egui::ImageData::Color(image) = &delta.image;
         match delta.pos {
             None => {
-                self.atlas_size = image.size;
-                self.atlas = image.pixels.clone();
+                self.atlas_size = image.resolution();
+                self.atlas = image.pixels().to_vec();
             }
             Some([x0, y0]) => {
-                for row in 0..image.size[1] {
+                for row in 0..image.height() {
                     let dst = (y0 + row) * self.atlas_size[0] + x0;
-                    let src = row * image.size[0];
-                    self.atlas[dst..dst + image.size[0]]
-                        .copy_from_slice(&image.pixels[src..src + image.size[0]]);
+                    let src = row * image.width();
+                    self.atlas[dst..dst + image.width()]
+                        .copy_from_slice(&image.pixels()[src..src + image.width()]);
                 }
             }
         }

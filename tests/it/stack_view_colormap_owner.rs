@@ -21,6 +21,7 @@ fn edited_after(change: fn(&mut StackView)) -> (f64, f64) {
     let v = Rc::new(RefCell::new(v));
     let vc = v.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 520.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

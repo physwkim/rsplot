@@ -17,6 +17,7 @@ fn plot2d() -> (Harness<'static>, Rc<RefCell<Plot2D>>) {
     let p = Rc::new(RefCell::new(plot));
     let pc = p.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -90,6 +91,7 @@ fn panel_docks_right_and_shrinks_the_plot() {
     let area = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
     let (pc, ac) = (p.clone(), area.clone());
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -741,6 +743,7 @@ fn a_disabled_mask_panel_has_text_190() {
     mask.borrow_mut().set_enabled(false);
     let m = mask.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(300.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

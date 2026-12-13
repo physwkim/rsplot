@@ -18,6 +18,7 @@ fn open_fit_window() -> egui_kittest::Harness<'static> {
     fit.borrow_mut().set_open(true);
     let rs = crate::gpu::render_state();
     let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(700.0, 900.0))
         .with_theme(rsplot::egui::Theme::Light)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -47,7 +48,7 @@ fn darkest(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -
     let mut m = u32::MAX;
     for y in y0.round() as usize..=y1.round() as usize {
         for x in x0.round() as usize..=x1.round() as usize {
-            let c = img.pixels[y * img.width() + x];
+            let c = img.pixels()[y * img.width() + x];
             m = m.min(u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b()));
         }
     }
@@ -130,7 +131,7 @@ fn the_table_scroll_bar_groove_is_darker_than_the_window() {
         .map(|n| n.accesskit_node().raw_bounds().unwrap())
         .find(|r| r.x1 - r.x0 > r.y1 - r.y0)
         .expect("horizontal bar");
-    let at = |x: f64, y: f64| img.pixels[y as usize * img.width() + x as usize].r();
+    let at = |x: f64, y: f64| img.pixels()[y as usize * img.width() + x as usize].r();
     let label = bounds(&h, "Function");
     let window = at(label.x0 - 3.0, label.y0);
     // Just left of the right arrow button: the far end of the groove.

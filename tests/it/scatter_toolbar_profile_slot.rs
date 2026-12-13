@@ -18,6 +18,7 @@ fn the_output_toolbar_starts_18_px_after_clear_profile() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let vc = v.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 560.0))
         .renderer(renderer)
         .build_ui(move |ui| {
@@ -45,6 +46,7 @@ fn the_image_profile_arrow_is_glued_and_clear_follows_after_the_editor_slot() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 560.0))
         .renderer(renderer)
         .build_ui(move |ui| {

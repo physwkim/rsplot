@@ -24,6 +24,7 @@ fn harness<W: 'static>(
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let wc = w.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1600.0, 100.0))
         .renderer(renderer)
         .build_ui(move |ui| draw(ui, &mut wc.borrow_mut()));

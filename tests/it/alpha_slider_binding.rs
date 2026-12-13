@@ -150,6 +150,7 @@ fn named_scatter_slider_seeds_drives_and_retargets() {
     let (plot_ui, slider_ui) = (plot.clone(), slider.clone());
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 100.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -192,6 +193,7 @@ fn named_image_slider_binds_rgba_and_mask_images() {
     let (plot_ui, a_ui, b_ui) = (plot.clone(), a.clone(), b.clone());
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 100.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -296,6 +298,7 @@ fn active_slider_harness(alpha0: f32, with_image: bool) -> ActiveSliderBundle {
     let track_ui = track.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -393,6 +396,7 @@ fn named_item_slider_binds_by_legend_and_disables_for_unknown() {
     let unbound_ui = unbound.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

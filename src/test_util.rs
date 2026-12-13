@@ -2,7 +2,7 @@
 
 /// Headless-frame runner for the unit tests: [`egui::Context::run_ui`] whose
 /// output is safe to drop. No renderer applies texture deltas in a headless
-/// test, and epaint 0.36 panics when an unapplied [`egui::TexturesDelta`] is
+/// test, and epaint 0.38 panics when an unapplied [`egui::TexturesDelta`] is
 /// dropped, so every test frame comes through here, which clears the delta
 /// before handing the output back.
 pub trait HeadlessRun {

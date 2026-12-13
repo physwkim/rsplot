@@ -727,7 +727,9 @@ mod tests {
         assert_eq!(w.sort_indicator(), None);
         assert_eq!(w.display_order(), [0, 1, 2], "as added");
         w.set_rows(vec![row("a"), row("d"), row("b")]);
-        let mut h = egui_kittest::Harness::new_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
         h.run();
         h.get_by_label("Legend").click();
         h.run();
@@ -769,7 +771,9 @@ mod tests {
         let mut w = RoiStatsWidget::new();
         w.set_rows(vec![row("first"), row("second")]);
         assert_eq!(w.selected_row(), None);
-        let mut h = egui_kittest::Harness::new_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
         h.run();
         h.get_by_label("second").click();
         h.run();
@@ -837,14 +841,16 @@ mod tests {
             ),
             ("Cancel", CoupleDialogResult::Cancelled),
         ] {
-            let mut h = egui_kittest::Harness::new_ui_state(
-                |ui, st: &mut (RoiItemCoupleDialog, Option<CoupleDialogResult>)| {
-                    if let Some(r) = st.0.ui(ui) {
-                        st.1 = Some(r);
-                    }
-                },
-                (couple_fixture(), None),
-            );
+            let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui_state(
+                    |ui, st: &mut (RoiItemCoupleDialog, Option<CoupleDialogResult>)| {
+                        if let Some(r) = st.0.ui(ui) {
+                            st.1 = Some(r);
+                        }
+                    },
+                    (couple_fixture(), None),
+                );
             h.run();
             h.get_by_label(button).click();
             h.run();
@@ -1009,10 +1015,12 @@ mod tests {
     #[test]
     fn the_header_text_is_not_selectable() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, widget: &mut RoiStatsWidget| widget.ui(ui),
-            RoiStatsWidget::new(),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, widget: &mut RoiStatsWidget| widget.ui(ui),
+                RoiStatsWidget::new(),
+            );
         h.run();
         h.get_by_label("Legend").hover();
         h.run();

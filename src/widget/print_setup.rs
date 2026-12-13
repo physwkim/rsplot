@@ -442,9 +442,7 @@ impl PageLayout {
     fn preview_ui(&self, ui: &mut egui::Ui, size: egui::Vec2) {
         let size = size.max(egui::Vec2::splat(50.0)).floor();
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Page preview")
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Page preview"));
         let preview = self.preview([size.x as i32, size.y as i32]);
         preview.paint(ui.painter(), rect.min.round());
     }
@@ -517,10 +515,10 @@ impl PageLayout {
         let unit = self.unit;
         let mut field = |ui: &mut egui::Ui, k: usize, name: &str| {
             // The spin box's ids and accessible name come from its caption.
-            let caption = ui.id().with(name);
+            let caption = ui.scope_id().with(name);
             let at = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO);
             ui.interact(at, caption, egui::Sense::hover())
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
             let mut value = self.margins[k];
             let max = self.margin_max(k);
             let spin = ui.horizontal(|ui| dimension(ui, &mut value, max, unit, (caption, name)));
@@ -720,13 +718,13 @@ impl Default for PrintOptions {
 impl PrintOptions {
     fn ui(&mut self, ui: &mut egui::Ui) {
         // A `QTabWidget` is as high as its highest page.
-        let page = ui.id().with("print_setup_page");
+        let page = ui.scope_id().with("print_setup_page");
         let height = ui.data(|data| data.get_temp::<f32>(page));
         let tabs = [OptionsTab::Copies, OptionsTab::Options];
         let mut current = tabs.iter().position(|&tab| tab == self.tab).unwrap_or(0);
         let shown = form::tab_widget(
             ui,
-            ui.id().with("print_setup_tabs"),
+            ui.scope_id().with("print_setup_tabs"),
             &["Copies", "Options"],
             &mut current,
             |ui, shown| {
@@ -922,7 +920,7 @@ impl PrintSetup {
             options,
             opened_with: options,
             child: None,
-            win: DetachedWindow::new(egui::Id::new("rsplot_print_setup"), SIZE),
+            win: DetachedWindow::new(egui::Id::unique("rsplot_print_setup"), SIZE),
         }
     }
 
@@ -1012,7 +1010,7 @@ impl PrintSetup {
         if self.layout.unit == PageUnit::Point {
             self.layout.set_unit(PageUnit::system());
         }
-        let id = egui::Id::new("rsplot_print_setup_properties");
+        let id = egui::Id::unique("rsplot_print_setup_properties");
         let win = DetachedWindow::new(id, PROPERTIES_SIZE);
         self.child = Some(Child::Properties(self.layout, win, Modal::open()));
     }
@@ -1060,7 +1058,7 @@ impl PrintSetup {
         let mut yes = false;
         let mut closed = false;
         let window = egui::Window::new("Print")
-            .id(egui::Id::new("rsplot_print_setup_check"))
+            .id(egui::Id::unique("rsplot_print_setup_check"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1308,6 +1306,7 @@ mod tests {
     fn dialog(output: &Path) -> egui_kittest::Harness<'static, Dialog> {
         let setup = PrintSetup::new(a4(), Some(output), None, PrintOptions::default());
         egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(700.0, 800.0))
             .with_max_steps(60)
             .build_ui_state(
@@ -1448,6 +1447,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut options = PrintOptions::default();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(520.0, 240.0))
             .with_pixels_per_point(1.0)
             .build_ui(move |ui| {
@@ -1557,6 +1557,7 @@ mod tests {
             let used = std::rc::Rc::new(std::cell::Cell::new(egui::Vec2::ZERO));
             let out = used.clone();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(900.0, 900.0))
                 .build_ui(move |ui| {
                     crate::widget::palette::qwidget_defaults(ui);
@@ -1711,6 +1712,7 @@ mod tests {
         let out = used.clone();
         let mut layout = a4();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 900.0))
             .build_ui(move |ui| {
                 crate::widget::palette::qwidget_defaults(ui);

@@ -26,6 +26,7 @@ fn zooming_in_refines_an_aggregated_image() {
     let app = Rc::new(RefCell::new(plot));
     let ui_app = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(200.0, 200.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

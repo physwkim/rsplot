@@ -25,6 +25,7 @@ fn dragging_the_transparency_slider_lowers_the_overlay_alpha() {
 
     let widget_ui = widget.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 120.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {

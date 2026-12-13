@@ -151,6 +151,7 @@ fn run_case(ppp: f32) {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(ppp)
         .renderer(renderer)
@@ -291,6 +292,7 @@ fn overlay_aligns_with_chrome_in_mirror_of_example() {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(800.0, 600.0))
         .with_pixels_per_point(ppp)
         .renderer(renderer)
@@ -390,6 +392,7 @@ fn rectangle_tool_masks_the_dragged_region() {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

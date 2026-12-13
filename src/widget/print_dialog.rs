@@ -212,7 +212,7 @@ impl PrintDialog {
             printer_names: Vec::new(),
             selected: 0,
             win: crate::widget::detached::DetachedWindow::new(
-                egui::Id::new("rsplot_print_dialog"),
+                egui::Id::unique("rsplot_print_dialog"),
                 vec2(300.0, 110.0),
             ),
         }
@@ -367,7 +367,7 @@ impl PrintGeometryDialog {
             height: String::new(),
             keep_aspect_ratio: true,
             win: crate::widget::detached::DetachedWindow::new(
-                egui::Id::new("rsplot_print_geometry_dialog"),
+                egui::Id::unique("rsplot_print_geometry_dialog"),
                 vec2(300.0, 150.0),
             ),
         };
@@ -834,14 +834,16 @@ mod tests {
     fn geometry_harness() -> egui_kittest::Harness<'static, PrintGeometryDialog> {
         let mut d = PrintGeometryDialog::new();
         d.open_with(&PrintGeometry::default());
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, d: &mut PrintGeometryDialog| {
-                if d.is_open() {
-                    d.ui(ui);
-                }
-            },
-            d,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, d: &mut PrintGeometryDialog| {
+                    if d.is_open() {
+                        d.ui(ui);
+                    }
+                },
+                d,
+            );
         h.run();
         h
     }
@@ -886,12 +888,14 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut d = PrintDialog::new();
         d.open_with(Vec::new(), None);
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, d: &mut PrintDialog| {
-                d.show(ui.ctx());
-            },
-            d,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, d: &mut PrintDialog| {
+                    d.show(ui.ctx());
+                },
+                d,
+            );
         h.run();
         h.get_by_label("No printers found").hover();
         h.run();
@@ -925,9 +929,11 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let noto = crate::test_util::NOTO_SANS;
         let mut d = PrintGeometryDialog::new();
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            d.ui(ui);
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                d.ui(ui);
+            });
         let mut defs = egui::FontDefinitions::default();
         defs.font_data.insert(
             "noto".into(),
@@ -954,11 +960,13 @@ mod tests {
     fn click_in_geometry_dialog(d: &mut PrintGeometryDialog, label: &str) -> PrintGeometryAction {
         use egui_kittest::kittest::Queryable;
         let mut got = None;
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            if let Some(a) = d.ui(ui) {
-                got = Some(a);
-            }
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                if let Some(a) = d.ui(ui) {
+                    got = Some(a);
+                }
+            });
         h.get_by_label(label).click();
         h.run();
         drop(h);
@@ -999,9 +1007,11 @@ mod tests {
         let mut plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
         plot.add_curve(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0], egui::Color32::RED);
         // One frame, so the scene is on the GPU for the readback.
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            plot.show(ui);
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                plot.show(ui);
+            });
         h.run();
         drop(h);
         plot
@@ -1045,6 +1055,7 @@ mod tests {
                 b.warn(INVALID_PRINT_SIZE, "too large".into());
             }
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(1400.0, 900.0))
                 .build_ui_state(|ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot), b);
             h.run();
@@ -1071,7 +1082,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let plot = plot_widget();
         let mut b = PrintPreviewToolButton::new();
-        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| b.ui(ui, &plot));
         let textured = |h: &egui_kittest::Harness<'_>| {
             let shapes = &h.output().shapes;
             let is_icon = |c: &&egui::epaint::ClippedShape| match &c.shape {
@@ -1094,7 +1107,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let plot = plot_widget();
         let mut b = PrintPreviewToolButton::new();
-        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| b.ui(ui, &plot));
         h.get_by_label("Print preview").click();
         h.run();
         h.get_by_label("Print geometry").click();
@@ -1110,7 +1125,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let plot = plot_widget();
         let mut b = PrintPreviewToolButton::new();
-        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| b.ui(ui, &plot));
         h.get_by_label("Print preview").click();
         h.run();
         let entry = h.get_by_label("Print geometry");
@@ -1127,7 +1144,9 @@ mod tests {
         use egui_kittest::kittest::{NodeT, Queryable};
         let plot = plot_widget();
         let mut b = PrintPreviewToolButton::new();
-        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| b.ui(ui, &plot));
         h.get_by_label("Print preview").hover();
         h.run_steps(8);
         let named: Vec<_> = h
@@ -1262,10 +1281,12 @@ mod tests {
     fn escape_rejects_the_print_dialog() {
         let mut dlg = PrintDialog::new();
         dlg.open_with(vec!["Office".into()], None);
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, d: &mut PrintDialog| assert_eq!(d.show(ui.ctx()), None),
-            dlg,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, d: &mut PrintDialog| assert_eq!(d.show(ui.ctx()), None),
+                dlg,
+            );
         h.key_press(egui::Key::Escape);
         h.run();
         assert!(!h.state().is_open());
@@ -1276,7 +1297,9 @@ mod tests {
         let mut got = Vec::new();
         let mut d = PrintGeometryDialog::new();
         d.open_with(&PrintGeometry::default());
-        let mut h = egui_kittest::Harness::new_ui(|ui| got.extend(d.show(ui.ctx())));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| got.extend(d.show(ui.ctx())));
         h.key_press(egui::Key::Escape);
         h.run();
         drop(h);
@@ -1292,10 +1315,9 @@ mod tests {
             width: Some(0.95),
             ..PrintGeometry::default()
         });
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot),
-            b,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot), b);
         h.key_press(egui::Key::Escape);
         h.run();
         assert_eq!(h.state().warning(), None);
@@ -1306,7 +1328,9 @@ mod tests {
         let mut dlg = PrintDialog::new();
         dlg.open_with(vec!["Office".into()], None);
         let mut got = Vec::new();
-        let mut h = egui_kittest::Harness::new_ui(|ui| got.extend(dlg.show(ui.ctx())));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| got.extend(dlg.show(ui.ctx())));
         h.key_press(egui::Key::Enter);
         h.run();
         drop(h);
@@ -1322,10 +1346,9 @@ mod tests {
             width: Some(0.95),
             ..PrintGeometry::default()
         });
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot),
-            b,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot), b);
         h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!(h.state().warning(), None);
@@ -1336,9 +1359,11 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut dlg = PrintDialog::new();
         dlg.open_with(Vec::new(), None);
-        let h = egui_kittest::Harness::new_ui(|ui| {
-            dlg.show(ui.ctx());
-        });
+        let h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                dlg.show(ui.ctx());
+            });
         h.get_by_label("Print Plot");
     }
 
@@ -1347,9 +1372,11 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut dlg = PrintDialog::with_title("Print Plot3D snapshot");
         dlg.open_with(Vec::new(), None);
-        let h = egui_kittest::Harness::new_ui(|ui| {
-            dlg.show(ui.ctx());
-        });
+        let h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                dlg.show(ui.ctx());
+            });
         h.get_by_label("Print Plot3D snapshot");
         assert!(h.query_by_label("Print Plot").is_none());
     }

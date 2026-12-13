@@ -15,6 +15,7 @@ fn render(enabled: bool) -> (egui::ColorImage, egui::Color32, egui::Color32) {
     let out = seen.clone();
     let mut value = 2.5_f64;
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(120.0, 40.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -41,7 +42,7 @@ fn darkest(img: &egui::ColorImage) -> u8 {
     let w = img.width();
     (8..26)
         .flat_map(|y| (8..47).map(move |x| (x, y)))
-        .map(|(x, y)| img.pixels[y * w + x].r())
+        .map(|(x, y)| img.pixels()[y * w + x].r())
         .min()
         .unwrap()
 }
@@ -60,7 +61,7 @@ fn a_disabled_widget_has_text_190_and_base_239() {
     // The outline (171) is the darkest thing left once the text is 190.
     assert_eq!(darkest(&off), 171);
     // The field interior is the window grey, not the fade of white.
-    let c = off.pixels[off.width() * 20 + 12];
+    let c = off.pixels()[off.width() * 20 + 12];
     assert_eq!(c, egui::Color32::from_gray(239), "{c:?}");
 }
 

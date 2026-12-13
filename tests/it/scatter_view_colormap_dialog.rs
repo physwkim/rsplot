@@ -20,6 +20,7 @@ fn harness_wide(width: f32) -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let vc = v.clone();
     let h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(width, 560.0))
         .renderer(renderer)
         .build_ui(move |ui| {

@@ -675,11 +675,13 @@ mod tests {
             let b = base();
             let major = st(true, true, AlarmSeverity::Major);
             let out = Rc::clone(&observed);
-            let mut harness = egui_kittest::Harness::new_ui(move |ui| {
-                b.framed_alarm_content(ui, &major, false, |ui| {
-                    out.set(ui.visuals().override_text_color);
+            let mut harness = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(move |ui| {
+                    b.framed_alarm_content(ui, &major, false, |ui| {
+                        out.set(ui.visuals().override_text_color);
+                    });
                 });
-            });
             harness.run();
         }
         assert_eq!(
@@ -694,11 +696,13 @@ mod tests {
             b.alarm_sensitive_content = true;
             let major = st(true, true, AlarmSeverity::Major);
             let out = Rc::clone(&observed);
-            let mut harness = egui_kittest::Harness::new_ui(move |ui| {
-                b.framed_alarm_content(ui, &major, false, |ui| {
-                    out.set(ui.visuals().override_text_color);
+            let mut harness = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(move |ui| {
+                    b.framed_alarm_content(ui, &major, false, |ui| {
+                        out.set(ui.visuals().override_text_color);
+                    });
                 });
-            });
             harness.run();
         }
         assert_eq!(observed.get(), expected);

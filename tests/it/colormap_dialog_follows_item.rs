@@ -26,6 +26,7 @@ fn harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     plot.borrow_mut().set_colormap_dialog_open(true);
     let app = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 700.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

@@ -180,7 +180,7 @@ impl RsdmPushButton {
         }
 
         if self.confirm_pending {
-            let id = egui::Id::new((
+            let id = egui::Id::unique((
                 "pydm_pushbutton_confirm",
                 self.base.channel().address().raw(),
             ));

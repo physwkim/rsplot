@@ -140,6 +140,7 @@ fn drawn_plot(id: u64) -> (Rc<RefCell<PlotWidget>>, Harness<'static>) {
     let plot = Rc::new(RefCell::new(widget));
     let pc = plot.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(200.0, 150.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

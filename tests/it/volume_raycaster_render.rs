@@ -66,6 +66,7 @@ fn red_pixels_for(rgba: [u8; 4]) -> usize {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -82,6 +83,7 @@ fn red_pixels_of(rs: &RenderState, view: VolumeRaycaster) -> usize {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let ui_view = view.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

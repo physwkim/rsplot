@@ -116,7 +116,7 @@ pub(crate) fn paint_pencil_preview(
         .ctx()
         .layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new(layer),
+            egui::Id::unique(layer),
         ))
         .with_clip_rect(area);
     let dpi = crate::core::items::dots_per_inch(ui.ctx());
@@ -434,7 +434,10 @@ fn h5_dataset_exists(path: &std::path::Path, data_path: &str) -> io::Result<bool
         return Ok(false);
     }
     let file = rust_hdf5::H5File::open(path).map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(file.dataset_names().iter().any(|name| name == data_path))
+    let names = file
+        .dataset_names()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(names.iter().any(|name| name == data_path))
 }
 
 /// Multiple-mask mode (silx `setMultipleMasks`).
@@ -1234,7 +1237,7 @@ pub(crate) fn show_mask_message(ctx: &egui::Context, message: &mut Option<MaskMe
     let mut open = true;
     let mut ok = false;
     let window = egui::Window::new(shown.title)
-        .id(egui::Id::new("mask_message_box"))
+        .id(egui::Id::unique("mask_message_box"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -2154,7 +2157,7 @@ impl MaskToolsWidget {
             .ctx()
             .layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
-                egui::Id::new("mask-shape-preview"),
+                egui::Id::unique("mask-shape-preview"),
             ))
             .with_clip_rect(plot_response.transform.area);
         paint_draw_preview(
@@ -2936,7 +2939,7 @@ impl MaskToolsWidget {
         let mut open = true;
         let mut answer = None;
         let window = egui::Window::new("Confirm overwrite")
-            .id(egui::Id::new("mask_confirm_overwrite"))
+            .id(egui::Id::unique("mask_confirm_overwrite"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -3675,6 +3678,7 @@ pub(crate) mod tests {
         w.active_tool = tool;
         let w = std::rc::Rc::new(std::cell::RefCell::new(w));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 300.0))
             .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
         h.run();
@@ -3761,6 +3765,7 @@ pub(crate) mod tests {
         use egui_kittest::kittest::Queryable;
         let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 200.0))
             .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
         h.run();
@@ -3789,6 +3794,7 @@ pub(crate) mod tests {
         ] {
             let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(900.0, 300.0))
                 .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
             h.run();
@@ -3832,6 +3838,7 @@ pub(crate) mod tests {
         use egui_kittest::kittest::Queryable;
         let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 300.0))
             .build_ui(move |ui| {
                 ui.style_mut()
@@ -3857,6 +3864,7 @@ pub(crate) mod tests {
         use egui_kittest::kittest::Queryable;
         let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 300.0))
             .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
         h.run();
@@ -3880,6 +3888,7 @@ pub(crate) mod tests {
         use egui_kittest::kittest::Queryable;
         let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 200.0))
             .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
         h.run();
@@ -3907,6 +3916,7 @@ pub(crate) mod tests {
         let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
         let wc = w.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 200.0))
             .build_ui(move |ui| wc.borrow_mut().show_toolbar(ui));
         h.run();
@@ -4013,6 +4023,7 @@ pub(crate) mod tests {
         w.borrow_mut().commit();
         let shown = w.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 300.0))
             .build_ui(move |ui| shown.borrow_mut().show_toolbar(ui));
         h.run();
@@ -4050,6 +4061,7 @@ pub(crate) mod tests {
     ) -> egui_kittest::Harness<'static> {
         let shown = w.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 400.0))
             .build_ui(move |ui| shown.borrow_mut().show_toolbar(ui));
         h.run();
@@ -5311,6 +5323,7 @@ pub(crate) mod tests {
             m.borrow_mut().threshold.mode = mode;
             let m2 = m.clone();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(400.0, 300.0))
                 .build_ui(move |ui| {
                     MaskPanel::show(ui, |p| {
@@ -5337,6 +5350,7 @@ pub(crate) mod tests {
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
         let m2 = m.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui(move |ui| {
                 MaskPanel::show(ui, |p| {
@@ -5367,6 +5381,7 @@ pub(crate) mod tests {
     ) -> egui_kittest::Harness<'static> {
         let m2 = m.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui(move |ui| {
                 MaskPanel::show(ui, |p| {
@@ -6644,6 +6659,7 @@ pub(crate) mod panel_hint_tests {
         let out = std::rc::Rc::new(std::cell::Cell::new([0.0f32; 4]));
         let o = out.clone();
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(300.0, 600.0))
             .build_ui(move |ui| {
                 ui.spacing_mut().item_spacing.y = 20.0;
@@ -6684,6 +6700,7 @@ pub(crate) mod panel_hint_tests {
     fn the_display_and_pencil_sliders_are_fusion_qsliders() {
         use egui_kittest::kittest::Queryable;
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(260.0, 200.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -6735,6 +6752,7 @@ pub(crate) mod panel_hint_tests {
         let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
         let o = origin.clone();
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(260.0, 200.0))
             .build_ui(move |ui| {
                 ui.set_width(188.0);
@@ -6764,6 +6782,7 @@ pub(crate) mod panel_hint_tests {
         let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
         let o = origin.clone();
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(260.0, 200.0))
             .build_ui(move |ui| {
                 ui.set_width(200.0);
@@ -6801,6 +6820,7 @@ pub(crate) mod panel_hint_tests {
         use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(260.0, 200.0))
             .build_ui(|ui| {
                 ui.set_width(200.0);
@@ -6826,6 +6846,7 @@ pub(crate) mod panel_hint_tests {
         let out = std::rc::Rc::new(std::cell::Cell::new([egui::Rect::NOTHING; 2]));
         let o = out.clone();
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(260.0, 200.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -6910,6 +6931,7 @@ pub(crate) mod panel_hint_tests {
         let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
         let o = out.clone();
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(260.0, 200.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -6987,6 +7009,7 @@ pub(crate) mod panel_hint_tests {
         let t = top.clone();
         let mut w = MaskToolsWidget::new(4, 4);
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(300.0, 600.0))
             .build_ui(move |ui| {
                 ui.spacing_mut().item_spacing.y = 20.0;

@@ -96,7 +96,7 @@ fn an_image_is_saved_as_nxdata_with_its_axes() {
             .unwrap();
         assert_eq!(g.attr_string("signal").unwrap(), "image");
         let img = f.dataset("entry/data0/image").unwrap();
-        assert_eq!(img.shape(), vec![2, 3]);
+        assert_eq!(img.shape().unwrap(), vec![2, 3]);
         assert_eq!(img.read_raw::<f32>().unwrap(), IMG);
         assert_eq!(
             img.attr("interpretation").unwrap().read_string().unwrap(),
@@ -164,7 +164,7 @@ fn a_curve_is_saved_as_nxdata_with_its_errors() {
         [0.5; 3]
     );
     let xe = f.dataset("entry/data0/x_errors").unwrap();
-    assert_eq!(xe.shape(), vec![2, 3]);
+    assert_eq!(xe.shape().unwrap(), vec![2, 3]);
     assert_eq!(
         xe.read_raw::<f64>().unwrap(),
         [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]

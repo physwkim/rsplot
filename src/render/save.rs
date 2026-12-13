@@ -653,12 +653,17 @@ pub fn write_mask_hdf5(
         H5File::create(path).map_err(to_io)?
     };
     // silx deletes an existing dataset at the path before recreating it.
-    if file.dataset_names().iter().any(|n| n == data_path) {
+    if file
+        .dataset_names()
+        .map_err(to_io)?
+        .iter()
+        .any(|n| n == data_path)
+    {
         file.delete_dataset(data_path).map_err(to_io)?;
     }
     let ds = file
         .new_dataset::<u8>()
-        .shape([height as usize, width as usize])
+        .shape([u64::from(height), u64::from(width)])
         .create(data_path)
         .map_err(to_io)?;
     ds.write_raw(data).map_err(to_io)?;
@@ -680,9 +685,9 @@ pub fn list_mask_datasets_hdf5(path: &std::path::Path) -> std::io::Result<Vec<St
     let to_io = |e: rust_hdf5::Hdf5Error| std::io::Error::other(e.to_string());
     let file = H5File::open(path).map_err(to_io)?;
     let mut out = Vec::new();
-    for name in file.dataset_names() {
+    for name in file.dataset_names().map_err(to_io)? {
         let ds = file.dataset(&name).map_err(to_io)?;
-        if ds.ndims() == 2 {
+        if ds.ndims().map_err(to_io)? == 2 {
             out.push(name);
         }
     }
@@ -707,10 +712,10 @@ pub fn read_mask_hdf5(
     let invalid = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, msg.to_string());
     let file = H5File::open(path).map_err(to_io)?;
     let ds = file.dataset(data_path).map_err(to_io)?;
-    if ds.ndims() != 2 {
+    let shape = hdf5_shape(&ds)?;
+    if shape.len() != 2 {
         return Err(invalid("HDF5 mask dataset must be 2-dimensional"));
     }
-    let shape = ds.shape();
     let (height, width) = (shape[0], shape[1]);
     let data = read_hdf5_as_mask(&ds)?;
     if data.len() != height * width {
@@ -719,6 +724,14 @@ pub fn read_mask_hdf5(
         ));
     }
     Ok((height as u32, width as u32, data))
+}
+
+fn hdf5_shape(ds: &rust_hdf5::H5Dataset) -> std::io::Result<Vec<usize>> {
+    ds.shape()
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+        .into_iter()
+        .map(|d| usize::try_from(d).map_err(std::io::Error::other))
+        .collect()
 }
 
 /// Read a dataset of any numeric type as a `uint8` mask, cast as silx's
@@ -818,10 +831,10 @@ pub fn read_image_hdf5(
     let invalid = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, msg.to_string());
     let file = H5File::open(path).map_err(to_io)?;
     let ds = file.dataset(data_path).map_err(to_io)?;
-    if ds.ndims() != 2 {
+    let shape = hdf5_shape(&ds)?;
+    if shape.len() != 2 {
         return Err(invalid("HDF5 image dataset must be 2-dimensional"));
     }
-    let shape = ds.shape();
     let (height, width) = (shape[0], shape[1]);
     let data = read_hdf5_elements_as_f32(&ds, height.saturating_mul(width))?;
     Ok((height as u32, width as u32, data))
@@ -846,12 +859,12 @@ pub fn read_image_hdf5_slice(
     let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     let file = H5File::open(path).map_err(to_io)?;
     let ds = file.dataset(data_path).map_err(to_io)?;
-    if ds.ndims() != 3 {
+    let shape = hdf5_shape(&ds)?;
+    if shape.len() != 3 {
         return Err(invalid(
             "HDF5 image-stack dataset must be 3-dimensional".into(),
         ));
     }
-    let shape = ds.shape();
     let (n, height, width) = (shape[0], shape[1], shape[2]);
     if index >= n {
         return Err(invalid(format!(
@@ -861,10 +874,10 @@ pub fn read_image_hdf5_slice(
     let elements = height.saturating_mul(width);
     let data: Vec<f32> = match ds.element_size() {
         4 => ds
-            .read_slice::<f32>(&[index, 0, 0], &[1, height, width])
+            .read_slice::<f32>(&[index as u64, 0, 0], &[1, height as u64, width as u64])
             .map_err(to_io)?,
         8 => ds
-            .read_slice::<f64>(&[index, 0, 0], &[1, height, width])
+            .read_slice::<f64>(&[index as u64, 0, 0], &[1, height as u64, width as u64])
             .map_err(to_io)?
             .into_iter()
             .map(|x| x as f32)
@@ -1689,7 +1702,7 @@ mod tests {
     fn seed_dataset<T: rust_hdf5::types::H5Type>(
         path: &std::path::Path,
         name: &str,
-        shape: &[usize],
+        shape: &[u64],
         data: &[T],
     ) {
         use rust_hdf5::H5File;
@@ -2021,13 +2034,13 @@ mod tests {
         let file = rust_hdf5::H5File::create(&path).unwrap();
         let i = file
             .new_dataset::<i16>()
-            .shape([2usize, 3])
+            .shape([2u64, 3])
             .create("i")
             .unwrap();
         i.write_raw(&[0i16, 1, -1, 300, 4, 5]).unwrap();
         let f = file
             .new_dataset::<f64>()
-            .shape([2usize, 3])
+            .shape([2u64, 3])
             .create("f")
             .unwrap();
         f.write_raw(&[0f64, 1.9, -1.0, 250.7, 4.0, 5.0]).unwrap();

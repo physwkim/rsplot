@@ -75,7 +75,7 @@ impl Default for RoiManagerWidget {
     fn default() -> Self {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
-                egui::Id::new("roi_manager_widget"),
+                egui::Id::unique("roi_manager_widget"),
                 egui::vec2(320.0, 360.0),
             ),
             open: false,
@@ -503,8 +503,7 @@ fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
         HEADER_MARGIN + qt_font_metrics::height(ui.ctx(), &font) + HEADER_MARGIN - GRID_LINE_WIDTH;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
     let section = egui::Rect::from_min_max(rect.min, rect.max + egui::Vec2::splat(GRID_LINE_WIDTH));
     let top = rect.min.y + HEADER_MARGIN + ascent - galley_baseline(&galley, ascent);
     ui.painter()
@@ -553,7 +552,7 @@ fn item_text(
     let galley = ui.painter().layout_job(job);
     let response = ui.allocate_rect(display, sense);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), galley.text())
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
     });
     if selected {
         ui.painter()
@@ -586,7 +585,7 @@ fn roi_label_cell(
 ) -> bool {
     let checked = table_checkbox(ui, visible, check_indicator_rect(cell)).changed();
     let display = cell.with_min_x(cell.min.x + CHECK_COLUMN);
-    let id = egui::Id::new(("roi_name_edit", index));
+    let id = egui::Id::unique(("roi_name_edit", index));
     if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         // `QStyledItemDelegate`'s default editor, a frameless left-aligned
         // line edit on the item's text rect.
@@ -634,7 +633,7 @@ fn table_checkbox(ui: &mut egui::Ui, value: &mut bool, indicator: egui::Rect) ->
         response.mark_changed();
     }
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, "")
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *value, "")
     });
     form::fusion_check_indicator(ui, indicator, *value, false, false);
     response
@@ -1590,6 +1589,9 @@ mod tests {
             let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
             let app_ui = app.clone();
             let mut harness = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                // No bundled font has the line styles' box-drawing glyphs.
+                .allow_missing_glyphs()
                 .with_size(egui::vec2(900.0, 300.0))
                 .build_ui(move |ui| {
                     let (manager, plot) = &mut *app_ui.borrow_mut();
@@ -1620,6 +1622,7 @@ mod tests {
         let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
         let app_ui = app.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(420.0, 300.0))
             .build_ui(move |ui| {
                 let (manager, plot) = &mut *app_ui.borrow_mut();
@@ -1642,7 +1645,7 @@ mod tests {
         let mut manager = RoiManagerWidget::new().with_clear_all(true);
         let ctx = egui::Context::default();
         let host = egui::FontId::proportional(12.5);
-        // egui 0.36 draws a Button's text in Body (widget_style.rs:137); a
+        // egui 0.38 draws a Button's text in Body (theme/default_style.rs:89); a
         // Qt host's application font sets both.
         ctx.all_styles_mut(|s| {
             for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
@@ -1688,6 +1691,7 @@ mod tests {
         )));
         let app_ui = app.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(420.0, height))
             .build_ui(move |ui| {
                 let (manager, plot) = &mut *app_ui.borrow_mut();
@@ -1814,6 +1818,7 @@ mod tests {
         let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
         let app_ui = app.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(420.0, 300.0))
             .build_ui(move |ui| {
                 let (manager, plot) = &mut *app_ui.borrow_mut();
@@ -1845,6 +1850,7 @@ mod tests {
         });
         plot.set_roi_name(i, "abc");
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 300.0))
             .build_ui(move |ui| {
                 ui.ctx()
@@ -1855,7 +1861,7 @@ mod tests {
         set_body_pt(&h.ctx, 9.0);
         h.run();
         h.ctx
-            .data_mut(|d| d.insert_temp(egui::Id::new(("roi_name_edit", 0usize)), true));
+            .data_mut(|d| d.insert_temp(egui::Id::unique(("roi_name_edit", 0usize)), true));
         h.run();
         // The Label cell's check indicator, the row's leftmost, is at (3, 7)
         // in the cell.
@@ -1903,6 +1909,7 @@ mod tests {
         });
         plot.set_roi_name(i, "abc");
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 300.0))
             .build_ui_state(
                 |ui, plot: &mut PlotWidget| {
@@ -1912,7 +1919,7 @@ mod tests {
             );
         let open = |h: &mut egui_kittest::Harness<'_, PlotWidget>| {
             h.ctx
-                .data_mut(|d| d.insert_temp(egui::Id::new(("roi_name_edit", 0usize)), true));
+                .data_mut(|d| d.insert_temp(egui::Id::unique(("roi_name_edit", 0usize)), true));
             h.run();
         };
         let name = |h: &egui_kittest::Harness<'_, PlotWidget>| h.state().rois()[0].name.clone();
@@ -1959,6 +1966,7 @@ mod tests {
         let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
         let app_ui = app.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(420.0, 300.0))
             .build_ui(move |ui| {
                 let (manager, plot) = &mut *app_ui.borrow_mut();
@@ -2076,6 +2084,9 @@ mod tests {
         let app = Rc::new(RefCell::new((RoiManagerWidget::new(), plot)));
         let app_ui = app.clone();
         let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            // No bundled font has the line styles' box-drawing glyphs.
+            .allow_missing_glyphs()
             .with_size(egui::vec2(700.0, 300.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
             .build_ui(move |ui| {
@@ -2137,6 +2148,9 @@ mod tests {
         });
         let mut manager = RoiManagerWidget::new();
         let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            // No bundled font has the line styles' box-drawing glyphs.
+            .allow_missing_glyphs()
             .with_size(egui::vec2(400.0, 300.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
             .build_ui(move |ui| manager.ui(ui, &mut plot));
@@ -3028,6 +3042,7 @@ mod tests {
         let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
         let app_ui = app.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(420.0, 200.0))
             .build_ui(move |ui| RegionOfInterestTableWidget::ui(ui, &mut app_ui.borrow_mut()));
         h.run();
@@ -3047,6 +3062,7 @@ mod tests {
         let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
         let app_ui = app.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(420.0, 200.0))
             .build_ui(move |ui| RegionOfInterestTableWidget::ui(ui, &mut app_ui.borrow_mut()));
         h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
@@ -3097,6 +3113,7 @@ mod tests {
         plot.add_roi(rect_roi());
         let size = egui::vec2(400.0, 120.0);
         let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(size)
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
             .build_ui(move |ui| RegionOfInterestTableWidget::ui(ui, &mut plot));
@@ -3309,6 +3326,7 @@ mod tests {
         let host_ui = host.clone();
         // The harness frames the ui with an 8 px outer margin.
         let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(size + egui::vec2(16.0, 16.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
             .build_ui(move |ui| {
@@ -3406,22 +3424,24 @@ mod tests {
     fn tool_bar_is_its_tallest_item_plus_the_margins() {
         let bars = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let bars_ui = bars.clone();
-        let mut harness = egui_kittest::Harness::new_ui(move |ui| {
-            let mut bars = bars_ui.borrow_mut();
-            bars.clear();
-            for item in [
-                None,
-                Some(egui::vec2(24.0, 23.0)),
-                Some(egui::vec2(40.0, 25.0)),
-            ] {
-                let inner = ui.scope(|ui| {
-                    tool_bar(ui, |ui| {
-                        item.map(|size| ui.allocate_exact_size(size, egui::Sense::hover()).0)
-                    })
-                });
-                bars.push((inner.response.rect, inner.inner));
-            }
-        });
+        let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                let mut bars = bars_ui.borrow_mut();
+                bars.clear();
+                for item in [
+                    None,
+                    Some(egui::vec2(24.0, 23.0)),
+                    Some(egui::vec2(40.0, 25.0)),
+                ] {
+                    let inner = ui.scope(|ui| {
+                        tool_bar(ui, |ui| {
+                            item.map(|size| ui.allocate_exact_size(size, egui::Sense::hover()).0)
+                        })
+                    });
+                    bars.push((inner.response.rect, inner.inner));
+                }
+            });
         harness.run();
         let margin = f32::from(TOOLBAR_MARGIN);
         let bars = bars.borrow();

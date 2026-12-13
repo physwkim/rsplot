@@ -54,8 +54,8 @@ clap = { version = "4", features = ["derive"] }
 # `CreationContext::wgpu_render_state` the generated `new(cc)` reads.
 rsplot = { path = ".." }
 rsdm = { path = "../rsdm", default-features = false }
-eframe = { version = "0.36", features = ["wgpu"] }
+eframe = { version = "0.38", features = ["wgpu"] }
 # The behaviour gate (tests/it/opens.rs) drives a generated screen headlessly:
 # clicking a related-display button must OPEN the converted child screen (the
 # egui embedded-viewport fallback renders it in the same pass, no GPU needed).
-egui_kittest = "0.36"
+egui_kittest = "0.38"

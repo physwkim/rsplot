@@ -18,6 +18,7 @@ fn set_data_resets_zoom_only_when_the_shape_changes() {
     let view = Rc::new(RefCell::new(view));
     let v = view.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))

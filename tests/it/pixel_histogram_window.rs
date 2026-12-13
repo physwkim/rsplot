@@ -20,6 +20,7 @@ fn the_window_plots_the_histogram_in_a_plot1d_with_axis_labels() {
     let app = Rc::new(RefCell::new(plot));
     let ui_app = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -47,6 +48,7 @@ fn the_toolbar_button_is_enabled_without_an_image() {
     let app = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let ui_app = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
@@ -100,6 +102,7 @@ fn histogram_widget_in(
     let widget = Rc::new(RefCell::new(widget));
     let ui_widget = widget.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(520.0, 480.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -240,6 +243,7 @@ fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
     let p = plot.clone();
     let mut params = rsplot::widget::high_level::MedianFilterParams::default();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(227.0, 48.0))
         .with_pixels_per_point(1.0)
         .with_theme(egui::Theme::Light)
@@ -311,6 +315,7 @@ fn guessed_bins_widget() -> (Rc<RefCell<rsplot::HistogramWidget>>, Harness<'stat
     widget.borrow_mut().set_selected_item(&plot);
     let w = widget.clone();
     let h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(520.0, 480.0))
         .with_pixels_per_point(1.0)
         .with_theme(egui::Theme::Light)

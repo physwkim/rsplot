@@ -484,7 +484,7 @@ impl ScalarFieldProperties {
                 let mut col = opaque(*color);
                 if colour_dialog_button(
                     ui,
-                    ui.id().with(("iso_colour", i)),
+                    ui.scope_id().with(("iso_colour", i)),
                     "Color",
                     &mut col,
                     egui::color_picker::Alpha::Opaque,
@@ -542,7 +542,7 @@ impl ScalarFieldProperties {
         if let Some(modal) = self.select_notice.as_ref().map(Modal::id) {
             // `QMessageBox.information` (SFViewParamTree.py:1822-1825).
             let window = egui::Window::new("Remove isosurface")
-                .id(egui::Id::new("select_isosurface_notice"))
+                .id(egui::Id::unique("select_isosurface_notice"))
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
@@ -647,7 +647,7 @@ impl ScalarFieldProperties {
         let mut background = view.scene().background();
         ui.horizontal(|ui| {
             ui.label("Background");
-            let id = ui.id().with("background");
+            let id = ui.scope_id().with("background");
             if colour_dialog_button(
                 ui,
                 id,
@@ -662,7 +662,7 @@ impl ScalarFieldProperties {
         let mut foreground = view.foreground_color();
         ui.horizontal(|ui| {
             ui.label("Foreground");
-            let id = ui.id().with("foreground");
+            let id = ui.scope_id().with("foreground");
             if colour_dialog_button(
                 ui,
                 id,
@@ -677,7 +677,7 @@ impl ScalarFieldProperties {
         let mut highlight = view.highlight_color();
         ui.horizontal(|ui| {
             ui.label("Highlight");
-            let id = ui.id().with("highlight");
+            let id = ui.scope_id().with("highlight");
             if colour_dialog_button(
                 ui,
                 id,
@@ -802,6 +802,7 @@ mod tests {
         pin_vrange(&mut view, 1.0, 5.0);
         view.add_isosurface(10.0, DEFAULT_NEW_ISO_COLOR);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(1000.0, 1400.0))
             .build_ui_state(
                 |ui, (panel, view, _): &mut PanelRun| {

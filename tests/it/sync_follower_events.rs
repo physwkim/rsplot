@@ -14,6 +14,7 @@ fn a_sync_follower_reports_limits_changed() {
     let b = std::rc::Rc::new(std::cell::RefCell::new(PlotWidget::new(&rs, 1)));
     let shown = b.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
             shown.borrow_mut().show(ui);

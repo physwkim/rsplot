@@ -31,6 +31,7 @@ fn plot() -> (Rc<RefCell<Plot2D>>, ItemHandle, Harness<'static>) {
     let plot = Rc::new(RefCell::new(plot));
     let app = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 700.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

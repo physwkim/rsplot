@@ -39,6 +39,7 @@ fn the_samples_box_sets_the_length_of_the_line_profile() {
     let app = Rc::new(RefCell::new(view));
     let ui_app = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         // Room beside the widget for the profile window.
         .with_size(egui::vec2(1900.0, 600.0))
         .with_pixels_per_point(1.0)

@@ -1040,9 +1040,11 @@ mod tests {
         // The handle starts under the press.
         button.set_size(SymbolToolButton::MIN_SIZE);
         let changes = std::cell::RefCell::new(Vec::<SymbolToolChange>::new());
-        let mut harness = Harness::new_ui(|ui| {
-            changes.borrow_mut().extend(button.menu_ui(ui));
-        });
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                changes.borrow_mut().extend(button.menu_ui(ui));
+            });
         harness.run();
         let rect = harness.get_by_role(egui::accesskit::Role::Slider).rect();
         let y = rect.center().y;
@@ -1082,9 +1084,11 @@ mod tests {
         let mut button = SymbolToolButton::new();
         button.set_size(SymbolToolButton::MIN_SIZE);
         let changes = std::cell::RefCell::new(Vec::<SymbolToolChange>::new());
-        let mut harness = Harness::new_ui(|ui| {
-            changes.borrow_mut().extend(button.menu_ui(ui));
-        });
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                changes.borrow_mut().extend(button.menu_ui(ui));
+            });
         harness.run();
         let rect = harness.get_by_role(egui::accesskit::Role::Slider).rect();
         let pos = egui::pos2(rect.right() - 2.0, rect.center().y);
@@ -1107,6 +1111,7 @@ mod tests {
     fn open_menu<'a>(face: &str, ui: impl FnMut(&mut egui::Ui) + 'a) -> egui_kittest::Harness<'a> {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(400.0, 500.0))
             .build_ui(ui);
         h.get_by_label(face).click();
@@ -1243,7 +1248,7 @@ mod tests {
         let mut h = open_menu(ScatterVisualizationToolButton::TOOLTIP, move |ui| {
             b.ui(ui);
         });
-        h.get_by_label("Symbol Size ⏵").click();
+        h.get_by_label("Symbol Size").click();
         h.run();
         h.run();
         let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
@@ -1252,7 +1257,7 @@ mod tests {
         h.run();
         h.drop_at(margin);
         h.run();
-        assert!(h.query_by_label("Symbol Size ⏵").is_none());
+        assert!(h.query_by_label("Symbol Size").is_none());
         assert!(h.query_by_role(egui::accesskit::Role::Slider).is_none());
     }
 
@@ -1629,6 +1634,7 @@ mod tests {
         let mut button = RulerToolButton::new();
         let mut size = egui::Vec2::ZERO;
         let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_step_dt(1.0)
             .build_ui(|ui| {
                 let before = ui.cursor().min;

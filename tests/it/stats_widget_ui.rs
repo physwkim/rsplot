@@ -11,12 +11,14 @@ use rsplot::{StatsInput, StatsWidget, UpdateMode};
 fn harness(widget: std::rc::Rc<std::cell::RefCell<StatsWidget>>) -> Harness<'static> {
     let xs = [0.0, 1.0, 2.0];
     let ys = [1.0, 2.0, 3.0];
-    Harness::new_ui(move |ui| {
-        let inputs = [("c", StatsInput::Curve { xs: &xs, ys: &ys })];
-        widget
-            .borrow_mut()
-            .ui(ui, &inputs, &[], Some(((0.0, 2.0), (1.0, 3.0))));
-    })
+    Harness::builder()
+        .with_accessibility_check(false)
+        .build_ui(move |ui| {
+            let inputs = [("c", StatsInput::Curve { xs: &xs, ys: &ys })];
+            widget
+                .borrow_mut()
+                .ui(ui, &inputs, &[], Some(((0.0, 2.0), (1.0, 3.0))));
+        })
 }
 
 #[test]
@@ -69,15 +71,18 @@ const XS: [f64; 3] = [0.0, 1.0, 2.0];
 const YS: [f64; 3] = [1.0, 2.0, 3.0];
 
 fn grid_harness(w: Rc<RefCell<BasicGridStatsWidget>>) -> Harness<'static> {
-    Harness::new_ui(move |ui| {
-        let inputs = [("c", StatsInput::Curve { xs: &XS, ys: &YS })];
-        w.borrow_mut().ui(ui, &inputs, &["c"], None);
-    })
+    Harness::builder()
+        .with_accessibility_check(false)
+        .build_ui(move |ui| {
+            let inputs = [("c", StatsInput::Curve { xs: &XS, ys: &YS })];
+            w.borrow_mut().ui(ui, &inputs, &["c"], None);
+        })
 }
 
 fn line_harness(w: Rc<RefCell<BasicLineStatsWidget>>) -> Harness<'static> {
     // the whole line, control included, must fit so the nodes are clickable
     Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(1600.0, 100.0))
         .build_ui(move |ui| {
             let inputs = [("c", StatsInput::Curve { xs: &XS, ys: &YS })];

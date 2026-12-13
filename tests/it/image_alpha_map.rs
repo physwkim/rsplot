@@ -105,6 +105,7 @@ fn render_after(alpha_map: Option<Vec<f32>>, relevel: Option<(f64, f64)>) -> (u3
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

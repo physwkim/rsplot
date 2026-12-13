@@ -69,6 +69,7 @@ fn layout_probe(
     let (got_ui, avail_ui) = (got.clone(), avail.clone());
     let show = RefCell::new(show);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(300.0, 200.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {
@@ -145,6 +146,7 @@ fn pixel_probe_raw(justified: bool, show: impl FnMut(&mut egui::Ui) + 'static) -
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let show = RefCell::new(show);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(PROBE_SIZE as f32, PROBE_SIZE as f32))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -484,6 +486,7 @@ fn justified_enum_button_fits_a_narrow_medm_rect() {
     let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(36.0, 18.0));
     let button = RefCell::new(button);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(100.0, 60.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(
@@ -492,7 +495,7 @@ fn justified_enum_button_fits_a_narrow_medm_rect() {
         .build_ui(move |ui| {
             // The adl2rsdm `place()` shape: an Area pinned at the MEDM rect,
             // clipped and capped to it, content justified to fill it.
-            egui::Area::new(ui.id().with("narrow_choice"))
+            egui::Area::new(ui.scope_id().with("narrow_choice"))
                 .fixed_pos(rect.min)
                 .constrain(false)
                 .show(ui.ctx(), |ui| {
@@ -541,13 +544,14 @@ fn justified_byte_fits_a_short_medm_rect() {
     let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 15.0));
     let byte = RefCell::new(byte);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(100.0, 40.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(
             crate::gpu::render_state(),
         ))
         .build_ui(move |ui| {
-            egui::Area::new(ui.id().with("short_byte"))
+            egui::Area::new(ui.scope_id().with("short_byte"))
                 .fixed_pos(rect.min)
                 .constrain(false)
                 .show(ui.ctx(), |ui| {
@@ -629,13 +633,14 @@ fn medm_cell_text_bbox(
     let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(90.0, 20.0));
     let show = RefCell::new(show);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(110.0, 40.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(
             crate::gpu::render_state(),
         ))
         .build_ui(move |ui| {
-            egui::Area::new(ui.id().with("medm_cell"))
+            egui::Area::new(ui.scope_id().with("medm_cell"))
                 .fixed_pos(rect.min)
                 .constrain(false)
                 .show(ui.ctx(), |ui| {

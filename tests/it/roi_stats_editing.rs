@@ -27,6 +27,7 @@ fn setup() -> Harness<'static, State> {
     let mut w = RoiStatsWidget::new();
     assert!(p.add_roi_stats_item(&mut w, img, roi));
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

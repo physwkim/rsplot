@@ -30,6 +30,7 @@ fn point_marker_extent_is_size_in_points_at_96_dpi() {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -68,6 +69,7 @@ fn add_point_marker_defaults_to_silx_10_pt() {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

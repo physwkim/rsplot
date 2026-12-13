@@ -102,6 +102,7 @@ fn scene3d_textured_mesh_interpolates_uvs_over_a_triangle() {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

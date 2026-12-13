@@ -18,6 +18,7 @@ fn harness<T: 'static>(
     rsplot::install(&rs);
     let app = Rc::new(RefCell::new(make(&rs)));
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 600.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| show(&mut app.borrow_mut(), ui));

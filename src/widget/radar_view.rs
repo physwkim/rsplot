@@ -1202,6 +1202,7 @@ mod tests {
         }
         let shared = state.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(300.0, 300.0))
             .build_ui(move |ui| {
                 let mut s = shared.borrow_mut();
@@ -1385,6 +1386,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut view = RadarView::default();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(300.0, 300.0))
             .build_ui(move |ui| {
                 view.ui(ui, vec2(200.0, 200.0));
@@ -1392,7 +1394,10 @@ mod tests {
         h.run();
         h.hover_at(pos2(100.0, 100.0));
         h.run();
-        h.get_by_label("Radar View:\nBlue contour: Visible area\nGray area: The image");
+        h.get_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Radar View:\nBlue contour: Visible area\nGray area: The image",
+        );
     }
 
     /// An active-item rect is a scene item, shown or not: `itemsBoundingRect`

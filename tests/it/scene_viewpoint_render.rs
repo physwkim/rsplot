@@ -135,6 +135,7 @@ fn viewpoint_menu_click_reorients_the_camera() {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -171,6 +172,7 @@ fn interactive_mode_buttons_carry_the_silx_tooltips() {
     let scene = Rc::new(RefCell::new(SceneWidget::new(&rs, 3)));
     let s = scene.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, 60.0))
         .build_ui(move |ui| {
             ui.horizontal(|ui| {
@@ -207,6 +209,7 @@ fn pan_plane_action_is_listed_disabled_until_a_plane_is_selected() {
     let scene = Rc::new(RefCell::new(SceneWidget::new(&rs, 4)));
     let s = scene.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, 60.0))
         .build_ui(move |ui| {
             ui.horizontal(|ui| {
@@ -232,6 +235,7 @@ fn field_view_pan_plane_tooltip_names_the_cutting_plane() {
     let view = Rc::new(RefCell::new(ScalarFieldView::new(&rs, 8)));
     let v = view.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, 60.0))
         .build_ui(move |ui| {
             ui.horizontal(|ui| {
@@ -251,6 +255,7 @@ fn light_angles_are_indented_under_the_light_row() {
     let scene = Rc::new(RefCell::new(SceneWidget::new(&rs, 3)));
     let s = scene.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, 400.0))
         .build_ui(move |ui| rsplot::scene_settings(ui, &mut s.borrow_mut()));
     harness.run();

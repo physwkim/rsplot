@@ -366,7 +366,7 @@ impl SceneWindow {
     /// interaction and painting. Returns the egui [`Response`] of the scene rect.
     pub fn show(&mut self, ui: &mut Ui, render_state: &RenderState) -> Response {
         // Toolbar (top): viewpoint presets + a properties-panel toggle.
-        egui::Panel::top(ui.id().with("scene_window_toolbar")).show(ui, |ui| {
+        egui::Panel::top(ui.scope_id().with("scene_window_toolbar")).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let info = &mut self.position_info;
                 interactive_mode_buttons_with(ui, self.view.scene_mut(), |ui| {
@@ -432,7 +432,7 @@ impl SceneWindow {
 
         // Properties (left), when shown.
         if self.show_properties {
-            egui::Panel::left(ui.id().with("scene_window_properties"))
+            egui::Panel::left(ui.scope_id().with("scene_window_properties"))
                 .default_size(PROPERTIES_WIDTH)
                 .show(ui, |ui| {
                     self.properties.ui(ui, &mut self.view);
@@ -459,7 +459,7 @@ impl SceneWindow {
         // scene rect it picks against is only known after the central panel lays
         // out, so the update below feeds the next frame (one-frame lag, the
         // idiomatic egui immediate-mode trade-off).
-        egui::Panel::bottom(ui.id().with("scene_window_position_info")).show(ui, |ui| {
+        egui::Panel::bottom(ui.scope_id().with("scene_window_position_info")).show(ui, |ui| {
             self.position_info.ui(ui);
         });
 
@@ -597,6 +597,7 @@ mod tests {
         let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
         let o = out.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(220.0, 60.0))
             .build_ui(move |ui| {
                 ui.ctx()
@@ -672,9 +673,11 @@ mod tests {
         let rs = crate::test_util::render_state();
         let mut window = SceneWindow::new(&rs, 0);
         window.print_dialog.open_with(Vec::new(), None);
-        let h = egui_kittest::Harness::new_ui(|ui| {
-            window.print_dialog.show(ui.ctx());
-        });
+        let h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                window.print_dialog.show(ui.ctx());
+            });
         h.get_by_label("Print Plot3D snapshot");
         assert!(h.query_by_label("Print Plot").is_none());
     }

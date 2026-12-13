@@ -18,10 +18,10 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui_wgpu::RenderState;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    Box3D, Colormap, ColormapMesh3D, ColormapName, CompareImages, Cylinder3D, FitModelChoice,
-    FitWidget, GraphGrid, Hexagon3D, ImageGeometry, ImageView, MeshDrawMode, Plot2D,
-    PlotInteractionMode, PlotWidget, PointMarker, Roi, ScalarFieldView, Scatter3D, ScatterView,
-    SceneWidget, StackView, Vec3, YAxis, egui, mean_plus_std,
+    Box3D, CameraFace, Colormap, ColormapMesh3D, ColormapName, CompareImages, Cylinder3D,
+    FitModelChoice, FitWidget, GraphGrid, Hexagon3D, ImageGeometry, ImageView, MeshDrawMode,
+    Plot2D, PlotInteractionMode, PlotWidget, PointMarker, Roi, ScalarFieldView, Scatter3D,
+    ScatterView, SceneWidget, StackView, Vec3, YAxis, egui, mean_plus_std,
 };
 
 /// A scene is a closure that draws into the harness root `Ui` each frame.
@@ -44,6 +44,7 @@ fn capture(
 
     let renderer = WgpuTestRenderer::from_render_state(render_state);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(size.0, size.1))
         .with_pixels_per_point(pixels_per_point)
         .with_max_steps(16)
@@ -234,7 +235,7 @@ fn main() {
 
     // 7. FitWidget — an iterative Gaussian fit over noisy data (renders as an
     //    embedded window under kittest's embed_viewports default).
-    capture("fit_widget", (700.0, 540.0), 1.5, |rs| {
+    capture("fit_widget", (490.0, 440.0), 1.5, |rs| {
         let mut fit = FitWidget::new(rs, 0);
         fit.set_open(true);
         let (x, y) = build_fit_data();
@@ -291,6 +292,7 @@ fn main() {
         let mut view = ScalarFieldView::new(rs, 0);
         assert!(view.set_data(rs, &data, n, n, n), "cubic volume is valid");
         view.add_auto_isosurface(mean_plus_std, egui::Color32::from_rgb(255, 70, 90));
+        view.scene_mut().set_viewpoint(CameraFace::Side);
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 view.show(ui);
@@ -305,6 +307,7 @@ fn main() {
         scene.add_item(build_ripple_mesh());
         add_cylindrical_volumes(&mut scene);
         scene.set_bounds(rs, (Vec3::new(-4.0, -4.0, -1.5), Vec3::new(4.0, 4.0, 3.0)));
+        scene.set_viewpoint(CameraFace::Side);
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 scene.show(ui);
@@ -318,6 +321,7 @@ fn main() {
         let mut scene = SceneWidget::new(rs, 0);
         scene.add_item(build_scatter3d());
         scene.set_bounds(rs, (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)));
+        scene.set_viewpoint(CameraFace::Side);
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 scene.show(ui);

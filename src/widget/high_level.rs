@@ -1631,7 +1631,7 @@ fn qt_row_label(ui: &mut egui::Ui, text: &str, row: f32) -> egui::Response {
         color,
     );
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     if ui.is_rect_visible(rect) {
         let down = crate::widget::qt_font_metrics::drawn_text_offset(row, line)
             + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
@@ -1654,7 +1654,7 @@ fn qt_bold_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
     );
     let height = crate::widget::qt_font_metrics::height(ui.ctx(), &body);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     if ui.is_rect_visible(rect) {
         ui.painter().galley(rect.min, galley, color);
     }
@@ -1869,7 +1869,7 @@ fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::S
 /// The empty items (spacers) a run of a toolbar row laid out: egui keeps no
 /// widget of zero size, so they are recorded here.
 fn toolbar_spacers_id() -> egui::Id {
-    egui::Id::new("rsplot_toolbar_spacers")
+    egui::Id::unique("rsplot_toolbar_spacers")
 }
 
 fn record_toolbar_spacer(ctx: &egui::Context, rect: egui::Rect) {
@@ -2081,11 +2081,11 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
         let button = ui
             .interact(
                 button_rect,
-                ui.id().with(("toolbar_extension", k)),
+                ui.scope_id().with(("toolbar_extension", k)),
                 egui::Sense::click(),
             )
             .on_hover_text("More");
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "»"));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "»"));
         if ui.is_rect_visible(button_rect) {
             if button.hovered() {
                 ui.painter().rect_filled(
@@ -8735,7 +8735,7 @@ impl PlotWidget {
         let current = self.backend.plot().limits;
         // Edits are held here until the field is released or loses focus
         // (silx `editingFinished`), so a drag does not move the plot per step.
-        let key = ui.id().with("limits_toolbar");
+        let key = ui.scope_id().with("limits_toolbar");
         let pending: Option<(f64, f64, f64, f64)> = ui.data(|d| d.get_temp(key));
         let (mut xmin, mut xmax, mut ymin, mut ymax) = pending.unwrap_or(current);
         let mut edited = false;
@@ -8938,8 +8938,13 @@ impl PlotWidget {
             ),
         );
         // Registered before the buttons so that they stay on top of it.
-        let background = (!kind.has_options_button())
-            .then(|| ui.interact(row, ui.id().with("toolbar_options"), egui::Sense::click()));
+        let background = (!kind.has_options_button()).then(|| {
+            ui.interact(
+                row,
+                ui.scope_id().with("toolbar_options"),
+                egui::Sense::click(),
+            )
+        });
         let result = toolbar_row(ui, |ui| {
             let result = body(self, ui, &mut out);
             if kind.has_options_button() {
@@ -12286,7 +12291,7 @@ impl PositionBar {
     ) {
         self.info.show_bar(
             ui,
-            egui::Id::new(plot_id).with("position_bar"),
+            egui::Id::unique(plot_id).with("position_bar"),
             shown,
             snapped,
             extra,
@@ -12420,7 +12425,7 @@ impl Plot1D {
     /// Create a 1D plot with default X/Y labels and major grid enabled.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let window = |name: &str, width, height| {
-            DetachedWindow::new(egui::Id::new(id).with(name), egui::vec2(width, height))
+            DetachedWindow::new(egui::Id::unique(id).with(name), egui::vec2(width, height))
         };
         Self {
             inner: curves_plot(render_state, id),
@@ -13090,7 +13095,7 @@ impl Plot1D {
         let Some(picker) = &mut self.fit_picker else {
             return;
         };
-        let id = egui::Id::new(self.inner.plot().id).with("fit_picker_window");
+        let id = egui::Id::unique(self.inner.plot().id).with("fit_picker_window");
         let (mut ok, mut cancel) = (false, false);
         // silx `FitAction._initFit` makes a new dialog each time
         // (actions/fit.py:237), so no geometry is kept.
@@ -13582,12 +13587,12 @@ impl HistogramWidget {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let stats_row = row(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
         let controls_row = row(crate::widget::form::body_line_edit_height(ui));
-        egui::Panel::bottom(ui.id().with("histogram_stats"))
+        egui::Panel::bottom(ui.scope_id().with("histogram_stats"))
             .frame(stats_row.0)
             .show_separator_line(false)
             .exact_size(stats_row.1)
             .show(ui, |ui| self.show_statistics(ui));
-        egui::Panel::bottom(ui.id().with("histogram_controls"))
+        egui::Panel::bottom(ui.scope_id().with("histogram_controls"))
             .frame(controls_row.0)
             .show_separator_line(false)
             .exact_size(controls_row.1)
@@ -13791,7 +13796,7 @@ impl PixelHistogramWindow {
             widget: HistogramWidget::new(render_state, id),
             open: false,
             window: DetachedWindow::new(
-                egui::Id::new(id).with("pixel_histogram_window"),
+                egui::Id::unique(id).with("pixel_histogram_window"),
                 egui::vec2(520.0, 480.0),
             ),
         }
@@ -14714,7 +14719,7 @@ impl Plot2D {
             selection_draw: SelectionDraw::default(),
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             median_filter_window: DetachedWindow::new(
-                egui::Id::new(id).with("median_filter_window"),
+                egui::Id::unique(id).with("median_filter_window"),
                 egui::vec2(227.0, 48.0),
             ),
             position: PositionBar::new(),
@@ -14825,7 +14830,7 @@ impl Plot2D {
             &mut self.mask_tools,
             crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
         );
-        let id = egui::Id::new(self.inner.plot().id).with("mask_tools_dock");
+        let id = egui::Id::unique(self.inner.plot().id).with("mask_tools_dock");
         let hint = crate::widget::mask_tools::panel_hint(ui);
         let response = crate::widget::dock::dock_widget(ui, id, "Mask", None, hint, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -15460,8 +15465,8 @@ impl Plot2D {
     /// ```
     pub fn show_median_filter_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
         let plot_id = self.backend().plot().id;
-        let open_id = egui::Id::new(plot_id).with("median_filter_open");
-        let params_id = egui::Id::new(plot_id).with("median_filter_params");
+        let open_id = egui::Id::unique(plot_id).with("median_filter_open");
+        let params_id = egui::Id::unique(plot_id).with("median_filter_params");
 
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
 
@@ -15519,7 +15524,7 @@ impl Plot2D {
     /// toolbar row.
     pub fn symbol_tool_button(&mut self, ui: &mut egui::Ui) {
         let plot_id = self.backend().plot().id;
-        let size_id = egui::Id::new(plot_id).with("symbol_tool_size");
+        let size_id = egui::Id::unique(plot_id).with("symbol_tool_size");
         let mut size = symbol_tool_size(ui.data(|d| d.get_temp::<f32>(size_id)));
 
         // A `QMenu` closes on a triggered action, not on a click in its slider
@@ -18376,11 +18381,11 @@ impl ImageView {
                 .with_orientation(crate::widget::alpha_slider::AlphaSliderOrientation::Horizontal),
             interpolation: InterpolationMode::default(),
             interp_window: DetachedWindow::new(
-                egui::Id::new(image_id).with("interp_window"),
+                egui::Id::unique(image_id).with("interp_window"),
                 egui::vec2(200.0, 90.0),
             ),
             alpha_window: DetachedWindow::new(
-                egui::Id::new(image_id).with("alpha_window"),
+                egui::Id::unique(image_id).with("alpha_window"),
                 egui::vec2(260.0, 80.0),
             ),
             aggregation: AggregationMode::default(),
@@ -18710,7 +18715,7 @@ impl ImageView {
         let mut colorbar_clicked = false;
         let mut histograms_clicked = false;
         let show_histograms = self.show_side_histograms;
-        let id = egui::Id::new(plot_id);
+        let id = egui::Id::unique(plot_id);
         // silx buttons: `ShowSideHistogramsAction` (ImageView.py:345) and
         // `AggregationModeAction`.
         let mut tools = |ui: &mut egui::Ui| {
@@ -18797,7 +18802,7 @@ impl ImageView {
     /// from the toolbar's `interp` button. silx has no interpolation toolbar
     /// action; this is a port-specific control, surfaced like the others.
     fn show_interp_window(&mut self, ui: &mut egui::Ui) {
-        let open_id = egui::Id::new(self.image_plot.plot().id).with("interp_open");
+        let open_id = egui::Id::unique(self.image_plot.plot().id).with("interp_open");
         if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
             return;
         }
@@ -18823,7 +18828,7 @@ impl ImageView {
     /// The detached "Alpha" window (the active-image transparency slider, silx
     /// `ActiveImageAlphaSlider`), opened from the toolbar's `alpha` button.
     fn show_alpha_window(&mut self, ui: &mut egui::Ui) {
-        let open_id = egui::Id::new(self.image_plot.plot().id).with("alpha_open");
+        let open_id = egui::Id::unique(self.image_plot.plot().id).with("alpha_open");
         if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
             return;
         }
@@ -20745,7 +20750,7 @@ impl ScatterView {
                 value: vs[i],
             })
         });
-        let id = egui::Id::new(self.inner.plot().id).with("position_bar");
+        let id = egui::Id::unique(self.inner.plot().id).with("position_bar");
         scatter_position_info(pick).show_bar(ui, id, self.cursor, true, &[]);
     }
 
@@ -20809,7 +20814,7 @@ impl ScatterView {
             return;
         }
         let points = Self::mask_points(&self.points, &self.colormap);
-        let id = egui::Id::new(self.inner.plot().id).with("scatter_mask_dock");
+        let id = egui::Id::unique(self.inner.plot().id).with("scatter_mask_dock");
         let response = crate::widget::dock::dock_widget(
             ui,
             id,
@@ -22665,6 +22670,7 @@ mod tests {
         let seen = out.clone();
         let bar = super::PositionBar::new();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(300.0, 80.0))
             .with_pixels_per_point(1.0)
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
@@ -22766,6 +22772,7 @@ mod tests {
         crate::install(&rs);
         let mut plot = super::Plot1D::new(&rs, 0);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(536.0, 100.0))
             .with_pixels_per_point(1.0)
             .build_ui(move |ui| {
@@ -22820,6 +22827,7 @@ mod tests {
         let laid = std::rc::Rc::new(std::cell::RefCell::new((egui::Pos2::ZERO, Vec::new())));
         let seen = laid.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(716.0, 60.0))
             .with_pixels_per_point(1.0)
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
@@ -22902,6 +22910,7 @@ mod tests {
         let state = plot.inner.mask_panel_state();
         let mut mask = crate::widget::mask_tools::MaskToolsWidget::new(4, 4);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 400.0))
             .build_ui(move |ui| {
                 crate::widget::mask_tools::MaskPanel::show(ui, |panel| {
@@ -23135,6 +23144,7 @@ mod tests {
     /// The pixels `add` renders in a small window.
     fn button_pixels(add: impl Fn(&mut egui::Ui)) -> Vec<u8> {
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(100.0, 60.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -23176,7 +23186,14 @@ mod tests {
         // Window-opener buttons.
         let opener = |icon| {
             button_pixels(move |ui| {
-                ImageView::settings_window_button(ui, egui::Id::new("w"), icon, "t", false, "tip");
+                ImageView::settings_window_button(
+                    ui,
+                    egui::Id::unique("w"),
+                    icon,
+                    "t",
+                    false,
+                    "tip",
+                );
             })
         };
         for name in ["profile1D", "aggregation-mode"] {
@@ -26396,6 +26413,7 @@ mod tests {
         draw: impl Fn(&egui::Painter, &Transform),
     ) -> Ink {
         let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::Vec2::splat(OVERLAY_SIDE as f32))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -26404,7 +26422,7 @@ mod tests {
                 let area = ui.ctx().content_rect();
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(
                     egui::Order::Foreground,
-                    egui::Id::new("overlay"),
+                    egui::Id::unique("overlay"),
                 ));
                 painter.rect_filled(area, 0.0, egui::Color32::WHITE);
                 draw(&painter, &Transform::new(x.0, x.1, y.0, y.1, area));
@@ -26937,6 +26955,7 @@ mod tests {
     fn profile_overlay_hatches_the_area_of_a_width_one_line() {
         const SIDE: u32 = 200;
         let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::Vec2::splat(SIDE as f32))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -26952,7 +26971,7 @@ mod tests {
                 let t = Transform::new(0.0, 10.0, 30.5, 36.5, area);
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(
                     egui::Order::Foreground,
-                    egui::Id::new("hatch"),
+                    egui::Id::unique("hatch"),
                 ));
                 painter.rect_filled(area, 0.0, egui::Color32::WHITE);
                 draw_profile_roi_overlay(
@@ -27056,12 +27075,14 @@ mod tests {
     fn histogram_widget_shows_the_range_label() {
         use egui_kittest::kittest::Queryable;
         let rs = histogram_render_state();
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, w: &mut super::HistogramWidget| {
-                w.show(ui);
-            },
-            super::HistogramWidget::new(&rs, 1),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, w: &mut super::HistogramWidget| {
+                    w.show(ui);
+                },
+                super::HistogramWidget::new(&rs, 1),
+            );
         h.run();
         assert!(h.query_by_label("Range:").is_some());
     }
@@ -27205,6 +27226,7 @@ mod tests {
         let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
         let shown = app.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 400.0))
             .with_pixels_per_point(1.0)
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
@@ -27238,6 +27260,7 @@ mod tests {
         plot.mask_mut().threshold.mode = crate::widget::mask_tools::ThresholdMode::Between;
         let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 1400.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
             .build_ui(move |ui| {
@@ -27358,12 +27381,14 @@ mod tests {
     fn the_roi_stats_actions_are_silx_icons() {
         use egui_kittest::kittest::Queryable;
         let rs = histogram_render_state();
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, (p, w): &mut (super::PlotWidget, crate::RoiStatsWidget)| {
-                p.show_roi_stats_widget(ui, w);
-            },
-            (super::PlotWidget::new(&rs, 0), crate::RoiStatsWidget::new()),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (p, w): &mut (super::PlotWidget, crate::RoiStatsWidget)| {
+                    p.show_roi_stats_widget(ui, w);
+                },
+                (super::PlotWidget::new(&rs, 0), crate::RoiStatsWidget::new()),
+            );
         h.run();
         for name in ["add item/roi", "remove item/roi"] {
             let button = h.get_by_label(name).rect();

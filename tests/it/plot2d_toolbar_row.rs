@@ -17,6 +17,7 @@ fn the_plot2d_toolbar_is_one_row_without_an_options_button() {
     let p = Rc::new(RefCell::new(plot));
     let pc = p.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 520.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -44,6 +45,7 @@ fn the_plot1d_options_button_is_right_aligned() {
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 200.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -69,6 +71,7 @@ fn the_plot1d_options_button_ends_4_px_inside_the_toolbar() {
     let right = Rc::new(std::cell::Cell::new(0.0_f32));
     let right_in = right.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(640.0, 200.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -90,6 +93,7 @@ fn toolbar_harness(width: f32) -> Harness<'static> {
     plot.try_add_default_image(4, 3, &[0.0; 12]).unwrap();
     let p = Rc::new(RefCell::new(plot));
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(width, 520.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

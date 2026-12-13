@@ -96,10 +96,12 @@ fn toolbar_adds_a_couple_through_the_dialog_and_removes_the_selected_row() {
         x: (0.0, 2.0),
         y: (0.0, 2.0),
     });
-    let mut h = Harness::new_ui_state(
-        |ui, (p, w): &mut (PlotWidget, RoiStatsWidget)| p.show_roi_stats_widget(ui, w),
-        (p, RoiStatsWidget::new()),
-    );
+    let mut h = Harness::builder()
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, (p, w): &mut (PlotWidget, RoiStatsWidget)| p.show_roi_stats_widget(ui, w),
+            (p, RoiStatsWidget::new()),
+        );
     h.run();
     h.get_by_label("add item/roi").click();
     h.run();

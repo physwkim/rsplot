@@ -17,7 +17,9 @@ fn position_info_row_has_silx_tooltip_over_its_fields() {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     let mut info = ScenePositionInfo::new();
-    let mut h = Harness::new_ui(move |ui| info.ui(ui));
+    let mut h = Harness::builder()
+        .with_accessibility_check(false)
+        .build_ui(move |ui| info.ui(ui));
     h.run();
     h.get_by_label_contains("Item:").hover();
     h.run();

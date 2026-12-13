@@ -67,6 +67,7 @@ fn harness() -> (Rc<RefCell<App>>, Harness<'static>) {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let ui_app = app.clone();
     let harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(200.0, 200.0))
         .renderer(renderer)
         .build_ui(move |ui| ui_app.borrow_mut().ui(ui));

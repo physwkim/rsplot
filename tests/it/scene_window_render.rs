@@ -74,6 +74,7 @@ fn scene_window_composes_toolbar_scene_and_properties() {
     // The properties panel's iso-surface row ends at 424 px; the scene needs
     // room beside it.
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(560.0, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -132,6 +133,7 @@ fn scene_window_toolbar_switches_mode_and_rotates_the_scene() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -172,6 +174,7 @@ fn scene_window_output_buttons_follow_silx_order() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -193,6 +196,7 @@ fn selection_toggle_sits_between_pan_and_pan_plane_in_the_toolbar() {
     let app = Rc::new(RefCell::new(WindowApp::new(&rs)));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN * 2.0, WIN))
         .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
     harness.run();

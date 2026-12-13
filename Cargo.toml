@@ -21,15 +21,17 @@ resolver = "3"
 # an egui widget + egui-wgpu paint callback. wgpu types are reached through the
 # egui-wgpu re-export to avoid version skew (a duplicate wgpu).
 [dependencies]
-egui = "0.36"
-# The font reader epaint lays text out with (0.36.2 pins 0.44.0): the same
+# egui 0.38 stopped bundling the emoji fonts its 0.36 defaults had; egui's own
+# colour picker labels its copy button `📋` from them.
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+# The font reader epaint lays text out with (0.38.0 pins 0.49.0): the same
 # typo/hhea choice for Qt font metrics (src/widget/qt_font_metrics.rs).
-skrifa = "0.44"
-harfrust = "0.12"
+skrifa = "0.49"
+harfrust = "0.15"
 # Rasterizes the bundled silx toolbar SVG icons (src/widget/icons.rs). No text,
 # font or raster-image features: the icons are plain vector paths + gradients.
 resvg = { version = "0.50", default-features = false, features = ["text"] }
-egui-wgpu = "0.36"
+egui-wgpu = "0.38"
 bytemuck = { version = "1", features = ["derive"] }
 # f16 encoding for the volume ray-caster's premultiplied 3D texture. Already in
 # the tree transitively (via wgpu), so this pins no new major version.
@@ -46,7 +48,7 @@ tiff = "0.11"
 # HDF5 mask save/load (silx MaskToolsWidget HDF5 branch, via h5py). The
 # pure-Rust `rust-hdf5` crate reads/writes HDF5 with no native libhdf5
 # dependency, so it is a plain build-everywhere dependency.
-rust-hdf5 = "0.7.16"
+rust-hdf5 = "0.8.5"
 # Native Save/load file dialog for the toolbar Save action (mirrors silx's QFileDialog).
 rfd = "0.17"
 # System clipboard for the toolbar Copy action (set_image with the wgpu readback RGBA).
@@ -73,8 +75,8 @@ tzdb = "0.7.3"
 
 # Only the example (an eframe app) needs a window + RenderState.
 [dev-dependencies]
-eframe = "0.36"
-egui_kittest = { version = "0.36", features = ["wgpu", "snapshot"] }
+eframe = "0.38"
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
 
 [[example]]
 name = "bootstrap"

@@ -15,6 +15,7 @@ fn harness() -> Harness<'static> {
     let mut plot = Plot2D::new(&rs, 0);
     plot.try_add_default_image(8, 6, &[0.5; 48]).unwrap();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(SIZE)
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

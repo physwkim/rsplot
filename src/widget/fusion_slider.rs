@@ -988,6 +988,7 @@ mod tests {
         let shown = rect.clone();
         let mut value = 0;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(120.0, 40.0))
             .with_pixels_per_point(1.0)
             .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -1044,6 +1045,7 @@ mod tests {
             let shown = rect.clone();
             let mut value = 37;
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(120.0, 40.0))
                 .with_pixels_per_point(1.0)
                 .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -1089,16 +1091,18 @@ mod tests {
     #[test]
     fn arrow_keys_step_a_focused_slider_and_keep_focus() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, value: &mut i32| {
-                ui.horizontal(|ui| {
-                    ui.add(FusionSlider::new(value, 0..=9).name("frame"));
-                    let _ = ui.button("beside");
-                });
-                let _ = ui.button("below");
-            },
-            4,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, value: &mut i32| {
+                    ui.horizontal(|ui| {
+                        ui.add(FusionSlider::new(value, 0..=9).name("frame"));
+                        let _ = ui.button("beside");
+                    });
+                    let _ = ui.button("below");
+                },
+                4,
+            );
         h.key_press(egui::Key::Tab);
         h.run();
         for (key, want) in [
@@ -1119,12 +1123,14 @@ mod tests {
     /// keys step by `pageStep` (10) and Home/End go to the ends.
     #[test]
     fn page_and_home_end_keys_move_a_focused_slider() {
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, value: &mut i32| {
-                ui.add(FusionSlider::new(value, 0..=99));
-            },
-            40,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, value: &mut i32| {
+                    ui.add(FusionSlider::new(value, 0..=99));
+                },
+                40,
+            );
         h.key_press(egui::Key::Tab);
         h.run();
         for (key, want) in [
@@ -1145,6 +1151,7 @@ mod tests {
     fn pixel_slider(value: i32) -> (egui_kittest::Harness<'static, i32>, Pos2) {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_step_dt(0.02)
             .build_ui_state(
                 |ui, value: &mut i32| {
@@ -1266,6 +1273,7 @@ mod tests {
     fn untracked_slider(value: i32) -> (egui_kittest::Harness<'static, (i32, Vec<i32>)>, Pos2) {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_step_dt(0.02)
             .build_ui_state(
                 |ui, state: &mut (i32, Vec<i32>)| {
@@ -1377,6 +1385,7 @@ mod tests {
             delta,
             phase: egui::TouchPhase::Move,
             modifiers,
+            source: egui::MouseWheelSource::Wheel,
         });
         h.run_steps(30);
     }
@@ -1389,6 +1398,7 @@ mod tests {
     fn the_wheel_steps_the_slider_under_the_pointer() {
         use egui::Modifiers;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_step_dt(0.02)
             .build_ui_state(
                 |ui, state: &mut (i32, f32)| {
@@ -1399,7 +1409,7 @@ mod tests {
                             ui.add(FusionSlider::new(&mut state.0, 0..=99).name("px"));
                             ui.add_space(500.0);
                         });
-                    state.1 = out.state.offset.y;
+                    state.1 = out.state.clamped_offset().y;
                 },
                 (50, 0.0),
             );
@@ -1460,16 +1470,18 @@ mod tests {
     #[test]
     fn only_a_focus_from_the_keyboard_is_outlined() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, state: &mut (i32, i32, bool)| {
-                let first = ui.add(FusionSlider::new(&mut state.0, 0..=99).name("first"));
-                ui.add(FusionSlider::new(&mut state.1, 0..=99).name("second"));
-                if std::mem::take(&mut state.2) {
-                    first.request_focus();
-                }
-            },
-            (10, 10, false),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut (i32, i32, bool)| {
+                    let first = ui.add(FusionSlider::new(&mut state.0, 0..=99).name("first"));
+                    ui.add(FusionSlider::new(&mut state.1, 0..=99).name("second"));
+                    if std::mem::take(&mut state.2) {
+                        first.request_focus();
+                    }
+                },
+                (10, 10, false),
+            );
         h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
         h.run();
         let plain = h.render().expect("headless wgpu render");

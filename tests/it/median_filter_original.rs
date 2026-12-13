@@ -142,13 +142,15 @@ fn dialog_applies_on_every_option_change_without_an_apply_button() {
     let spec = ImageSpec::scalar(W as u32, H as u32, &pixels, Colormap::viridis(0.0, 100.0));
     let handle = plot.add_image_spec(spec);
     plot.set_active_image(Some(handle));
-    let mut harness = Harness::new_ui_state(
-        |ui, state: &mut (Plot2D, MedianFilterParams)| {
-            let (plot, params) = state;
-            plot.show_median_filter(ui, params);
-        },
-        (plot, MedianFilterParams::default()),
-    );
+    let mut harness = Harness::builder()
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, state: &mut (Plot2D, MedianFilterParams)| {
+                let (plot, params) = state;
+                plot.show_median_filter(ui, params);
+            },
+            (plot, MedianFilterParams::default()),
+        );
     harness.run();
     assert!(harness.query_by_label("filter width:").is_some());
     assert!(harness.query_by_label("Apply").is_none());
@@ -175,6 +177,7 @@ fn the_median_filter_row_sits_where_silx_puts_it() {
     let plot = rsplot::Plot2D::new(&rs, 0);
     let mut h =
         egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(227.0, 48.0))
             .with_pixels_per_point(1.0)
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))

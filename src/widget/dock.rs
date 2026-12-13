@@ -260,8 +260,8 @@ fn title_bar(
         galley.size(),
     );
     ui.painter().galley(text.min, galley, color);
-    ui.interact(text, ui.id().with("dock_title"), Sense::hover())
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
+    ui.interact(text, ui.scope_id().with("dock_title"), Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
     let (float, close) = title_buttons(bar, features);
     if let Some(float) = float {
         title_button(ui, float, "dock_float", "Float", TitleIcon::Float);
@@ -280,8 +280,8 @@ enum TitleIcon {
 /// One title button in `button`, its pixels as measured on silx: a rounded
 /// 10 px frame of two rings around the icon, centred in the button.
 fn title_button(ui: &mut Ui, button: Rect, id: &str, label: &str, icon: TitleIcon) -> bool {
-    let response = ui.interact(button, ui.id().with(id), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let response = ui.interact(button, ui.scope_id().with(id), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let rect = Rect::from_center_size(button.center(), egui::Vec2::splat(BUTTON_FRAME));
     let g = Color32::from_gray;
     let mut pixels: Vec<(f32, f32, Color32)> = Vec::new();
@@ -459,12 +459,13 @@ mod tests {
             let seen = Rc::new(Cell::new(Rect::NOTHING));
             let s = seen.clone();
             let mut h = Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(1000.0, 620.0))
                 .build_ui(move |ui| {
                     let mut content = Rect::NOTHING;
                     let response = dock_widget_with_features(
                         ui,
-                        Id::new("d"),
+                        Id::unique("d"),
                         "",
                         Some(DockSide::Right),
                         vec2(325.0, 31.0),
@@ -495,6 +496,7 @@ mod tests {
         let dock = Rc::new(Cell::new(Rect::NOTHING));
         let d = dock.clone();
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(1000.0, 620.0))
             .build_ui(move |ui| {
                 let host = ui.available_rect_before_wrap();
@@ -504,7 +506,7 @@ mod tests {
                 ));
                 dock_widget(
                     ui,
-                    Id::new("d"),
+                    Id::unique("d"),
                     "Mask",
                     Some(DockSide::Right),
                     vec2(230.0, 443.0),
@@ -527,7 +529,7 @@ mod tests {
             out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 dock_widget(
                     ui,
-                    Id::new("d"),
+                    Id::unique("d"),
                     "Tools",
                     Some(DockSide::Right),
                     vec2(325.0, 31.0),
@@ -573,7 +575,7 @@ mod tests {
             out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 dock_widget(
                     ui,
-                    Id::new("d"),
+                    Id::unique("d"),
                     "Tools",
                     Some(DockSide::Right),
                     vec2(325.0, 31.0),
@@ -605,6 +607,7 @@ mod tests {
             let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
             let s = seen.clone();
             let mut h = Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(1000.0, 620.0))
                 .build_ui(move |ui| {
                     ui.spacing_mut().item_spacing.y = 20.0;
@@ -613,7 +616,7 @@ mod tests {
                     let hint = vec2(325.0, 31.0);
                     dock_widget(
                         ui,
-                        Id::new("d"),
+                        Id::unique("d"),
                         "Tools",
                         Some(DockSide::Right),
                         hint,

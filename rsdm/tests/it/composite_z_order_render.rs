@@ -55,13 +55,14 @@ fn later_same_order_area_renders_on_top() {
 
     let renderer = WgpuTestRenderer::from_render_state(crate::gpu::render_state());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
         .build_ui(move |ui| {
             let ctx = ui.ctx().clone();
             // Chip FIRST (Background) — a solid red rectangle.
-            egui::Area::new(egui::Id::new("chip"))
+            egui::Area::new(egui::Id::unique("chip"))
                 .order(egui::Order::Background)
                 .fixed_pos(chip.min)
                 .constrain(false)
@@ -74,7 +75,7 @@ fn later_same_order_area_renders_on_top() {
                     );
                 });
             // Title text SECOND (also Background) — must render over the chip.
-            egui::Area::new(egui::Id::new("title"))
+            egui::Area::new(egui::Id::unique("title"))
                 .order(egui::Order::Background)
                 .fixed_pos(text_pos)
                 .constrain(false)

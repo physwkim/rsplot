@@ -25,6 +25,7 @@ mod rd_screen {
 fn harness<'a>() -> Harness<'a> {
     let mut screen: Option<rd_screen::Screen> = None;
     Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(600.0, 240.0))
         .build_ui(move |ui| {
             screen

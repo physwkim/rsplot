@@ -664,8 +664,7 @@ fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui
     let size = nav_button_size(ui);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let response = response.on_hover_text(tooltip);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     if ui.is_rect_visible(rect) {
         paint_push_frame(
             ui,
@@ -710,14 +709,14 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
     let arrow = arrow.on_hover_text(tip);
     button.widget_info(|| {
         egui::WidgetInfo::selected(
-            egui::WidgetType::Button,
+            egui::Role::Button,
             enabled,
             playing,
             "Display dataset movie.",
         )
     });
     arrow.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, playing, "Play options")
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, playing, "Play options")
     });
     if ui.is_rect_visible(rect) {
         for (r, resp) in [(rect, &button), (arrow_rect, &arrow)] {
@@ -987,7 +986,7 @@ pub(crate) fn row_caption(ui: &mut egui::Ui, row: f32, text: &str) {
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
     let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, enabled, text));
     let color = ui.visuals().text_color();
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     ui.painter()
@@ -1764,7 +1763,7 @@ impl ImageStack {
         let slider = egui::vec2(ui.available_width(), row_height(ui));
         dock_widget_with_features(
             ui,
-            ui.id().with("image_stack_slider"),
+            ui.scope_id().with("image_stack_slider"),
             "",
             Some(DockSide::Bottom),
             slider,
@@ -1777,7 +1776,7 @@ impl ImageStack {
         );
         dock_widget_with_features(
             ui,
-            ui.id().with("image_stack_table"),
+            ui.scope_id().with("image_stack_table"),
             "",
             Some(DockSide::Right),
             table,
@@ -1845,7 +1844,7 @@ impl ImageStack {
         let lazy = !self.sources.is_empty();
         let multi = self.urls_editable;
         let removable = lazy && self.urls_editable;
-        let list = ui.id().with("url_list");
+        let list = ui.scope_id().with("url_list");
         let mut remove = BTreeSet::new();
         let mut moved = false;
         if len > 0 {
@@ -2578,7 +2577,7 @@ mod tests {
     fn seed_dataset<T: rust_hdf5::types::H5Type>(
         path: &std::path::Path,
         name: &str,
-        shape: &[usize],
+        shape: &[u64],
         data: &[T],
     ) {
         use rust_hdf5::H5File;
@@ -2719,6 +2718,7 @@ mod tests {
     /// returned.
     fn index_harness() -> egui_kittest::Harness<'static, Vec<NavAction>> {
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 60.0))
             .build_ui_state(
                 |ui, actions: &mut Vec<NavAction>| {
@@ -2777,6 +2777,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let width = |len: usize| {
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(600.0, 60.0))
                 .build_ui(move |ui| {
                     let _ = navigation_toolbar_ui(ui, 0, len, &mut PlayState::default());
@@ -2796,6 +2797,7 @@ mod tests {
     fn a_frame_change_replaces_the_focused_index_text() {
         use crate::widget::form::line_edit_keys::{focus, shown, type_into};
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 60.0))
             .build_ui_state(
                 |ui, (current, actions): &mut (usize, Vec<NavAction>)| {
@@ -2829,6 +2831,7 @@ mod tests {
         crate::install(&rs);
         let stack = ImageStack::new(&rs, 0);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 400.0))
             .build_ui_state(
                 |ui, stack: &mut ImageStack| {
@@ -2862,6 +2865,7 @@ mod tests {
         let mut stack = ImageStack::new(&rs, 0);
         stack.set_frames(vec![frame("a"), frame("b")]);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 400.0))
             .build_ui_state(
                 |ui, stack: &mut ImageStack| {
@@ -2889,12 +2893,14 @@ mod tests {
     #[test]
     fn play_button_is_a_camera_toggle_with_silx_tooltip() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, play: &mut PlayState| {
-                let _ = navigation_toolbar_ui(ui, 0, 3, play);
-            },
-            PlayState::default(),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, play: &mut PlayState| {
+                    let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                },
+                PlayState::default(),
+            );
         h.run();
         h.get_by_label("Display dataset movie.").click();
         h.run();
@@ -2906,13 +2912,15 @@ mod tests {
     #[test]
     fn the_play_arrow_shows_the_play_buttons_tooltip() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, play: &mut PlayState| {
-                let _ = navigation_toolbar_ui(ui, 0, 3, play);
-                ui.add_space(100.0);
-            },
-            PlayState::default(),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, play: &mut PlayState| {
+                    let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                    ui.add_space(100.0);
+                },
+                PlayState::default(),
+            );
         h.run();
         h.get_by_label("Play options").hover();
         h.run_steps(8);
@@ -2925,14 +2933,16 @@ mod tests {
     #[test]
     fn the_play_options_stay_open_until_a_click_outside() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, play: &mut PlayState| {
-                let _ = navigation_toolbar_ui(ui, 0, 3, play);
-                ui.add_space(200.0);
-                ui.label("outside");
-            },
-            PlayState::default(),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, play: &mut PlayState| {
+                    let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                    ui.add_space(200.0);
+                    ui.label("outside");
+                },
+                PlayState::default(),
+            );
         h.run();
         h.get_by_label("Play options").click();
         h.run();
@@ -2952,13 +2962,15 @@ mod tests {
     fn a_new_frame_rate_restarts_the_movie_interval() {
         use egui_kittest::kittest::Queryable;
         for (arrow, next) in [("Increase FPS", None), ("Increase step", Some(2))] {
-            let mut h = egui_kittest::Harness::new_ui_state(
-                |ui, play: &mut PlayState| {
-                    let _ = navigation_toolbar_ui(ui, 0, 3, play);
-                    ui.add_space(200.0);
-                },
-                PlayState::default(),
-            );
+            let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui_state(
+                    |ui, play: &mut PlayState| {
+                        let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                        ui.add_space(200.0);
+                    },
+                    PlayState::default(),
+                );
             h.run();
             h.get_by_label("Play options").click();
             h.run();
@@ -2975,12 +2987,14 @@ mod tests {
     #[test]
     fn the_play_option_captions_are_not_selectable() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, play: &mut PlayState| {
-                let _ = navigation_toolbar_ui(ui, 0, 3, play);
-            },
-            PlayState::default(),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, play: &mut PlayState| {
+                    let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                },
+                PlayState::default(),
+            );
         h.run();
         h.get_by_label("Play options").click();
         h.run_steps(2);
@@ -3009,13 +3023,15 @@ mod tests {
     #[test]
     fn the_play_options_are_spin_boxes_stepped_by_their_arrows() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, play: &mut PlayState| {
-                let _ = navigation_toolbar_ui(ui, 0, 3, play);
-                ui.add_space(200.0);
-            },
-            PlayState::default(),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, play: &mut PlayState| {
+                    let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                    ui.add_space(200.0);
+                },
+                PlayState::default(),
+            );
         h.run();
         h.get_by_label("Play options").click();
         h.run();
@@ -3175,9 +3191,11 @@ mod tests {
     #[test]
     fn browser_shows_a_zero_based_index_and_the_limits() {
         use egui_kittest::kittest::Queryable;
-        let h = egui_kittest::Harness::new_ui(|ui| {
-            let _ = navigation_toolbar_ui(ui, 1, 5, &mut PlayState::default());
-        });
+        let h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                let _ = navigation_toolbar_ui(ui, 1, 5, &mut PlayState::default());
+            });
         assert!(h.query_by_label_contains("limits: 0, 4").is_some());
         assert!(h.query_by_label("2/5").is_none());
     }

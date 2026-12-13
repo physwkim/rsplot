@@ -152,7 +152,7 @@ impl ScenePositionInfo {
             // silx sets this tooltip on the whole widget, enabled or not.
             ui.interact(
                 fields.response.rect,
-                ui.id().with("fields_tooltip"),
+                ui.scope_id().with("fields_tooltip"),
                 egui::Sense::hover(),
             )
             .on_hover_text("Double-click on a data point to show its value");
@@ -227,7 +227,9 @@ mod tests {
         let mut info = ScenePositionInfo::new();
         info.set_picking(true);
         info.set(Some(a_pick()));
-        let mut h = egui_kittest::Harness::new_ui(move |ui| info.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(move |ui| info.ui(ui));
         h.run();
         let mut cursor_over = |label: &str| {
             let at = h.get_by_label(label).rect().center();

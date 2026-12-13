@@ -66,6 +66,7 @@ fn render_table(address: &str, values: Option<&[i64]>) -> u32 {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(300.0, 240.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

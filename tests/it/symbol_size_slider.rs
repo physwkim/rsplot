@@ -16,6 +16,7 @@ fn the_symbol_size_is_a_slider() {
     let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let p = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -43,6 +44,7 @@ fn the_symbol_menu_stays_open_on_a_slider_click() {
     let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let p = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

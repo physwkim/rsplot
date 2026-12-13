@@ -147,9 +147,8 @@ impl LegendSelector {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
             self.rects.push(rect);
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &row.legend)
-            });
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row.legend));
             // silx `paint`: State_MouseOver fills the palette highlight.
             let bg = if row.active || response.hovered() {
                 ui.visuals().selection.bg_fill
@@ -455,10 +454,12 @@ mod tests {
         });
         let rows = [row("first")];
         let mut got = Vec::new();
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, w: &mut LegendSelector| got.extend(w.show(ui, &rows)),
-            w,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, w: &mut LegendSelector| got.extend(w.show(ui, &rows)),
+                w,
+            );
         h.run();
         h.get_by_role(egui::accesskit::Role::TextInput).click();
         h.run();

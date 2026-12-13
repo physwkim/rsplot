@@ -206,7 +206,7 @@ struct ActionClicks {
 
 /// silx `ParametersTab`: a [`form::tab_widget`] of the one tab `title`.
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let id = ui.id().with(("parameters_tab", title));
+    let id = ui.scope_id().with(("parameters_tab", title));
     form::tab_widget(ui, id, &[title], &mut 0, |ui, _| add(ui))
 }
 
@@ -348,7 +348,7 @@ const SENSITIVITY: &str = "Sensitivity";
 const STRIP_THRESHOLD: &str = "Strip threshold factor";
 
 fn entry_id(label: &str) -> egui::Id {
-    egui::Id::new(("fit_config_entry", label))
+    egui::Id::unique(("fit_config_entry", label))
 }
 
 /// silx `setDefault`'s `setText` on every entry (FitConfig.py:363-365): a
@@ -751,7 +751,7 @@ fn item_label(ui: &mut egui::Ui, text: &str) {
         egui::vec2(galley.size().x, ui.available_height()),
         egui::Sense::hover(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let top = rect.top()
         + qt_font_metrics::aligned_rect_offset(rect.height(), height)
@@ -778,7 +778,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
             egui::Rect::from_center_size(cell.center(), size),
             egui::Sense::hover(),
         );
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
         let line = qt_font_metrics::height(ui.ctx(), &font);
         let top = cell.top()
             + qt_font_metrics::drawn_text_offset(cell.height(), line)
@@ -1044,7 +1044,7 @@ fn config_dialog_layout(
     // The pane takes the width it is given; a window offers more than silx's.
     ui.set_max_width(CONFIG_PAGE.x + 4.0);
     let mut selected = current;
-    let id = ui.id().with("fit_config_tabs");
+    let id = ui.scope_id().with("fit_config_tabs");
     form::tab_widget(ui, id, &titles, &mut selected, |ui, shown| {
         ui.set_min_size(CONFIG_PAGE);
         ui.painter().rect_filled(ui.min_rect(), 0.0, fill);
@@ -1726,7 +1726,7 @@ fn constraint_value_cells(
         }
     };
     for (column, shown) in [(ValueColumn::Val1, val1), (ValueColumn::Val2, val2)] {
-        let id = egui::Id::new(("fit_value_cell", i, column as u8));
+        let id = egui::Id::unique(("fit_value_cell", i, column as u8));
         let col = 6 + column as usize;
         if let Some(text) = table_cell(ui, col, ROW_HEIGHT, false, |ui| text_cell(ui, id, &shown)) {
             apply_value_text(constraints, i, column, &text, names, typed);
@@ -2019,7 +2019,7 @@ impl FitWidget {
     pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
-                egui::Id::new(plot_id).with("fit_widget"),
+                egui::Id::unique(plot_id).with("fit_widget"),
                 egui::vec2(430.0, 393.0),
             ),
             open: false,
@@ -2886,7 +2886,7 @@ impl FitWidget {
                                 });
                                 match self.initial_params.as_mut() {
                                     Some(p0) if p0.len() == n => {
-                                        let id = egui::Id::new(("fit_estimation_cell", i));
+                                        let id = egui::Id::unique(("fit_estimation_cell", i));
                                         let typed = table_cell(ui, 2, ROW_HEIGHT, false, |ui| {
                                             text_cell(ui, id, &value_cell_text(p0[i]))
                                         });
@@ -2896,7 +2896,7 @@ impl FitWidget {
                                         }
                                     }
                                     _ => {
-                                        let id = egui::Id::new(("fit_estimation_cell", i));
+                                        let id = egui::Id::unique(("fit_estimation_cell", i));
                                         // silx edits the table before any
                                         // estimate: the other rows are 0.
                                         let typed = table_cell(ui, 2, ROW_HEIGHT, false, |ui| {
@@ -2991,6 +2991,7 @@ mod tests {
 
     fn row_harness(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 200.0))
             .build_ui(add);
         h.run();
@@ -3069,6 +3070,7 @@ mod tests {
         fit.borrow_mut().set_title("Fitting curve");
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
@@ -3097,6 +3099,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, ui.max_rect().size());
@@ -3119,6 +3122,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, ui.max_rect().size());
@@ -3152,6 +3156,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
@@ -3180,6 +3185,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
@@ -3207,6 +3213,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(300.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 393.0));
@@ -3222,6 +3229,7 @@ mod tests {
             delta: egui::vec2(-200.0, 0.0),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
         });
         h.run();
         h.run();
@@ -3239,6 +3247,7 @@ mod tests {
     fn the_column_header_stays_put_when_the_table_scrolls_vertically() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 200.0))
             .build_ui(|ui| {
                 icons::fusion_scroll_area(
@@ -3272,6 +3281,7 @@ mod tests {
             delta: egui::vec2(0.0, -100.0),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
         });
         h.run();
         h.run();
@@ -3291,6 +3301,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
@@ -3344,6 +3355,7 @@ mod tests {
             fit.borrow_mut().set_open(true);
             let host = fit.clone();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(429.0, 393.0))
                 .with_pixels_per_point(ppp)
                 .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
@@ -3382,6 +3394,7 @@ mod tests {
                 let advance = std::rc::Rc::new(std::cell::Cell::new(0.0));
                 let seen = advance.clone();
                 let mut plain = egui_kittest::Harness::builder()
+                    .with_accessibility_check(false)
                     .with_size(egui::vec2(160.0, 45.0))
                     .with_pixels_per_point(ppp)
                     .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
@@ -3419,6 +3432,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
@@ -3447,6 +3461,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -3485,6 +3500,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
@@ -3524,6 +3540,7 @@ mod tests {
         let widest = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
         let seen = widest.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 seen.set(icons::fusion_combo_hint_width(
@@ -3571,6 +3588,7 @@ mod tests {
     fn action_buttons_sit_on_whole_pixels() {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(407.4, 60.0))
             .build_ui(|ui| {
                 action_buttons(ui, true);
@@ -3592,6 +3610,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -3624,6 +3643,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
@@ -3644,6 +3664,7 @@ mod tests {
     fn the_selected_fit_tab_opens_into_its_pane() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(300.0, 100.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -3699,6 +3720,7 @@ mod tests {
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -3750,6 +3772,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
@@ -3770,6 +3793,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(429.0, 393.0))
             .build_ui(move |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
@@ -4062,7 +4086,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            text_cell(ui, egui::Id::new("cell"), "       0");
+            text_cell(ui, egui::Id::unique("cell"), "       0");
         });
         out.textures_delta.clear();
         let white = ctx.global_style().visuals.extreme_bg_color;
@@ -4184,6 +4208,7 @@ mod tests {
 
     fn labels_of(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 400.0))
             .build_ui(add);
         h.run();
@@ -4195,6 +4220,7 @@ mod tests {
     fn enter_does_not_toggle_a_focused_checkbox() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 400.0))
             .build_ui_state(constraints_group, FitConstraintFlags::default());
         h.run();
@@ -4288,6 +4314,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(widget));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(700.0, 900.0))
             .build_ui(move |ui| host.borrow_mut().show(ui.ctx()));
         h.run();
@@ -4311,6 +4338,7 @@ mod tests {
         let mut widget = gaussian_fit_widget();
         widget.set_open(true);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(700.0, 900.0))
             .build_ui_state(|ui, w: &mut FitWidget| w.show(ui.ctx()), widget);
         h.run();
@@ -4472,6 +4500,7 @@ mod tests {
             offset: 0.0,
         };
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(300.0, 100.0))
             .build_ui_state(
                 |ui, s: &mut State| {
@@ -4482,7 +4511,7 @@ mod tests {
                         });
                         ui.add_space(500.0);
                     });
-                    s.offset = scroll.state.offset.y;
+                    s.offset = scroll.state.clamped_offset().y;
                 },
                 state,
             );
@@ -4498,6 +4527,7 @@ mod tests {
                 phase: egui::TouchPhase::Move,
                 delta: egui::vec2(0.0, y),
                 modifiers,
+                source: egui::MouseWheelSource::Wheel,
             });
             h.run();
             (h.state().value, h.state().offset)
@@ -4517,6 +4547,7 @@ mod tests {
                 phase: egui::TouchPhase::Move,
                 delta: egui::vec2(0.0, y),
                 modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
             });
             h.run();
             h.state().value
@@ -4529,6 +4560,7 @@ mod tests {
             phase: egui::TouchPhase::Move,
             delta: egui::vec2(0.0, -1.0),
             modifiers: none,
+            source: egui::MouseWheelSource::Wheel,
         });
         h.run();
         assert_eq!(h.state().value, 73);
@@ -4555,7 +4587,7 @@ mod tests {
                 &mut value,
                 3..=101,
                 step_by_two,
-                egui::Id::new("c"),
+                egui::Id::unique("c"),
                 "t",
             )
             .rect;
@@ -4590,6 +4622,7 @@ mod tests {
             ..BackgroundConfig::default()
         };
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 600.0))
             .build_ui_state(
                 |ui, c: &mut BackgroundConfig| {
@@ -5390,6 +5423,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         let shows =
@@ -5441,6 +5475,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(widget));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
@@ -5499,6 +5534,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
@@ -5524,6 +5560,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
@@ -5580,6 +5617,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
@@ -5613,6 +5651,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
@@ -5667,6 +5706,7 @@ mod tests {
         let fit = std::rc::Rc::new(std::cell::RefCell::new(fit));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
@@ -5735,6 +5775,7 @@ mod tests {
         fit.open_config_dialog(ConfigTab::Constraints);
         fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
         h.run();
@@ -5763,6 +5804,7 @@ mod tests {
                 fit.open_config_dialog(ConfigTab::Constraints);
             }
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(900.0, 700.0))
                 .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
             h.run();
@@ -5783,6 +5825,7 @@ mod tests {
             let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
             let host = fit.clone();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(900.0, 700.0))
                 .build_ui(move |ui| {
                     // The widget in the corner, clear of the centred dialogs.
@@ -5836,6 +5879,7 @@ mod tests {
         for same_pass in [true, false] {
             for background_on_top in [false, true] {
                 let mut h = egui_kittest::Harness::builder()
+                    .with_accessibility_check(false)
                     .with_size(egui::vec2(900.0, 700.0))
                     .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), gaussian_fit_widget());
                 open(h.state_mut(), !background_on_top);
@@ -5872,6 +5916,7 @@ mod tests {
                 fit.open_config_dialog(ConfigTab::Constraints);
             }
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(900.0, 700.0))
                 .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
             h.run();
@@ -5897,6 +5942,7 @@ mod tests {
             let fit = std::rc::Rc::new(std::cell::RefCell::new(fit));
             let host = fit.clone();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(900.0, 700.0))
                 .build_ui(move |ui| {
                     // The widget in the corner, clear of the centred dialogs.
@@ -6515,6 +6561,7 @@ mod tests {
         widget.set_open(true);
         widget.message = Some(MessageBox::open("Estimate Error", "boom".to_owned()));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(700.0, 600.0))
             .build_ui_state(|ui, w: &mut FitWidget| w.show(ui.ctx()), widget);
         h.run();

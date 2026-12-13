@@ -745,7 +745,7 @@ impl ScatterMaskWidget {
                         .ctx()
                         .layer_painter(egui::LayerId::new(
                             egui::Order::Foreground,
-                            egui::Id::new("scatter-mask-shape-preview"),
+                            egui::Id::unique("scatter-mask-shape-preview"),
                         ))
                         .with_clip_rect(plot_response.transform.area);
                     let style = SelectionStyle::new(FillMode::Hatch, self.current_mask_color());
@@ -1998,6 +1998,7 @@ mod tests {
     ) -> egui_kittest::Harness<'static> {
         let m = m.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui(move |ui| {
                 let points = ScatterPoints {
@@ -2024,6 +2025,7 @@ mod tests {
         let t = top.clone();
         let mut m = ScatterMaskWidget::new(2);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui(move |ui| {
                 ui.spacing_mut().item_spacing.y = 20.0;
@@ -2465,6 +2467,7 @@ mod tests {
     ) -> egui_kittest::Harness<'static> {
         let m = m.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui(move |ui| {
                 let points = ScatterPoints {

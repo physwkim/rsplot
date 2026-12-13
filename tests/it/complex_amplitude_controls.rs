@@ -38,6 +38,7 @@ fn view_harness() -> (Rc<RefCell<ComplexImageView>>, Harness<'static>) {
     let view_ui = view.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

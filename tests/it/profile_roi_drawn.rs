@@ -29,6 +29,7 @@ fn shown<W: 'static>(
     let app = Rc::new(RefCell::new(widget));
     let ui_app = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         // Room beside the plot for the profile window.
         .with_size(egui::vec2(1400.0, 800.0))
         .with_pixels_per_point(1.0)

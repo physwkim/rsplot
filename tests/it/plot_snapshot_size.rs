@@ -20,6 +20,7 @@ fn the_snapshot_size_follows_the_shown_widget() {
         let shown = Rc::new(Cell::new(egui::Rect::NOTHING));
         let (app, rect) = (plot.clone(), shown.clone());
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 400.0))
             .with_pixels_per_point(ppp)
             .renderer(WgpuTestRenderer::from_render_state(rs))

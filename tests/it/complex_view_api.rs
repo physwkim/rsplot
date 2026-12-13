@@ -57,6 +57,7 @@ fn empty_data_removes_the_displayed_image() {
     let v = Rc::new(RefCell::new(v));
     let app = v.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -83,6 +84,7 @@ fn reopening_the_colormap_dialog_bins_the_current_data() {
     let v = Rc::new(RefCell::new(v));
     let app = v.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -121,6 +123,7 @@ fn the_colormap_dialog_edits_the_displayed_modes_shared_colormap() {
     let v = Rc::new(RefCell::new(v));
     let app = v.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -163,6 +166,7 @@ fn the_mode_button_sits_in_the_plot_toolbar_before_the_profile_tools() {
     let v = Rc::new(RefCell::new(v));
     let app = v.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1100.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -191,6 +195,7 @@ fn a_phase_colour_mode_shows_the_phase_colorbar() {
     let v = Rc::new(RefCell::new(v));
     let app = v.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))

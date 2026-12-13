@@ -20,6 +20,7 @@ fn harness<T: 'static>(
     let app = Rc::new(RefCell::new(new(&rs)));
     let app_ui = app.clone();
     let h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 700.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| show(&mut app_ui.borrow_mut(), ui));

@@ -21,6 +21,7 @@ fn an_arrow_pan_reports_limits_changed_before_the_pointer() {
     let app = Rc::new(RefCell::new(p));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(500.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

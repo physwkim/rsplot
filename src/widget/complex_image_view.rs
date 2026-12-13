@@ -1396,9 +1396,11 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let noto = crate::test_util::NOTO_SANS;
         let mut d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            d.show(ui.ctx());
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                d.show(ui.ctx());
+            });
         let mut defs = egui::FontDefinitions::default();
         defs.font_data.insert(
             "noto".into(),
@@ -1431,15 +1433,17 @@ mod tests {
     fn range_dialog_harness(
         dialog: AmplitudeRangeDialog,
     ) -> egui_kittest::Harness<'static, RangeDialogRun> {
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, (dialog, shown): &mut RangeDialogRun| {
-                let out = dialog.show(ui.ctx());
-                if out != (None, false) {
-                    shown.push(out);
-                }
-            },
-            (dialog, Vec::new()),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (dialog, shown): &mut RangeDialogRun| {
+                    let out = dialog.show(ui.ctx());
+                    if out != (None, false) {
+                        shown.push(out);
+                    }
+                },
+                (dialog, Vec::new()),
+            );
         h.run();
         h
     }
@@ -1517,16 +1521,18 @@ mod tests {
     fn press_in_range_dialog(key: egui::Key, focus: bool) -> (Option<(Option<f32>, f32)>, bool) {
         use egui_kittest::kittest::Queryable;
         let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (Some(4.0), 2.0));
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, state: &mut (AmplitudeRangeDialog, Option<(Option<f32>, f32)>, bool)| {
-                if !state.2 {
-                    let (range, done) = state.0.show(ui.ctx());
-                    state.1 = range.or(state.1);
-                    state.2 = done;
-                }
-            },
-            (d, None, false),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut (AmplitudeRangeDialog, Option<(Option<f32>, f32)>, bool)| {
+                    if !state.2 {
+                        let (range, done) = state.0.show(ui.ctx());
+                        state.1 = range.or(state.1);
+                        state.2 = done;
+                    }
+                },
+                (d, None, false),
+            );
         h.run();
         h.state_mut().0.delta_text = "3".to_owned();
         if focus {
@@ -1559,14 +1565,16 @@ mod tests {
     #[test]
     fn the_open_range_dialog_keeps_keys_from_the_dialog_below() {
         let dialog = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, (dialog, below, done): &mut (AmplitudeRangeDialog, u32, bool)| {
-                *below += u32::from(crate::widget::print_dialog::escape_rejects(ui));
-                *below += u32::from(crate::widget::print_dialog::enter_presses_default(ui));
-                *done = *done || dialog.show(ui.ctx()).1;
-            },
-            (dialog, 0, false),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (dialog, below, done): &mut (AmplitudeRangeDialog, u32, bool)| {
+                    *below += u32::from(crate::widget::print_dialog::escape_rejects(ui));
+                    *below += u32::from(crate::widget::print_dialog::enter_presses_default(ui));
+                    *done = *done || dialog.show(ui.ctx()).1;
+                },
+                (dialog, 0, false),
+            );
         for key in [egui::Key::Escape, egui::Key::Enter] {
             h.run();
             h.key_press(key);
@@ -1594,6 +1602,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let dialog = Some(AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0)));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(
                 |ui, (dialog, clicks): &mut (Option<AmplitudeRangeDialog>, u32)| {
@@ -1637,9 +1646,11 @@ mod tests {
     fn a_click_on_a_menu_entry_icon_picks_its_mode() {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut picked = None;
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            picked = mode_toolbar_ui(ui, ComplexMode::Absolute).mode.or(picked);
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                picked = mode_toolbar_ui(ui, ComplexMode::Absolute).mode.or(picked);
+            });
         h.get_by_label(&mode_tooltip(ComplexMode::Absolute)).click();
         h.run();
         let entry = h.get_by_label(ComplexMode::Phase.label()).rect();

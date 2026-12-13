@@ -92,6 +92,7 @@ fn profile_mode_drag_samples_a_profile_and_opens_the_window() {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(420.0, 360.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -309,6 +310,7 @@ fn the_pointer_creates_the_roi_of_the_selected_scatter_mode() {
         let app_ui = app.clone();
         let renderer = WgpuTestRenderer::from_render_state(rs.clone());
         let mut harness = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(420.0, 360.0))
             .with_pixels_per_point(1.0)
             .renderer(renderer)

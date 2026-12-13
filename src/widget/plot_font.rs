@@ -269,20 +269,26 @@ fn pair_kerning(a: char, b: char) -> f64 {
     static CACHE: OnceLock<Mutex<HashMap<(char, char), f64>>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
     *cache.entry((a, b)).or_insert_with(|| {
-        let Ok(font) = skrifa::FontRef::new(DEJAVU_SANS) else {
+        let Some(font) = harfrust::Font::new(DEJAVU_SANS, 0) else {
             return 0.0;
         };
-        let data = harfrust::ShaperData::new(&font);
-        let shaper = data.shaper(&font).build();
+        let shaper = harfrust::ShaperFont::new(&font);
         let shape = |features: &[harfrust::Feature]| {
-            let mut buffer = harfrust::UnicodeBuffer::new();
+            let mut buffer = harfrust::Buffer::new();
             buffer.push_str(&format!("{a}{b}"));
             buffer.guess_segment_properties();
-            let out = shaper.shape(buffer, harfrust::ShapeOptions::new().features(features));
-            f64::from(out.glyph_positions()[0].x_advance)
+            harfrust::shape(
+                &shaper,
+                &mut buffer,
+                harfrust::ShapeOptions::new().features(features),
+            )
+            .ok()?;
+            Some(f64::from(buffer.glyph_positions()[0].x_advance))
         };
         let off = [harfrust::Feature::new(harfrust::Tag::new(b"kern"), 0, ..)];
-        shape(&[]) - shape(&off)
+        shape(&[])
+            .zip(shape(&off))
+            .map_or(0.0, |(on, off)| on - off)
     })
 }
 

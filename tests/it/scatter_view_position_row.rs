@@ -21,6 +21,7 @@ fn pixels(panel_fill: u8) -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
     sv.set_data(&x, &y, &v, Colormap::viridis(0.0, 1.0))
         .unwrap();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 520.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

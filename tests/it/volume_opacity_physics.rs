@@ -71,6 +71,7 @@ fn centre_rgb(depth: usize, voxel: [u8; 4], steps: u32) -> [u8; 3] {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

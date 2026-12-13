@@ -370,7 +370,11 @@ impl HistogramColorBar {
     /// [`Self::ui`]; pair with [`Self::with_bar_bounds`] when the gutter is taller
     /// than the data area it should track.
     pub fn ui_at(&self, ui: &egui::Ui, rect: Rect) -> HistogramColorBarResponse {
-        let response = ui.interact(rect, ui.id().with("histogram_colorbar"), Sense::click());
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with("histogram_colorbar"),
+            Sense::click(),
+        );
         self.show_in(ui, rect, response)
     }
 
@@ -1200,16 +1204,18 @@ mod tests {
         let histogram = crate::core::histogram::compute_histogram(data, None, true);
         let mut cm = Colormap::viridis(10.0, 100.0);
         cm.normalization = Normalization::Log;
-        let mut harness = Harness::builder().build_ui_state(
-            move |ui, picked: &mut Option<(f64, f64)>| {
-                let bar = HistogramColorBar::new(cm.clone())
-                    .with_data_range(data_range)
-                    .with_histogram(histogram.clone());
-                let response = bar.ui(ui, egui::vec2(60.0, 220.0));
-                *picked = response.dragged_levels.or(*picked);
-            },
-            None,
-        );
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, picked: &mut Option<(f64, f64)>| {
+                    let bar = HistogramColorBar::new(cm.clone())
+                        .with_data_range(data_range)
+                        .with_histogram(histogram.clone());
+                    let response = bar.ui(ui, egui::vec2(60.0, 220.0));
+                    *picked = response.dragged_levels.or(*picked);
+                },
+                None,
+            );
         harness.run();
         // Clear of both level handles on each axis tested.
         let at = pos2(30.0, 60.0);

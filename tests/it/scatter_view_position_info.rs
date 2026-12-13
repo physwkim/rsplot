@@ -22,6 +22,7 @@ fn show_draws_the_position_info_bar_inside_the_frame() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let size = egui::vec2(700.0, 500.0);
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(size)
         .renderer(renderer)
         .build_ui(move |ui| {

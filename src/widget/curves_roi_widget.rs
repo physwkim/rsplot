@@ -367,7 +367,7 @@ impl CurvesRoiWidget {
     }
 
     fn cell_ui(&mut self, ui: &mut egui::Ui, row: &CurveRoiRow, column: CurvesRoiColumn) {
-        let item = egui::Id::new(("curves_roi_item", row.index, column as usize));
+        let item = egui::Id::unique(("curves_roi_item", row.index, column as usize));
         let text = crate::widget::form::item_text(ui.ctx(), item, &self.cell_text(row, column));
         if self.editing == Some((row.index, column)) {
             // `QStyledItemDelegate`'s default editor under Fusion: a frameless,
@@ -383,7 +383,7 @@ impl CurvesRoiWidget {
                 left_inset: crate::widget::form::FRAMELESS_LINE_EDIT_TEXT_INSET,
                 editable: true,
             };
-            let id = egui::Id::new(("curves_roi_edit", row.index, column as usize));
+            let id = egui::Id::unique(("curves_roi_edit", row.index, column as usize));
             let (response, committed) = crate::widget::form::item_text_editor(ui, id, &text, spec);
             if committed.is_some() || response.lost_focus() {
                 self.editing = None;
@@ -650,9 +650,11 @@ mod tests {
         let mut w = widget();
         assert!(!w.visible_columns().contains(&C::Id));
         assert_eq!(w.visible_columns().len(), 8);
-        let h = egui_kittest::Harness::new_ui(|ui| {
-            let _ = w.ui(ui);
-        });
+        let h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                let _ = w.ui(ui);
+            });
         assert!(h.query_by_label("show all ROI").is_some());
         assert!(h.query_by_label("ROIs").is_some());
         assert!(h.query_by_label("ID").is_none());
@@ -667,14 +669,16 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut w = widget();
         w.editing = Some((1, C::From));
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, w: &mut CurvesRoiWidget| {
-                ui.ctx()
-                    .set_visuals(crate::widget::palette::fusion_visuals());
-                let _ = w.ui(ui);
-            },
-            w,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, w: &mut CurvesRoiWidget| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    let _ = w.ui(ui);
+                },
+                w,
+            );
         h.run();
         let editor = h.get_by_role(Role::TextInput).rect();
         let mut text = None;
@@ -700,12 +704,14 @@ mod tests {
         let mut w = CurvesRoiWidget::new();
         w.set_rows(vec![row(1, "a", f64::NAN, 2.0, 0.0)]);
         w.editing = Some((1, C::From));
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, w: &mut CurvesRoiWidget| {
-                let _ = w.ui(ui);
-            },
-            w,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, w: &mut CurvesRoiWidget| {
+                    let _ = w.ui(ui);
+                },
+                w,
+            );
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
@@ -724,24 +730,26 @@ mod tests {
         type Host = (CurvesRoiWidget, Vec<CurveRoiEdit>);
         let mut w = CurvesRoiWidget::new();
         w.set_rows(vec![row(1, "a", 1.5, 4.0, 0.0)]);
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, (w, applied): &mut Host| {
-                // The host applies the last draw's edits before this one
-                // (`PlotWidget::apply_curves_roi_edits`).
-                let mut rows = w.rows().to_vec();
-                for edit in w.drain_edits() {
-                    if let CurveRoiEdit::From(i, v) = edit {
-                        rows.iter_mut()
-                            .filter(|r| r.index == i)
-                            .for_each(|r| r.from = v);
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (w, applied): &mut Host| {
+                    // The host applies the last draw's edits before this one
+                    // (`PlotWidget::apply_curves_roi_edits`).
+                    let mut rows = w.rows().to_vec();
+                    for edit in w.drain_edits() {
+                        if let CurveRoiEdit::From(i, v) = edit {
+                            rows.iter_mut()
+                                .filter(|r| r.index == i)
+                                .for_each(|r| r.from = v);
+                        }
+                        applied.push(edit);
                     }
-                    applied.push(edit);
-                }
-                w.set_rows(rows);
-                let _ = w.ui(ui);
-            },
-            (w, Vec::new()),
-        );
+                    w.set_rows(rows);
+                    let _ = w.ui(ui);
+                },
+                (w, Vec::new()),
+            );
         let open = |h: &mut egui_kittest::Harness<'_, Host>| {
             h.state_mut().0.editing = Some((1, C::From));
             h.run();
@@ -783,12 +791,14 @@ mod tests {
         let mut w = CurvesRoiWidget::new();
         w.set_rows(vec![row(1, "a", 1.5, 4.0, 0.0)]);
         w.editing = Some((1, C::From));
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, w: &mut CurvesRoiWidget| {
-                let _ = w.ui(ui);
-            },
-            w,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, w: &mut CurvesRoiWidget| {
+                    let _ = w.ui(ui);
+                },
+                w,
+            );
         h.run();
         type_into(&mut h, 0, "9");
         assert_eq!(shown(&h, 0), "9");
@@ -817,13 +827,15 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut w = CurvesRoiWidget::new();
         w.set_rows(vec![row(1, "a", 1.0, 2.0, 0.0)]);
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, w: &mut CurvesRoiWidget| {
-                let _ = w.ui(ui);
-                ui.label("host");
-            },
-            w,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, w: &mut CurvesRoiWidget| {
+                    let _ = w.ui(ui);
+                    ui.label("host");
+                },
+                w,
+            );
         h.run();
         let mut cursor_over = |label: &str| {
             let at = h.get_by_label(label).rect().center();

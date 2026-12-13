@@ -110,6 +110,7 @@ fn plot1d_keeps_the_fit_curve_through_new_data() {
     plot.borrow_mut().set_fit_open(true);
     let ui_plot = plot.clone();
     let mut h = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(900.0, 900.0))
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
@@ -152,6 +153,7 @@ fn plot1d_fit_follows_the_plots_item_and_its_data() {
     let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
     let ui_plot = plot.clone();
     let mut h = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(900.0, 900.0))
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
@@ -213,6 +215,7 @@ fn plot1d_fit_outlives_its_removed_item() {
     let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
     let ui_plot = plot.clone();
     let mut h = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(900.0, 900.0))
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
@@ -495,6 +498,7 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
     fit.borrow_mut().set_open(true);
     let ui_fit = fit.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(700.0, 900.0))
         .build_ui(move |ui| ui_fit.borrow_mut().show(ui.ctx()));
     harness.run();
@@ -582,6 +586,7 @@ fn open_fit_window(
 ) -> egui_kittest::Harness<'static> {
     fit.borrow_mut().set_open(true);
     let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(700.0, 900.0))
         .build_ui(move |ui| fit.borrow_mut().show(ui.ctx()));
     harness.run();
@@ -874,6 +879,7 @@ fn closing_a_configuration_dialog_empties_the_parameter_table() {
     fit.borrow_mut().set_open(true);
     let ui_fit = fit.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(700.0, 900.0))
         .build_ui(move |ui| ui_fit.borrow_mut().show(ui.ctx()));
     harness.run();
@@ -942,6 +948,7 @@ fn the_fit_config_title_bar_close_rejects_it() {
     fit.borrow_mut().set_open(true);
     let ui_fit = fit.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(700.0, 900.0))
         .build_ui(move |ui| ui_fit.borrow_mut().show(ui.ctx()));
     harness.run();

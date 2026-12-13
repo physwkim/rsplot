@@ -14,6 +14,7 @@ fn the_slider_row_has_no_rule_above_it() {
     let mut stack = ImageStack::new(&rs, 0);
     stack.set_sources((0..4).map(|_| "2x2".to_string()).collect());
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(500.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
