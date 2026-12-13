@@ -1,5 +1,6 @@
-//! Web example: a `Plot1D` on an HTML canvas through eframe's `WebRunner`
-//! (WebGPU, falling back to WebGL2).
+//! Web example: a `Plot1D` on an HTML canvas through eframe's `WebRunner`.
+//! WebGPU only: rsplot's shaders read storage buffers in the vertex stage,
+//! which WebGL2 does not have, so a browser without WebGPU gets a message.
 //!
 //! Build: `cargo build --example web_plot1d --target wasm32-unknown-unknown`,
 //! then `wasm-bindgen --target web --out-dir examples/web/pkg
@@ -64,13 +65,23 @@ fn main() {
             .and_then(|d| d.get_element_by_id("rsplot_canvas"))
             .and_then(|e| e.dyn_into::<eframe::web_sys::HtmlCanvasElement>().ok())
             .expect("the page needs a <canvas id=\"rsplot_canvas\">");
-        eframe::WebRunner::new()
+        let mut options = eframe::WebOptions::default();
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+        {
+            setup.instance_descriptor.backends = eframe::wgpu::Backends::BROWSER_WEBGPU;
+        }
+        let started = eframe::WebRunner::new()
             .start(
-                canvas,
-                eframe::WebOptions::default(),
+                canvas.clone(),
+                options,
                 Box::new(|cc| Ok(Box::new(WebPlotApp::new(cc)) as Box<dyn eframe::App>)),
             )
-            .await
-            .expect("failed to start eframe");
+            .await;
+        if let Err(e) = started {
+            let message = format!("rsplot needs WebGPU, which this browser did not provide: {e:?}");
+            if let Some(parent) = canvas.parent_node() {
+                parent.set_text_content(Some(&message));
+            }
+        }
     });
 }
