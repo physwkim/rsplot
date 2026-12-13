@@ -11,6 +11,19 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-14
+
+### Added
+
+- **rsplot**: builds for `wasm32-unknown-unknown` and runs in a browser on
+  WebGPU; `examples/web_plot1d.rs` draws a `Plot1D` on an HTML canvas. WebGL2
+  cannot run it, since the shaders read storage buffers in the vertex stage.
+  What needs a file system, clipboard, printer or blocking GPU readback is
+  absent there: the toolbar Copy, Save and Print buttons, the file dialogs,
+  HDF5 load and save, `save_graph`, `grab_rgba`, the print dialogs and the
+  scene snapshot and video. An `ImageStack` loader runs on the UI thread, with
+  prefetch off by default. The native API is unchanged.
+
 ## [0.8.0] - 2026-12-13
 
 ### Changed
@@ -680,7 +693,8 @@ instead of Qt `.ui` XML.
 - rsplot is now the root of a three-crate workspace; `rsdm` reaches egui/wgpu
   through `rsplot::egui` to keep a single egui/wgpu in the tree.
 
-[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/physwkim/rsplot/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/physwkim/rsplot/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/physwkim/rsplot/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/physwkim/rsplot/compare/v0.6.1...v0.7.0
