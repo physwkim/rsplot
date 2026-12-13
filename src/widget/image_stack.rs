@@ -101,7 +101,8 @@ impl Frame {
 /// mirroring silx `UrlLoader.run` returning `None` on `OSError` (`ImageStack.py`
 /// :141-145). A `None` result marks the slot failed and is not retried.
 ///
-/// On wasm32, which has no threads, `load` runs on the UI thread.
+/// On wasm32, which has no threads, `load` runs on the UI thread, so
+/// [`ImageStack::n_prefetch`] starts at 0 there.
 pub trait FrameLoader: Send + Sync {
     /// Load the frame for `source`, or `None` if it cannot be read. Runs on a
     /// background thread; keep it self-contained (no shared mutable UI state).
@@ -1080,8 +1081,8 @@ pub struct ImageStack {
     /// in-memory [`Self::set_frames`] mode.
     sources: Vec<String>,
     /// Prefetch radius: how many neighbours on each side of the current slot to
-    /// preload (silx `__n_prefetch` / `N_PRELOAD`, default 10). `0` disables
-    /// prefetch (only the current slot loads).
+    /// preload (silx `__n_prefetch` / `N_PRELOAD`, default 10; 0 on wasm32).
+    /// `0` disables prefetch (only the current slot loads).
     n_prefetch: usize,
     /// Loader used to turn a source into a [`Frame`] off-thread (silx
     /// `_url_loader`); `None` until [`Self::set_loader`] is called.
@@ -1280,7 +1281,11 @@ impl ImageStack {
             show_table: true,
             sources: Vec::new(),
             // silx ImageStack defaults N_PRELOAD = 10 (each side).
+            #[cfg(not(target_arch = "wasm32"))]
             n_prefetch: 10,
+            // Loads run on the UI thread there, so prefetch is opt-in.
+            #[cfg(target_arch = "wasm32")]
+            n_prefetch: 0,
             loader: None,
             schedule: LoadSchedule::default(),
             load_tx,
