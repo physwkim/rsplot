@@ -100,6 +100,8 @@ impl Frame {
 /// SHOULD return `None` rather than panicking when a source cannot be read,
 /// mirroring silx `UrlLoader.run` returning `None` on `OSError` (`ImageStack.py`
 /// :141-145). A `None` result marks the slot failed and is not retried.
+///
+/// On wasm32, which has no threads, `load` runs on the UI thread.
 pub trait FrameLoader: Send + Sync {
     /// Load the frame for `source`, or `None` if it cannot be read. Runs on a
     /// background thread; keep it self-contained (no shared mutable UI state).
@@ -1702,14 +1704,20 @@ impl ImageStack {
             // which stay valid (Arc-backed) even if the stack is dropped, in
             // which case the send fails harmlessly. Mirrors silx's per-url
             // QThread (`_loadingThreads`), freed implicitly on drop here.
-            std::thread::spawn(move || {
+            let job = move || {
                 let frame = loader.load(&source);
                 let repaint = repaint.lock().unwrap_or_else(PoisonError::into_inner);
                 let _ = tx.send((source, frame));
                 if let Some(ctx) = &*repaint {
                     ctx.request_repaint();
                 }
-            });
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::spawn(job);
+            // `thread::spawn` panics on wasm32: run inline, still delivering
+            // through `tx` so `drain_loaded` stays the one place results land.
+            #[cfg(target_arch = "wasm32")]
+            job();
         }
     }
 
