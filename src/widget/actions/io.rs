@@ -716,8 +716,8 @@ fn python_str(s: &str) -> String {
 /// `time.ctime()` for the current UTC time ("Thu Jan  1 00:00:00 1970"),
 /// the stamp `savespec` writes after `#D`.
 fn ctime_now() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let secs = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let (days, rem) = (secs / 86400, secs % 86400);
     let (h, m, s) = (rem / 3600, rem % 3600 / 60, rem % 60);

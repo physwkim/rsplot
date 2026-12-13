@@ -63,6 +63,9 @@ lowe-sift = { version = "0.2", default-features = false }
 # neither crate.
 tz-rs = "0.7.3"
 tzdb = "0.7.3"
+# The SpecFile `#D` date: `std::time::SystemTime::now` panics on wasm32, and
+# web-time is std::time elsewhere. Already in the tree via egui-wgpu.
+web-time = "1"
 
 # System clipboard for the toolbar Copy action (set_image with the wgpu readback RGBA).
 # Default features; the `image` crate it pulls is already in the tree via egui-winit.
