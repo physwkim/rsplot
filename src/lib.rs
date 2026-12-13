@@ -124,12 +124,16 @@ pub use crate::render::gpu_scene3d::{
     ImageInterpolation, OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId,
     Scene3dImageLayer, Scene3dMeshVertex, Scene3dPoint, Scene3dResources, Scene3dShading,
     Scene3dTexturedMesh, Scene3dVertex, install_scene3d, paint_scene3d, paint_scene3d_with,
-    set_scene3d, snapshot_scene3d, snapshot_scene3d_with,
+    set_scene3d,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::render::gpu_scene3d::{snapshot_scene3d, snapshot_scene3d_with};
 pub use crate::render::save::{
     SaveError, SaveFormat, encode_eps, encode_pdf, encode_png, encode_ppm, encode_svg, encode_tiff,
-    rgba_to_rgb, save_graph, save_graph_with_format,
+    rgba_to_rgb,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::render::save::{save_graph, save_graph_with_format};
 pub use crate::render::scene3d_items::{
     Box3D, ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane,
     Cylinder3D, DEFAULT_ISOSURFACE_COLOR, DEFAULT_SCATTER2D_LINE_WIDTH, DEFAULT_SCATTER3D_SIZE,
@@ -216,9 +220,10 @@ pub use crate::widget::position_info::{
     FallibleConverter, PositionInfo, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind,
     SnappingMode, Value, format_value, snap_to_nearest, snapping_candidates,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::widget::print_dialog::PrintPreviewToolButton;
 pub use crate::widget::print_dialog::{
-    PrintGeometry, PrintGeometryAction, PrintGeometryDialog, PrintPreviewToolButton, PrintUnits,
-    SharedPrintPreview,
+    PrintGeometry, PrintGeometryAction, PrintGeometryDialog, PrintUnits, SharedPrintPreview,
 };
 pub use crate::widget::print_preview::{
     CommentPosition, PagePreset, PrintPreview, compose_page, resize_item_rect,

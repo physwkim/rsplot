@@ -34,9 +34,11 @@ use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::{picking_segment_in, segment_triangles_intersection};
 use crate::core::scene3d::plane::segment_plane_intersect;
 pub use crate::render::gpu_scene3d::PICK_POINT_MIN_PX;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::render::gpu_scene3d::snapshot_scene3d_with;
 use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
-    install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
+    install_scene3d, paint_scene3d_with, set_scene3d,
 };
 use crate::render::scene3d_items::{
     Box3D, ClipPlane, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane, Cylinder3D,
@@ -1201,6 +1203,7 @@ impl SceneWidget {
     /// row first), or `None` if the GPU readback fails. Off-screen and
     /// synchronous — independent of the egui frame loop — so it suits saving a
     /// scene to an image file (pair with [`crate::encode_png`]).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn snapshot(&mut self, render_state: &RenderState, size_px: (u32, u32)) -> Option<Vec<u8>> {
         self.sync_tree();
         snapshot_scene3d_with(

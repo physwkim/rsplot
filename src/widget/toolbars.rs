@@ -70,6 +70,7 @@ fn standalone(
 ) -> ToolbarResponse {
     let mut out = ToolbarResponse::default();
     toolbar_row(ui, |ui| draw(ui, plot, &mut out));
+    #[cfg(not(target_arch = "wasm32"))]
     plot.pump_print_dialog(ui);
     out
 }

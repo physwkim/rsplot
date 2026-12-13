@@ -9,6 +9,7 @@
 //! (`print_graph` → `Ok(false)`, the dialog → "No printers found"). No process
 //! is spawned until the user actually prints.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::process::Command;
 
@@ -47,6 +48,7 @@ pub(crate) fn default_printer() -> Option<String> {
 /// `lp` scaling the image to the page at its top-left corner, aspect kept (silx
 /// `PrintAction.printPlot` draws the pixmap at (0, 0) scaled by
 /// `min(xScale, yScale)`).
+#[cfg(not(target_arch = "wasm32"))]
 fn lp_command(path: &Path, printer: &str) -> Command {
     let mut command = Command::new("lp");
     command
@@ -61,6 +63,7 @@ fn lp_command(path: &Path, printer: &str) -> Command {
 /// `Ok(())` when the job is queued; `Err(message)` when `lp` is missing or the
 /// submission fails (unknown printer, spooler down). The job is queued, not
 /// waited on, mirroring the fire-and-forget submit the `printers` crate did.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spool_file(path: &Path, printer: &str) -> Result<(), String> {
     let out = lp_command(path, printer)
         .output()

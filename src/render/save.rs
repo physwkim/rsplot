@@ -27,12 +27,20 @@
 use std::fmt;
 use std::path::Path;
 
+// The plot readback blocks on the GPU, which a browser cannot do: wasm32 has
+// only the encoders.
+#[cfg(not(target_arch = "wasm32"))]
 use egui::mutex::RwLockWriteGuard;
+#[cfg(not(target_arch = "wasm32"))]
 use egui::{Pos2, Rect};
+#[cfg(not(target_arch = "wasm32"))]
 use egui_wgpu::{RenderState, Renderer, RendererOptions, ScreenDescriptor, wgpu};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::core::plot::Plot;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::render::backend_wgpu::WgpuResources;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::widget::plot_widget::PlotView;
 
 /// Why a [`save_graph`] call failed.
@@ -81,6 +89,7 @@ impl From<png::EncodingError> for SaveError {
 /// Row stride, in bytes, for an `width`-pixel RGBA8 row padded up to wgpu's
 /// `COPY_BYTES_PER_ROW_ALIGNMENT` (the alignment `copy_texture_to_buffer`
 /// requires).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn padded_bytes_per_row(width: u32) -> u32 {
     let unpadded = 4 * width;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -90,6 +99,7 @@ pub(crate) fn padded_bytes_per_row(width: u32) -> u32 {
 /// Convert a mapped readback buffer (rows padded to `bytes_per_row`) into a
 /// tightly packed `width * height * 4` RGBA8 image, swapping R/B when the
 /// surface format is BGRA so the output is always RGBA.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn rows_to_rgba8(
     mapped: &[u8],
     width: u32,
@@ -1388,6 +1398,7 @@ pub(crate) fn path_extension(path: &Path) -> Option<&str> {
 /// [`save_graph_with_format`] encode its output to a file, and the print-preview
 /// page editor ([`crate::PrintPreview::add_image`]) takes the same RGBA in memory
 /// to place the plot on a printable page.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn render_plot_rgba(
     render_state: &RenderState,
     plot: &Plot,
@@ -1456,11 +1467,13 @@ pub fn render_plot_rgba(
 
 /// An egui renderer holding the plot's GPU resources, lent by the application's
 /// renderer (which stays locked) and returned on drop.
+#[cfg(not(target_arch = "wasm32"))]
 struct OffscreenRenderer<'a> {
     lender: RwLockWriteGuard<'a, Renderer>,
     renderer: Renderer,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<'a> OffscreenRenderer<'a> {
     fn new(render_state: &'a RenderState) -> Result<Self, SaveError> {
         let mut renderer = Renderer::new(
@@ -1485,6 +1498,7 @@ impl<'a> OffscreenRenderer<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for OffscreenRenderer<'_> {
     fn drop(&mut self) {
         if let Some(resources) = self.renderer.callback_resources.remove::<WgpuResources>() {
@@ -1495,6 +1509,7 @@ impl Drop for OffscreenRenderer<'_> {
 
 /// Paint `primitives` into an offscreen texture of `screen`'s size and read it
 /// back as tightly packed RGBA8, top row first.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_back(
     render_state: &RenderState,
     renderer: &mut Renderer,
@@ -1592,6 +1607,7 @@ fn read_back(
 
 /// Render the plot's current view to a `size = (width, height)` pixel PNG at
 /// `path` (see [`render_plot_rgba`] for what it shows). Requires [`crate::install`] to have run on `render_state`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_graph(
     render_state: &RenderState,
     plot: &Plot,
@@ -1611,6 +1627,7 @@ pub fn save_graph(
 /// Faithful to silx `BackendBase.saveGraph(fileName, fileFormat, dpi)`: the
 /// caller chooses the format explicitly. `dpi` is accepted for that signature
 /// but, as in `BackendOpenGL.saveGraph`, ignored: no format records a resolution.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_graph_with_format(
     render_state: &RenderState,
     plot: &Plot,

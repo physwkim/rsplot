@@ -23,9 +23,11 @@ use egui_wgpu::RenderState;
 
 use crate::core::scene3d::interaction::window_to_ndc;
 use crate::render::gpu_scene3d::Scene3dId;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::render::save::{SaveError, encode_png};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::widget::actions::io::rgba_to_clipboard_image;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::widget::print_dialog::{PrintDialog, PrintDialogAction};
 use crate::widget::scalar_field_properties::ScalarFieldProperties;
 use crate::widget::scalar_field_view::ScalarFieldView;
@@ -34,8 +36,7 @@ use crate::widget::scene_param_tree::{
 };
 use crate::widget::scene_position_info::ScenePositionInfo;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::widget::scene_video::VIDEO_FRAMES;
-use crate::widget::scene_video::{VideoFormat, VideoRecorder};
+use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
 use crate::widget::scene_widget::{interactive_mode_buttons_with, viewpoint_menu};
 
 /// Default width (points) of the properties side column.
@@ -63,9 +64,11 @@ pub struct SceneWindow {
     /// `grabGL` captures for copy, save and print.
     scene_size_px: (u32, u32),
     /// Printer chooser opened by the Print button (silx `QPrintDialog`).
+    #[cfg(not(target_arch = "wasm32"))]
     print_dialog: PrintDialog,
     /// The video being recorded, one frame per [`Self::show`] (silx
     /// `VideoAction._video360` with its progress dialog).
+    #[cfg(not(target_arch = "wasm32"))]
     video: Option<VideoRecorder>,
 }
 
@@ -95,6 +98,7 @@ impl SnapshotFormat {
         force_extension(path, self.extension())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn encode(self, rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, SaveError> {
         match self {
             Self::Png => Ok(encode_png(rgba, w, h)?),
@@ -132,7 +136,9 @@ impl SceneWindow {
             rotating: false,
             scene_size_px: (1024, 768),
             // silx `PrintSnapshotAction` (plot3d/actions/io.py:166).
+            #[cfg(not(target_arch = "wasm32"))]
             print_dialog: PrintDialog::with_title("Print Plot3D snapshot"),
+            #[cfg(not(target_arch = "wasm32"))]
             video: None,
         }
     }
@@ -171,6 +177,7 @@ impl SceneWindow {
 
     /// Render the scene at `size_px` and encode it as `format` (silx
     /// `grabGL` + `QImage.save`), writing it to `path` as given.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_snapshot(
         &mut self,
         render_state: &RenderState,
@@ -202,6 +209,7 @@ impl SceneWindow {
     /// Print a `size_px` snapshot of the scene on the named system printer
     /// (silx `PrintAction`), through a temporary PNG. `Ok(false)` when no
     /// printer of that name exists.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn print_snapshot(
         &mut self,
         render_state: &RenderState,
@@ -227,6 +235,7 @@ impl SceneWindow {
     /// `path` (silx `VideoAction`). Frames are then taken by
     /// [`Self::step_video`], which [`Self::show`] calls once per frame while
     /// the progress window is up.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start_video(
         &mut self,
         path: &Path,
@@ -241,6 +250,7 @@ impl SceneWindow {
     /// Grab one frame of the running recording, then orbit by `360 / nb_frames`
     /// degrees (silx `_video360`). Returns `Ok(true)` while more frames are due
     /// and `Ok(false)` once the recording is complete or none is running.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn step_video(&mut self, render_state: &RenderState) -> Result<bool, SaveError> {
         let Some(mut video) = self.video.take() else {
             return Ok(false);
@@ -267,6 +277,7 @@ impl SceneWindow {
 
     /// Stop the running recording (silx Abort button): an MNG file is deleted,
     /// the frames of a PNG series stay.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn abort_video(&mut self) {
         if let Some(video) = self.video.take() {
             video.abort();
@@ -274,11 +285,13 @@ impl SceneWindow {
     }
 
     /// Whether a recording is running.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn is_recording_video(&self) -> bool {
         self.video.is_some()
     }
 
     /// Record a whole video now, without the progress window.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_video(
         &mut self,
         render_state: &RenderState,
@@ -336,6 +349,7 @@ impl SceneWindow {
 
     /// The "Record Video" progress window with its Abort button (silx
     /// `_video360` dialog); takes the next frame while it is up.
+    #[cfg(not(target_arch = "wasm32"))]
     fn video_progress(&mut self, ui: &mut Ui, render_state: &RenderState) {
         let Some((written, total)) = self.video.as_ref().map(|v| (v.written(), v.nb_frames()))
         else {
@@ -357,6 +371,7 @@ impl SceneWindow {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn snapshot_rgba(
         &mut self,
         render_state: &RenderState,
@@ -371,6 +386,8 @@ impl SceneWindow {
     /// Lay out the toolbar, optional properties column, and scene, handling
     /// interaction and painting. Returns the egui [`Response`] of the scene rect.
     pub fn show(&mut self, ui: &mut Ui, render_state: &RenderState) -> Response {
+        #[cfg(target_arch = "wasm32")]
+        let _ = render_state;
         // Toolbar (top): viewpoint presets + a properties-panel toggle.
         egui::Panel::top(ui.scope_id().with("scene_window_toolbar")).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -382,6 +399,8 @@ impl SceneWindow {
                 ui.toggle_value(&mut self.rotating, "Rotate scene")
                     .on_hover_text("Rotate the 3D scene around the vertical axis");
                 ui.checkbox(&mut self.show_properties, "Properties");
+                // No GPU readback on wasm32, so no output toolbar after it.
+                #[cfg(not(target_arch = "wasm32"))]
                 ui.separator();
                 // silx `OutputToolBar`: copy, save, video, print the `grabGL` snapshot.
                 // Failures are only logged, like silx's `_logger.error`.
@@ -409,6 +428,7 @@ impl SceneWindow {
                 {
                     log_failure("video", self.record_video_dialog().map(|_| ()));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if ui
                     .button("Print...")
                     .on_hover_text("Print a snapshot of the 3D scene")
@@ -418,7 +438,9 @@ impl SceneWindow {
                 }
             });
         });
+        #[cfg(not(target_arch = "wasm32"))]
         self.video_progress(ui, render_state);
+        #[cfg(not(target_arch = "wasm32"))]
         match self.print_dialog.show(ui.ctx()) {
             Some(PrintDialogAction::Print { printer }) => log_failure(
                 "print",
@@ -495,8 +517,8 @@ impl SceneWindow {
         }
         // `SceneWindow` also adds the output toolbar's Save and Print actions
         // (`addActions(toolbar.actions())`), with the same widget shortcut context.
+        #[cfg(not(target_arch = "wasm32"))]
         if response.contains_pointer() {
-            #[cfg(not(target_arch = "wasm32"))]
             if ui.input(|i| command_key_pressed(&i.events, egui::Key::S)) {
                 log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
             }
@@ -528,6 +550,7 @@ impl SceneWindow {
 /// HighlightedText left of it (qfusionstyle.cpp:1259-1304). The dialog's 200 px
 /// `adjustedSize` floor (qwidget.cpp:8767-8768) less its 11 px margins makes it
 /// 178 px wide; `sizeHint` makes it `fm.height() + 8` high (qprogressbar.cpp:403).
+#[cfg(not(target_arch = "wasm32"))]
 fn video_progress_bar(ui: &mut Ui, value: usize, maximum: usize) -> Response {
     let font = crate::widget::form::body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
@@ -576,6 +599,7 @@ fn copy_shortcut_pressed(events: &[egui::Event]) -> bool {
 }
 
 /// Whether `events` hold Ctrl/Cmd+`key` (silx `QKeySequence.Save` / `.Print`).
+#[cfg(not(target_arch = "wasm32"))]
 fn command_key_pressed(events: &[egui::Event], key: egui::Key) -> bool {
     events.iter().any(|e| {
         matches!(
@@ -591,6 +615,7 @@ fn command_key_pressed(events: &[egui::Event], key: egui::Key) -> bool {
 }
 
 /// Report a failed output action on stderr (silx logs it with `_logger.error`).
+#[cfg(not(target_arch = "wasm32"))]
 fn log_failure(action: &str, result: Result<(), SaveError>) {
     if let Err(e) = result {
         eprintln!("SceneWindow {action}: {e}");

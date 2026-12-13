@@ -1138,6 +1138,7 @@ fn spin_box_frame_pixels(
 // ------------------------------------------------------------ progress bar
 
 /// `qGray` (`qrgb.h`).
+#[cfg(not(target_arch = "wasm32"))]
 fn q_gray([r, g, b]: [u8; 3]) -> i32 {
     (i32::from(r) * 11 + i32::from(g) * 16 + i32::from(b) * 5) / 32
 }
@@ -1146,6 +1147,7 @@ fn q_gray([r, g, b]: [u8; 3]) -> i32 {
 /// 0 to `maximum` (above 0) at `value`, without its label, over an opaque
 /// `window` colour, row major: `CE_ProgressBarGroove` then
 /// `CE_ProgressBarContents` (`qfusionstyle.cpp:1122-1257`) on the widget rect.
+#[cfg(not(target_arch = "wasm32"))]
 fn progress_bar_pixels(
     window: [u8; 3],
     base: [u8; 3],
@@ -1668,6 +1670,7 @@ pub(crate) fn spin_box_frame(rect: Rect, window: Color32, base: Color32) -> Shap
 /// The groove and contents of a horizontal `QProgressBar` of range 0 to
 /// `maximum` at `value` filling `rect` over `window`, for its label to be
 /// drawn on.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn progress_bar(
     rect: Rect,
     [window, base, highlight]: [Color32; 3],

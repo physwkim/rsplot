@@ -6,6 +6,7 @@
 //! hand over slices; a backend that retains data clones them into its own item
 //! state.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use egui::{Color32, Pos2, Rect};
@@ -17,6 +18,7 @@ use crate::core::marker::MarkerConstraint;
 use crate::core::shape::ShapeKind;
 use crate::core::transform::{KeepDim, Margins, Scale, YAxis};
 use crate::render::gpu_image::{AggregationMode, InterpolationMode};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::render::save::SaveFormat;
 
 /// Backend item handle. Equivalent to silx's opaque backend item object.
@@ -340,12 +342,14 @@ pub trait Backend {
     fn items_in_insertion_order(&self) -> Vec<ItemHandle>;
 
     fn replot(&mut self);
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_graph(&self, path: &Path, size: (u32, u32)) -> Result<(), Self::SaveError>;
     /// Render the figure to `path` in the given [`SaveFormat`] at `dpi` (`None` = unspecified).
     ///
     /// Generalizes [`Self::save_graph`] (PNG-only) over silx's raster save
     /// formats (PNG/PPM/SVG/TIFF) plus the raster-embedding EPS/PDF, faithful to
     /// silx `BackendBase.saveGraph(fileName, fileFormat, dpi)`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_graph_with_format(
         &self,
         path: &Path,

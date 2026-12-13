@@ -9,7 +9,9 @@ use crate::widget::palette::FusionEnabled;
 use std::fmt;
 use std::mem;
 use std::ops::{Deref, DerefMut};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::Color32;
@@ -38,7 +40,9 @@ use crate::core::triangles::Triangles;
 use crate::render::backend_wgpu::WgpuBackend;
 use crate::render::gpu_curve::CurveData;
 use crate::render::gpu_image::{AggregationMode, ImageData, ImagePixels, InterpolationMode};
-use crate::render::save::{SaveError, SaveFormat};
+use crate::render::save::SaveError;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::render::save::SaveFormat;
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
@@ -1136,6 +1140,7 @@ enum ToolbarIcon {
     Save,
     #[cfg(not(target_arch = "wasm32"))]
     Copy,
+    #[cfg(not(target_arch = "wasm32"))]
     Print,
     AutoscaleX,
     AutoscaleY,
@@ -1189,6 +1194,7 @@ impl ToolbarIcon {
             Self::Save => "Save curve/image/plot snapshot dialog",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Copy => "Copy a snapshot of the plot into the clipboard",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Print => "Open print dialog",
             Self::AutoscaleX => {
                 "Enable x-axis auto-scale when checked.\nIf unchecked, x-axis does not change when reseting zoom."
@@ -1229,6 +1235,7 @@ impl ToolbarIcon {
             Self::Save => "document-save",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Copy => "edit-copy",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Print => "document-print",
             Self::AutoscaleX => "plot-xauto",
             Self::AutoscaleY => "plot-yauto",
@@ -1317,6 +1324,7 @@ fn image_pixels_bit_equal(a: Option<&RetainedItemData>, b: Option<&RetainedItemD
 /// the printer. Joins `dir` with a process-unique file name so concurrent plots
 /// (or a copy in flight) do not collide. Pure (no filesystem touch), so the
 /// naming is unit-testable; the actual write + printer submit are the shims.
+#[cfg(not(target_arch = "wasm32"))]
 fn print_temp_png_path(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("rsplot-print-{pid}.png"))
 }
@@ -4208,6 +4216,7 @@ pub struct PlotWidget {
     /// (silx `RenameCurveDialog`). `None` when no rename is in progress.
     /// Printer-selection dialog opened by the toolbar Print button (silx
     /// `PrintAction`'s `QPrintDialog` analogue).
+    #[cfg(not(target_arch = "wasm32"))]
     print_dialog: crate::widget::print_dialog::PrintDialog,
     /// Ruler measurement tool (silx `RulerToolButton` / `_RulerROI`): while
     /// armed, a primary drag draws a line ROI whose name is its measured length
@@ -4360,6 +4369,7 @@ impl PlotWidget {
             watched: None,
             watched_changes: Vec::new(),
             dragged_marker: None,
+            #[cfg(not(target_arch = "wasm32"))]
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
             roi_manager: Default::default(),
             roi_editing: None,
@@ -4417,9 +4427,12 @@ impl PlotWidget {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = save;
+        #[cfg(not(target_arch = "wasm32"))]
         if print {
             self.print_dialog.open_with_system_printers();
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = print;
         #[cfg(not(target_arch = "wasm32"))]
         if copy {
             let _ = self.copy_to_clipboard(self.snapshot_size());
@@ -8992,6 +9005,7 @@ impl PlotWidget {
         if let Some(background) = background {
             background.context_menu(|ui| self.options_menu_ui(ui, &mut out, &mut *menu));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.pump_print_dialog(ui);
         (out, result)
     }
@@ -9047,6 +9061,7 @@ impl PlotWidget {
     /// closed) overflow menu while its dialog is still open. GPU readback,
     /// printer submission, and the rfd file dialog are native shims; their
     /// results are ignored here (the toolbar only reports).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pump_print_dialog(&mut self, ui: &mut egui::Ui) {
         if let Some(action) = self.print_dialog.show(ui.ctx()) {
             match action {
@@ -9509,9 +9524,10 @@ impl PlotWidget {
                     out.save = true;
                 }
             }
-            // No clipboard backend or file dialog on wasm32: the buttons are absent.
+            // No clipboard backend, file dialog or GPU readback on wasm32: the
+            // buttons are absent.
             #[cfg(target_arch = "wasm32")]
-            ToolbarItem::Copy | ToolbarItem::Save => {}
+            ToolbarItem::Copy | ToolbarItem::Save | ToolbarItem::Print => {}
             #[cfg(not(target_arch = "wasm32"))]
             ToolbarItem::Copy => {
                 if toolbar_icon_button(ui, ToolbarIcon::Copy, false, ToolbarIcon::Copy.tooltip())
@@ -9522,6 +9538,7 @@ impl PlotWidget {
                     out.copy = true;
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             ToolbarItem::Print => {
                 if toolbar_icon_button(ui, ToolbarIcon::Print, false, ToolbarIcon::Print.tooltip())
                     .clicked()
@@ -11370,6 +11387,7 @@ impl PlotWidget {
         self.backend.replot();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_graph(&self, path: &Path, size: (u32, u32)) -> Result<(), SaveError> {
         self.backend.save_graph(path, size)
     }
@@ -11380,6 +11398,7 @@ impl PlotWidget {
     /// `BackendBase.saveGraph(fileName, fileFormat, dpi)`. The GPU readback +
     /// file write are native shims; the per-format encoding is unit-tested in
     /// [`crate::render::save`].
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_graph_with_format(
         &self,
         path: &Path,
@@ -11403,6 +11422,7 @@ impl PlotWidget {
     /// byte-identical to [`Self::save_graph`] (both go through
     /// [`crate::render::save::encode_png`]). The extension-to-target decision is
     /// the pure, unit-tested [`SaveTarget::from_path`](crate::SaveTarget::from_path).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_to_path(&self, path: &Path, size: (u32, u32)) -> Result<bool, SaveError> {
         use crate::widget::actions::io::{BuiltinFilter, CurveFormat, FileFilters};
 
@@ -11561,6 +11581,7 @@ impl PlotWidget {
 
     /// silx `SaveAction._getAxesLabels`: the item's label, else (also when it
     /// is empty) the axis' displayed label.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_axes_labels(&self, record: Option<&ItemRecord>) -> (String, String) {
         let plot = self.backend.plot();
         let pick = |own: Option<&String>, axis: Option<String>| {
@@ -11582,6 +11603,7 @@ impl PlotWidget {
     }
 
     /// The curve the Save action writes: the active one, else the first.
+    #[cfg(not(target_arch = "wasm32"))]
     fn curve_to_save(&self) -> Option<ItemHandle> {
         self.active_curve().or_else(|| {
             self.item_records
@@ -11702,6 +11724,7 @@ impl PlotWidget {
 
     /// The active curve (else the first one) in a silx curve file format
     /// (`_saveCurve`, actions/io.py:342-351).
+    #[cfg(not(target_arch = "wasm32"))]
     fn curve_file_bytes(&self, format: crate::widget::actions::io::CurveFormat) -> Option<Vec<u8>> {
         let handle = self.curve_to_save()?;
         let (x, y) = self.retained_data(handle).and_then(retained_curve_xy)?;
@@ -11782,6 +11805,7 @@ impl PlotWidget {
 
     /// Every curve as one scan of a SpecFile, as silx `_saveCurves` writes
     /// it; `false` when there is no curve.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_all_curves_spec(&self, path: &Path) -> Result<bool, SaveError> {
         use crate::widget::actions::io::{SpecCurve, encode_curves_spec};
 
@@ -11825,6 +11849,7 @@ impl PlotWidget {
     /// selected filter's function): a registered filter, a figure format, or
     /// one of silx's default curve, image and scatter filters. `Ok(false)`
     /// when the filter is unknown or there is nothing of its kind to save.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_with_filter(
         &self,
         path: &Path,
@@ -11912,6 +11937,7 @@ impl PlotWidget {
     /// claiming its extension (silx calls the chosen filter's function), else
     /// by [`Self::save_to_path`]. rfd reports no chosen filter, so the
     /// extension picks it.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_chosen(&self, path: &Path, size: (u32, u32)) -> Result<bool, SaveError> {
         let kinds = self.save_filter_kinds();
         let ext = path.extension().and_then(|e| e.to_str());
@@ -12012,6 +12038,7 @@ impl PlotWidget {
     /// A `size` pixel snapshot of the figure as `(width, height, RGBA8)`: the
     /// one owner of the figure-to-pixels readback behind the clipboard copy
     /// and the print preview (silx `PlotWidget.grab`).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn grab_rgba(&self, size: (u32, u32)) -> Result<(u32, u32, Vec<u8>), SaveError> {
         // save_graph is the only public figure-encoding entry point (it
         // writes a PNG file).
@@ -12070,6 +12097,7 @@ impl PlotWidget {
     /// printer-selection dialog ([`crate::widget::print_dialog::PrintDialog`])
     /// that routes to [`Self::print_graph_to`]; this method is the
     /// dialog-less direct path to the default printer.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn print_graph(&self, size: (u32, u32)) -> Result<bool, SaveError> {
         let Some(printer) = crate::print_cli::default_printer() else {
             return Ok(false);
@@ -12081,6 +12109,7 @@ impl PlotWidget {
     /// the given system name (the print dialog's chosen target). Returns
     /// `Ok(false)` when no printer of that name exists (e.g. it disappeared
     /// between the dialog opening and the click).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn print_graph_to(&self, printer_name: &str, size: (u32, u32)) -> Result<bool, SaveError> {
         if !crate::print_cli::system_printers()
             .iter()
@@ -12093,6 +12122,7 @@ impl PlotWidget {
 
     /// Single submit owner for both print entry points: rasterize to a temp
     /// PNG, hand the file to `lp -d <printer>`, and always remove the temp file.
+    #[cfg(not(target_arch = "wasm32"))]
     fn print_to_printer(&self, printer: &str, size: (u32, u32)) -> Result<bool, SaveError> {
         // Rasterize to a temp PNG, then hand the file to the printer. save_graph
         // is the only public figure-encoding entry point (it writes a PNG file),
@@ -21032,6 +21062,7 @@ impl ScatterView {
             icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, plot, &mut out);
         });
+        #[cfg(not(target_arch = "wasm32"))]
         plot.pump_print_dialog(ui);
         self.scatter_toolbar = scatter_toolbar;
         if let Some(n) = new_samples {

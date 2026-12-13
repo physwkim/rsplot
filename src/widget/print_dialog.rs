@@ -11,8 +11,11 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use crate::widget::detached::{Modal, blocked_by_modal, exec_message_box, show_modal_detached};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::widget::detached::exec_message_box;
+use crate::widget::detached::{Modal, blocked_by_modal, show_modal_detached};
 use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, float_edit_value};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
@@ -481,14 +484,17 @@ impl PrintGeometryDialog {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const INVALID_PRINT_SIZE: &str = "Invalid print size";
 /// rsplot only: silx's `saveGraph` has no failure path.
+#[cfg(not(target_arch = "wasm32"))]
 const GRAB_FAILED: &str = "Unable to grab the plot";
 
 /// A print preview several tool buttons feed (silx
 /// `SingletonPrintPreviewDialog`).
 pub type SharedPrintPreview = std::rc::Rc<std::cell::RefCell<crate::PrintPreview>>;
 
+#[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     static SINGLETON_PREVIEW: SharedPrintPreview = SharedPrintPreview::default();
 }
@@ -500,6 +506,7 @@ thread_local! {
 ///
 /// The page is the preview's own; silx's `ensurePrinterIsSet` (a Qt printer
 /// chooser) is not run, the preview's Setup button opens that dialog.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct PrintPreviewToolButton {
     preview: SharedPrintPreview,
     geometry: PrintGeometry,
@@ -510,12 +517,14 @@ pub struct PrintPreviewToolButton {
     warning: Option<(&'static str, String, Modal)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for PrintPreviewToolButton {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PrintPreviewToolButton {
     /// A button with its own preview.
     pub fn new() -> Self {
@@ -663,6 +672,7 @@ impl PrintPreviewToolButton {
 
 /// A menu action with its icon, true when it is triggered. A `QMenu` shows no
 /// action tool tips.
+#[cfg(not(target_arch = "wasm32"))]
 fn menu_entry(ui: &mut egui::Ui, icon: &'static str, text: &str) -> bool {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());

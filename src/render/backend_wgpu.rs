@@ -1049,6 +1049,7 @@ impl Backend for WgpuBackend {
         self.scene_dirty.set(true);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_graph(&self, path: &std::path::Path, size: (u32, u32)) -> Result<(), Self::SaveError> {
         // The readback renders from the installed GPU state, so pending item
         // mutations must land first (a save can run with no frame in between).
@@ -1056,6 +1057,7 @@ impl Backend for WgpuBackend {
         crate::render::save::save_graph(&self.render_state, &self.plot, size, path)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_graph_with_format(
         &self,
         path: &std::path::Path,

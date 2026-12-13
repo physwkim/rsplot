@@ -2836,6 +2836,7 @@ impl Scene3dResources {
     /// `RENDER_ATTACHMENT | COPY_SRC` color target (the persistent blit target is
     /// `TEXTURE_BINDING`-only, so it cannot be copied). Synchronous: it submits and
     /// blocks on the readback, independent of the egui frame loop.
+    #[cfg(not(target_arch = "wasm32"))]
     fn snapshot_scene(
         &self,
         device: &wgpu::Device,
@@ -3194,6 +3195,7 @@ pub fn paint_scene3d_with(
 /// "save scene to image" action (pair with [`crate::render::save::encode_png`]).
 ///
 /// Requires [`install_scene3d`] + [`set_scene3d`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn snapshot_scene3d(
     render_state: &RenderState,
     id: Scene3dId,
@@ -3216,6 +3218,7 @@ pub fn snapshot_scene3d(
 /// shininess) and an optional orientation indicator (see
 /// [`paint_scene3d_with`]), so a snapshot matches a widget rendering with the
 /// same options — the indicator is part of the rendered image.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn snapshot_scene3d_with(
     render_state: &RenderState,
     id: Scene3dId,
