@@ -58,10 +58,10 @@ const CTRL_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// [`CaClient`] (PyDM's process-wide pyepics context).
 pub struct CaPlugin {
     client: Arc<OnceCell<Arc<CaClient>>>,
-    /// Extra CA server addresses searched in addition to the environment's
-    /// `EPICS_CA_ADDR_LIST` (the programmatic equivalent of that variable).
-    /// Empty for the default plugin; tests point this at a loopback IOC.
-    addresses: Vec<SocketAddr>,
+    /// The CA search list from [`CaPlugin::with_addresses`], replacing the
+    /// environment's `EPICS_CA_ADDR_LIST` and the auto address list. `None`
+    /// for the default plugin, which searches as the environment says.
+    addresses: Option<Vec<SocketAddr>>,
     /// Global read-only mode (`RSDM_READ_ONLY`, read once at construction) —
     /// PyDM's `pydm --read-only` / `data_plugins.is_read_only()`. Forces the
     /// published `write_access` to false (`send_access_state`,
@@ -75,18 +75,23 @@ impl CaPlugin {
     /// `ca://` connection (so a plugin-less headless build pays nothing),
     /// and resolves servers via the standard EPICS environment.
     pub fn new() -> Self {
-        Self::with_addresses(Vec::new())
+        Self {
+            client: Arc::new(OnceCell::new()),
+            addresses: None,
+            read_only: crate::data_plugins::env_read_only(),
+        }
     }
 
-    /// Like [`CaPlugin::new`], but the CA client also searches `addresses`
-    /// directly (`add_address`), in addition to the environment's
-    /// `EPICS_CA_ADDR_LIST`. The programmatic equivalent of that variable —
-    /// used to target a specific IOC / gateway / loopback test server without
-    /// touching process-global env.
+    /// Like [`CaPlugin::new`], but the CA client searches only `addresses`:
+    /// they replace both the environment's `EPICS_CA_ADDR_LIST` and the auto
+    /// address list, as `EPICS_CA_ADDR_LIST=<addresses>` with
+    /// `EPICS_CA_AUTO_ADDR_LIST=NO` would, without touching the process
+    /// environment. Used to target a specific IOC / gateway / loopback test
+    /// server.
     pub fn with_addresses(addresses: Vec<SocketAddr>) -> Self {
         Self {
             client: Arc::new(OnceCell::new()),
-            addresses,
+            addresses: Some(addresses),
             read_only: crate::data_plugins::env_read_only(),
         }
     }
@@ -127,7 +132,7 @@ impl DataPlugin for CaPlugin {
 /// Service one CA connection until cancelled or the channel shuts down.
 async fn run_channel(
     client_cell: Arc<OnceCell<Arc<CaClient>>>,
-    addresses: Vec<SocketAddr>,
+    addresses: Option<Vec<SocketAddr>>,
     pv: String,
     writer: StateWriter,
     mut writes: mpsc::UnboundedReceiver<PvValue>,
@@ -138,8 +143,9 @@ async fn run_channel(
     let client = match client_cell
         .get_or_try_init(|| async {
             let client = CaClient::new().await?;
-            for addr in &addresses {
-                client.add_address(*addr);
+            // Before any channel exists, so no search uses the environment's list.
+            if let Some(list) = addresses {
+                client.set_address_list(list);
             }
             Ok::<_, CaError>(Arc::new(client))
         })
