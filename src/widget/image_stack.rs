@@ -2577,7 +2577,7 @@ mod tests {
     fn seed_dataset<T: rust_hdf5::types::H5Type>(
         path: &std::path::Path,
         name: &str,
-        shape: &[usize],
+        shape: &[u64],
         data: &[T],
     ) {
         use rust_hdf5::H5File;

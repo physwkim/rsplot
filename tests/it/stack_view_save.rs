@@ -40,7 +40,7 @@ fn the_image_stack_filter_writes_the_loaded_volume() {
     let file = H5File::open(&path).unwrap();
     for group in ["data0", "data1"] {
         let ds = file.dataset(&format!("entry/{group}/image_stack")).unwrap();
-        assert_eq!(ds.shape(), [2, 3, 4]);
+        assert_eq!(ds.shape().unwrap(), [2, 3, 4]);
         assert_eq!(ds.read_raw::<f32>().unwrap(), data);
     }
 }

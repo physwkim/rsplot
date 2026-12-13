@@ -434,7 +434,10 @@ fn h5_dataset_exists(path: &std::path::Path, data_path: &str) -> io::Result<bool
         return Ok(false);
     }
     let file = rust_hdf5::H5File::open(path).map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(file.dataset_names().iter().any(|name| name == data_path))
+    let names = file
+        .dataset_names()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(names.iter().any(|name| name == data_path))
 }
 
 /// Multiple-mask mode (silx `setMultipleMasks`).

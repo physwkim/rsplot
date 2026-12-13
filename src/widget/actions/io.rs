@@ -1021,11 +1021,12 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
         group.set_attr_string("title", title).map_err(to_io)?;
     }
 
+    let dims = |shape: &[usize]| shape.iter().map(|&d| d as u64).collect::<Vec<_>>();
     let signal = match data.signal {
         NxArray::F32(v) => {
             let ds = group
                 .new_dataset::<f32>()
-                .shape(data.shape)
+                .shape(dims(data.shape))
                 .create(data.signal_name)
                 .map_err(to_io)?;
             ds.write_raw(v).map_err(to_io)?;
@@ -1034,7 +1035,7 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
         NxArray::F64(v) => {
             let ds = group
                 .new_dataset::<f64>()
-                .shape(data.shape)
+                .shape(dims(data.shape))
                 .create(data.signal_name)
                 .map_err(to_io)?;
             ds.write_raw(v).map_err(to_io)?;
@@ -1043,7 +1044,7 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
         NxArray::U8(v) => {
             let ds = group
                 .new_dataset::<u8>()
-                .shape(data.shape)
+                .shape(dims(data.shape))
                 .create(data.signal_name)
                 .map_err(to_io)?;
             ds.write_raw(v).map_err(to_io)?;
@@ -1066,7 +1067,7 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
     let write_f64 = |name: &str, values: &[f64], shape: &[usize]| {
         let ds = group
             .new_dataset::<f64>()
-            .shape(shape)
+            .shape(dims(shape))
             .create(name)
             .map_err(to_io)?;
         ds.write_raw(values).map_err(to_io)?;
@@ -1082,7 +1083,7 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
         if let NxErrors::Symmetric32(v) = errors {
             let ds = group
                 .new_dataset::<f32>()
-                .shape([v.len()])
+                .shape([v.len() as u64])
                 .create(name)
                 .map_err(to_io)?;
             return ds.write_raw(v).map_err(to_io);
@@ -1218,10 +1219,10 @@ mod tests {
         assert_eq!(g.attr_string("title").unwrap(), "T");
         // silx `save_NXdata` writes `title` as a scalar string dataset.
         let title = f.dataset("entry/data0/title").unwrap();
-        assert_eq!(title.shape(), Vec::<usize>::new());
+        assert_eq!(title.shape().unwrap(), Vec::<u64>::new());
         assert_eq!(title.read_vlen_strings().unwrap(), vec!["T".to_string()]);
         let image = f.dataset("entry/data0/image").unwrap();
-        assert_eq!(image.shape(), vec![2, 3]);
+        assert_eq!(image.shape().unwrap(), vec![2, 3]);
         assert_eq!(
             image.read_raw::<f32>().unwrap(),
             vec![0.0, 1.5, -2.0, 3.0, 4.0, 5.0]
@@ -1324,7 +1325,7 @@ mod tests {
         let f = rust_hdf5::H5File::open(&path).unwrap();
         for (n, want) in [("errors", ye), ("x_errors", xe)] {
             let ds = f.dataset(&format!("entry/data0/{n}")).unwrap();
-            assert_eq!(ds.shape(), vec![2, 3], "{n}");
+            assert_eq!(ds.shape().unwrap(), vec![2, 3], "{n}");
             assert_eq!(ds.read_raw::<f64>().unwrap(), want, "{n}");
         }
         drop(f);
@@ -1342,7 +1343,7 @@ mod tests {
         let name = save_nxdata(&path, "/entry", &scalar).unwrap();
         let f = rust_hdf5::H5File::open(&path).unwrap();
         let ds = f.dataset(&format!("entry/{name}/errors")).unwrap();
-        assert_eq!(ds.shape(), Vec::<usize>::new());
+        assert_eq!(ds.shape().unwrap(), Vec::<u64>::new());
         assert_eq!(ds.read_raw::<f64>().unwrap(), vec![0.25]);
         let _ = std::fs::remove_file(&path);
     }
