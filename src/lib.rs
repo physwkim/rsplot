@@ -142,11 +142,13 @@ pub use crate::render::scene3d_tree::{
     HighlightMode, ItemId, SceneItem, SceneSelection, SceneTree, TreeHit,
 };
 pub use crate::widget::actions;
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::widget::actions::io::save_nxdata;
 pub use crate::widget::actions::io::{
     CurveFormat, DefaultFilter, FileFilters, FilterKind, ImageTextFormat, NxArray, NxAxis, NxData,
     NxErrors, SaveFunc, SaveTarget, SpecCurve, curve_to_csv, default_filters, encode_curve,
     encode_curves_spec, encode_image_edf, encode_image_npy, encode_image_png, encode_image_text,
-    encode_image_tiff, save_nxdata,
+    encode_image_tiff,
 };
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
@@ -188,7 +190,9 @@ pub use crate::widget::high_level::{
 pub use crate::widget::histogram_colorbar::{
     Handle as HistogramColorBarHandle, HistogramColorBar, HistogramColorBarResponse,
 };
-pub use crate::widget::image_stack::{Frame, FrameLoader, Hdf5FrameLoader, ImageStack, StackEvent};
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::widget::image_stack::Hdf5FrameLoader;
+pub use crate::widget::image_stack::{Frame, FrameLoader, ImageStack, StackEvent};
 pub use crate::widget::interaction::{
     ArcControlPoint, ArcControlPoints, CursorShape, DrawEvent, DrawInput, DrawMode, DrawParams,
     DrawState, FillMode, MouseButton, PanDirection, PlotPointerEvent, PointPick, RoiDrawKind,

@@ -45,10 +45,6 @@ png = "0.18"
 # uint8 image — exactly a 2D uint8 mask. Default features cover the common
 # compressions (deflate/lzw/packbits) so masks other tools wrote still load.
 tiff = "0.11"
-# HDF5 mask save/load (silx MaskToolsWidget HDF5 branch, via h5py). The
-# pure-Rust `rust-hdf5` crate reads/writes HDF5 with no native libhdf5
-# dependency, so it is a plain build-everywhere dependency.
-rust-hdf5 = "0.8.5"
 # SIFT keypoint registration for CompareImages AUTO alignment (silx
 # `CompareImages` AUTO mode = `silx.image.sift` SiftPlan + MatchPlan +
 # matching_correction + LinearAlign). `lowe-sift` is a pure-Rust implementation
@@ -76,6 +72,11 @@ arboard = "3.6"
 # Native Save/load file dialog for the toolbar Save action (mirrors silx's QFileDialog).
 # Its blocking `FileDialog` does not exist on wasm32, so those dialogs are absent there.
 rfd = "0.17"
+# HDF5 mask save/load (silx MaskToolsWidget HDF5 branch, via h5py). The
+# pure-Rust `rust-hdf5` crate reads/writes HDF5 with no native libhdf5
+# dependency, so it is a plain build-everywhere dependency.
+rust-hdf5 = "0.8.5"
+# It reads and writes files by path, so HDF5 load/save is absent on wasm32.
 
 # Only the example (an eframe app) needs a window + RenderState.
 [dev-dependencies]

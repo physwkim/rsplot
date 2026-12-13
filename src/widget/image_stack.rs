@@ -125,9 +125,12 @@ pub trait FrameLoader: Send + Sync {
 /// a malformed source string) yields `None`, matching silx `UrlLoader.run`
 /// returning `None` on `OSError`. Each `load` opens its own file handle, so it
 /// is safe to call from several prefetch threads at once.
+/// Absent on wasm32, which has no HDF5 reader.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hdf5FrameLoader;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FrameLoader for Hdf5FrameLoader {
     fn load(&self, source: &str) -> Option<Frame> {
         let parts: Vec<&str> = source.split("::").collect();

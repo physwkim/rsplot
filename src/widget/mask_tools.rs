@@ -344,6 +344,7 @@ impl MaskHistory {
 /// Mirrors `DatasetDialog.LoadMode`/`SaveMode`: load offers only the existing 2D
 /// datasets to read; save lets the user name the dataset to write (a new name or
 /// an existing one to overwrite).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum H5PickerMode {
     Load,
@@ -357,6 +358,7 @@ pub(crate) enum H5PickerMode {
 /// ([`for_load`](Self::for_load)/[`for_save`](Self::for_save)/
 /// [`resolved_path`](Self::resolved_path)); only the modal that drives it is an
 /// egui UI shim (rendered by [`MaskToolsWidget::show_toolbar`]).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub(crate) struct H5DatasetPicker {
     /// The HDF5 file the dataset choice applies to.
@@ -371,6 +373,7 @@ pub(crate) struct H5DatasetPicker {
     modal: Modal,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl H5DatasetPicker {
     /// A load picker over the existing 2D datasets, seeded to the first one
     /// (silx `DatasetDialog.LoadMode`).
@@ -414,6 +417,7 @@ impl H5DatasetPicker {
 }
 
 /// The HDF5 step of a load or save that waits on the user across frames.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub(crate) enum H5Pending {
     /// silx `_selectDataset`'s "Select a 2D dataset" dialog.
@@ -429,6 +433,7 @@ pub(crate) enum H5Pending {
 
 /// Whether the HDF5 file at `path` holds a dataset at `data_path`, the one
 /// [`write_mask_hdf5`](crate::render::save::write_mask_hdf5) replaces.
+#[cfg(not(target_arch = "wasm32"))]
 fn h5_dataset_exists(path: &std::path::Path, data_path: &str) -> io::Result<bool> {
     if !path.exists() {
         return Ok(false);
@@ -541,6 +546,7 @@ pub struct MaskToolsWidget {
     /// modal rendered by [`show_toolbar`](Self::show_toolbar) across frames, so
     /// the request is parked here meanwhile, then the overwrite question.
     /// `None` when no HDF5 step is pending.
+    #[cfg(not(target_arch = "wasm32"))]
     pending_h5: Option<H5Pending>,
     /// The box Load or Save raised, shown until dismissed.
     message: Option<MaskMessage>,
@@ -1186,6 +1192,7 @@ pub(crate) struct MaskMessage {
 impl MaskMessage {
     /// `_loadMask`'s Critical box (MaskToolsWidget.py:675-680,
     /// ScatterMaskToolsWidget.py:462-467).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn load_failed(reason: &str) -> Self {
         Self {
             title: "",
@@ -1195,6 +1202,7 @@ impl MaskMessage {
     }
 
     /// `_loadMask`'s Warning box (MaskToolsWidget.py:669-674).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resized(resize: MaskResize) -> Self {
         Self {
             title: "",
@@ -1205,6 +1213,7 @@ impl MaskMessage {
 
     /// `_saveMask`'s Critical box (MaskToolsWidget.py:778-790,
     /// ScatterMaskToolsWidget.py:506-518).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_failed(path: &std::path::Path, e: &io::Error) -> Self {
         Self {
             title: "Saving mask file",
@@ -1429,6 +1438,7 @@ impl MaskToolsWidget {
             last_pencil_pos: None,
             stroke_active: false,
             shape_draw: None,
+            #[cfg(not(target_arch = "wasm32"))]
             pending_h5: None,
             message: None,
             multiple_masks: MultipleMasks::Exclusive,
@@ -1911,6 +1921,7 @@ impl MaskToolsWidget {
 
         // The HDF5 "Select a 2D dataset" modal or overwrite question, when a
         // load/save is pending.
+        #[cfg(not(target_arch = "wasm32"))]
         self.show_h5_picker(panel.ctx());
         show_mask_message(panel.ctx(), &mut self.message);
     }
@@ -2803,6 +2814,7 @@ impl MaskToolsWidget {
     /// faithful to silx's `h5py.File(filename, "a")` open mode — an existing file
     /// is appended to (its other datasets preserved, the `mask` dataset
     /// overwritten), a missing file is created.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_h5(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
         self.save_h5_dataset(path, "mask")
     }
@@ -2816,6 +2828,7 @@ impl MaskToolsWidget {
     /// [`load_h5_dataset`](Self::load_h5_dataset) to choose explicitly. Returns
     /// the [`MaskResize`] when the loaded shape differed from the current
     /// image. Backed by the pure-Rust `rust-hdf5` crate.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_h5(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<Option<MaskResize>> {
         let (height, width, data) = crate::render::save::read_mask_hdf5_auto(path.as_ref())?;
         let resized = self.apply_loaded_mask(height, width, data);
@@ -2830,6 +2843,7 @@ impl MaskToolsWidget {
     /// [`mask_datasets`](Self::mask_datasets) to present the available datasets.
     /// Returns the [`MaskResize`] when the loaded shape differed from the
     /// current image.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_h5_dataset(
         &mut self,
         path: impl AsRef<std::path::Path>,
@@ -2843,6 +2857,7 @@ impl MaskToolsWidget {
 
     /// List the full paths of every 2D dataset in an HDF5 file (the choices silx's
     /// "Select a 2D dataset" dialog would offer for load/save).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn mask_datasets(&self, path: impl AsRef<std::path::Path>) -> io::Result<Vec<String>> {
         crate::render::save::list_mask_datasets_hdf5(path.as_ref())
     }
@@ -2853,6 +2868,7 @@ impl MaskToolsWidget {
     /// The explicit-name counterpart of [`save_h5`](Self::save_h5) (which always
     /// uses `mask`); used by the "Select a 2D dataset" save picker. Faithful to
     /// silx's "a" append mode via [`write_mask_hdf5`](crate::render::save::write_mask_hdf5).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_h5_dataset(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -2877,6 +2893,7 @@ impl MaskToolsWidget {
     /// is confirmed. The [`load_mask_dialog`](Self::load_mask_dialog) HDF5 branch
     /// calls this after the native file picker resolves; a host can also call it
     /// directly to open the picker for a known file.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn begin_h5_load(&mut self, path: std::path::PathBuf) -> io::Result<()> {
         let datasets = crate::render::save::list_mask_datasets_hdf5(&path)?;
         self.pending_h5 = Some(H5Pending::Pick(H5DatasetPicker::for_load(path, datasets)));
@@ -2892,6 +2909,7 @@ impl MaskToolsWidget {
     /// confirmed. The [`save_mask_dialog`](Self::save_mask_dialog) HDF5 branch
     /// calls this after the native file picker resolves; a host can also call it
     /// directly to open the picker for a known file.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn begin_h5_save(&mut self, path: std::path::PathBuf) -> io::Result<()> {
         // A save target may not exist yet; only an existing file has datasets to
         // list (and to offer as overwrite shortcuts).
@@ -2909,6 +2927,7 @@ impl MaskToolsWidget {
     /// silx `_loadMask` / `_saveMask` do once `_selectDataset` returns. An
     /// unselectable picker ([`resolved_path`](H5DatasetPicker::resolved_path)
     /// `None`) is a no-op.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_h5_pick(&mut self, picker: &H5DatasetPicker) {
         let Some(data_path) = picker.resolved_path() else {
             return;
@@ -2938,6 +2957,7 @@ impl MaskToolsWidget {
     /// silx `_saveToHdf5`'s `QMessageBox.question` (MaskToolsWidget.py:
     /// 158-168): Yes replaces the dataset; No, Escape or the close button
     /// saves nothing and raises no box.
+    #[cfg(not(target_arch = "wasm32"))]
     fn show_confirm_overwrite(
         &mut self,
         ctx: &egui::Context,
@@ -2991,6 +3011,7 @@ impl MaskToolsWidget {
 
     /// silx `_loadMask`'s boxes for the outcome of `load`: the Warning for a
     /// resize, the Critical for a failure.
+    #[cfg(not(target_arch = "wasm32"))]
     fn report_load(&mut self, loaded: io::Result<Option<MaskResize>>) {
         self.message = match loaded {
             Ok(resize) => resize.map(MaskMessage::resized),
@@ -2999,6 +3020,7 @@ impl MaskToolsWidget {
     }
 
     /// silx `_saveMask`'s Critical box for a failed `save`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn report_save(&mut self, path: &std::path::Path, saved: io::Result<()>) {
         self.message = saved.err().map(|e| MaskMessage::save_failed(path, &e));
     }
@@ -3010,6 +3032,7 @@ impl MaskToolsWidget {
     /// (default `mask`) with the existing datasets as overwrite shortcuts. OK
     /// closes it and applies the pick via [`apply_h5_pick`](Self::apply_h5_pick);
     /// Cancel closes it, which fails a load as silx `load` does.
+    #[cfg(not(target_arch = "wasm32"))]
     fn show_h5_picker(&mut self, ctx: &egui::Context) {
         let mut picker = match self.pending_h5.take() {
             Some(H5Pending::Pick(picker)) => picker,
@@ -3090,6 +3113,7 @@ impl MaskToolsWidget {
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native file
     /// dialog. Thin shim over [`save_h5`](Self::save_h5).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_mask_h5(&self, path: &str) -> io::Result<()> {
         self.save_h5(path)
     }
@@ -3100,6 +3124,7 @@ impl MaskToolsWidget {
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native file
     /// dialog. Thin shim over [`load_h5`](Self::load_h5).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_mask_h5(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_h5(path)
     }

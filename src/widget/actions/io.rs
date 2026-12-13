@@ -37,6 +37,7 @@ impl FilterKind {
 }
 
 /// silx `NEXUS_HDF5_EXT` (io/utils.py:54), without the dot.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const NEXUS_HDF5_EXT: &[&str] = &["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
 
 /// What a built-in save filter writes.
@@ -47,6 +48,7 @@ pub enum BuiltinFilter {
     /// The active curve or image as a data file.
     Data,
     /// The active curve or image as an NXdata group.
+    #[cfg(not(target_arch = "wasm32"))]
     NxData,
 }
 
@@ -95,6 +97,7 @@ const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
         &["csv", "txt", "dat", "npy", "edf"],
         BuiltinFilter::Data,
     ),
+    #[cfg(not(target_arch = "wasm32"))]
     ("NXdata (HDF5)", NEXUS_HDF5_EXT, BuiltinFilter::NxData),
 ];
 
@@ -103,6 +106,7 @@ const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
 pub enum DefaultFilter {
     /// The active curve in a text, SpecFile or NumPy format.
     Curve(CurveFormat),
+    #[cfg(not(target_arch = "wasm32"))]
     CurveNxData,
     /// Every curve as one scan of a SpecFile (`DEFAULT_ALL_CURVES_FILTERS`).
     AllCurvesSpec,
@@ -112,7 +116,9 @@ pub enum DefaultFilter {
     ImageTiff,
     ImageNpy,
     ImagePng,
+    #[cfg(not(target_arch = "wasm32"))]
     ImageNxData,
+    #[cfg(not(target_arch = "wasm32"))]
     ScatterNxData,
 }
 
@@ -154,6 +160,7 @@ const DEFAULT_FILTERS: &[(FilterKind, &str, DefaultFilter)] = &[
         "Curve as NumPy binary file (*.npy)",
         DefaultFilter::Curve(CurveFormat::Npy),
     ),
+    #[cfg(not(target_arch = "wasm32"))]
     (
         FilterKind::Curve,
         "Curve as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)",
@@ -204,11 +211,13 @@ const DEFAULT_FILTERS: &[(FilterKind, &str, DefaultFilter)] = &[
         "Image as PNG (*.png)",
         DefaultFilter::ImagePng,
     ),
+    #[cfg(not(target_arch = "wasm32"))]
     (
         FilterKind::Image,
         "Image as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)",
         DefaultFilter::ImageNxData,
     ),
+    #[cfg(not(target_arch = "wasm32"))]
     (
         FilterKind::Scatter,
         "Scatter as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)",
@@ -355,15 +364,18 @@ impl FileFilters {
 
     /// Whether saving with `name_filter` appends to the chosen file.
     pub fn appends_to_file(&self, name_filter: &str) -> bool {
-        self.append.iter().any(|n| n == name_filter)
-            || matches!(
-                default_filter_named(name_filter),
-                Some(
-                    DefaultFilter::CurveNxData
-                        | DefaultFilter::ImageNxData
-                        | DefaultFilter::ScatterNxData
-                )
+        #[cfg(not(target_arch = "wasm32"))]
+        let nxdata = matches!(
+            default_filter_named(name_filter),
+            Some(
+                DefaultFilter::CurveNxData
+                    | DefaultFilter::ImageNxData
+                    | DefaultFilter::ScatterNxData
             )
+        );
+        #[cfg(target_arch = "wasm32")]
+        let nxdata = false;
+        self.append.iter().any(|n| n == name_filter) || nxdata
     }
 }
 
@@ -899,6 +911,7 @@ pub enum NxErrors<'a> {
 }
 
 impl NxErrors<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
     fn shape_and_values(&self) -> std::io::Result<(Vec<usize>, Vec<f64>)> {
         match *self {
             NxErrors::Scalar(v) => Ok((vec![], vec![v])),
@@ -946,6 +959,7 @@ pub struct NxData<'a> {
 /// append to it, put the data in a new `data<N>` NXdata group of `entry`, and
 /// set the `default` attributes only where they are missing. Returns the name
 /// of the group written.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Result<String> {
     use rust_hdf5::H5File;
     let to_io = |e: rust_hdf5::Hdf5Error| std::io::Error::other(e.to_string());

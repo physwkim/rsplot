@@ -4269,6 +4269,7 @@ pub struct PlotWidget {
 /// An error as the values silx `getYErrorData` returns and whether they are
 /// the row-major `(2, N)` asymmetric pair. A scalar is broadcast to `(N,)`
 /// (silx writes the scalar, which its own NXdata parser rejects).
+#[cfg(not(target_arch = "wasm32"))]
 fn nx_error_values(e: &crate::core::items::ErrorBars, n: usize) -> (Vec<f64>, bool) {
     use crate::core::items::ErrorBars;
     match e {
@@ -4282,11 +4283,13 @@ fn nx_error_values(e: &crate::core::items::ErrorBars, n: usize) -> (Vec<f64>, bo
 
 /// A scatter error as it is written: a broadcast scalar is `float32` (silx
 /// `_saveScatter`), anything else keeps its values.
+#[cfg(not(target_arch = "wasm32"))]
 enum ScatterErrors {
     Broadcast(Vec<f32>),
     Values((Vec<f64>, bool)),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ScatterErrors {
     fn as_nx(&self) -> crate::widget::actions::io::NxErrors<'_> {
         use crate::widget::actions::io::NxErrors;
@@ -4298,6 +4301,7 @@ impl ScatterErrors {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn as_nx_errors(e: &Option<(Vec<f64>, bool)>) -> Option<crate::widget::actions::io::NxErrors<'_>> {
     use crate::widget::actions::io::NxErrors;
     e.as_ref().map(|(v, asym)| {
@@ -4309,6 +4313,7 @@ fn as_nx_errors(e: &Option<(Vec<f64>, bool)>) -> Option<crate::widget::actions::
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn is_nexus_hdf5_ext(ext: &str) -> bool {
     crate::widget::actions::io::NEXUS_HDF5_EXT
         .iter()
@@ -11421,6 +11426,7 @@ impl PlotWidget {
                 }
                 self.save_image_to_path(path)
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Some(BuiltinFilter::NxData) => {
                 if self.save_curve_nxdata(path)? {
                     return Ok(true);
@@ -11448,6 +11454,7 @@ impl PlotWidget {
             std::fs::write(path, bytes)?;
             return Ok(true);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if is_nexus_hdf5_ext(ext) {
             return self.save_image_nxdata(path);
         }
@@ -11482,6 +11489,7 @@ impl PlotWidget {
     /// The active image as an NXdata group, as silx
     /// `IMAGE_FILTER_NXDATA` writes it (actions/io.py:485-501): signal
     /// `image`, axes `y` then `x` built from the image origin and scale.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_image_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
         use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
@@ -11586,6 +11594,7 @@ impl PlotWidget {
     /// The curve of [`Self::curve_to_save`] as an NXdata group, as silx
     /// `_saveCurveAsNXdata` writes it (actions/io.py:310-329): signal `y`,
     /// axis `x`, the Y errors as `errors` and the X errors as `x_errors`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_curve_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
         use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
@@ -11627,6 +11636,7 @@ impl PlotWidget {
     /// The active scatter (else the first one) as an NXdata group, as silx
     /// `_saveScatter` writes it (actions/io.py:550-586): signal `values`,
     /// axes `x` and `y` with their errors.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_scatter_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
         use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
@@ -11844,9 +11854,12 @@ impl PlotWidget {
         };
         match default_filter_named(name_filter) {
             Some(DefaultFilter::Curve(format)) => write(self.curve_file_bytes(format)),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(DefaultFilter::CurveNxData) => self.save_curve_nxdata(path),
             Some(DefaultFilter::AllCurvesSpec) => self.save_all_curves_spec(path),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(DefaultFilter::ImageNxData) => self.save_image_nxdata(path),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(DefaultFilter::ScatterNxData) => self.save_scatter_nxdata(path),
             Some(image) => write(self.image_filter_bytes(image)?),
             None => Ok(false),
@@ -21440,11 +21453,13 @@ pub enum ImageViewEvent {
 type SharedVolume = std::rc::Rc<std::cell::RefCell<Option<(Vec<f32>, [usize; 3])>>>;
 
 /// silx `StackView.IMAGE_STACK_FILTER_NXDATA` (StackView.py:168-170).
+#[cfg(not(target_arch = "wasm32"))]
 const IMAGE_STACK_FILTER_NXDATA: &str =
     "Stack of images as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)";
 
 /// silx `StackView._saveImageStack` (StackView.py:318-339): the volume as it
 /// was loaded, as the signal `image_stack` of a new NXdata group.
+#[cfg(not(target_arch = "wasm32"))]
 fn save_image_stack(volume: &SharedVolume, path: &std::path::Path) -> bool {
     use crate::widget::actions::io::{NxArray, NxData, save_nxdata};
 
@@ -21562,7 +21577,9 @@ impl StackView {
         let colormap = inner.default_colormap().clone();
         inner.set_default_colormap(colormap);
         let volume = SharedVolume::default();
+        #[cfg(not(target_arch = "wasm32"))]
         let saved = volume.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         inner.file_filters_mut().set_file_filter(
             crate::widget::actions::io::FilterKind::Image,
             IMAGE_STACK_FILTER_NXDATA,

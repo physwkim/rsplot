@@ -637,6 +637,7 @@ pub fn decode_mask_tiff(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
 /// preserved, and an existing dataset at `data_path` is deleted first (silx's
 /// overwrite branch); a missing file is created. The file is finalized with
 /// `close()` before it can be read back.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_mask_hdf5(
     path: &std::path::Path,
     data_path: &str,
@@ -680,6 +681,7 @@ pub fn write_mask_hdf5(
 /// from. `rust-hdf5`'s [`dataset_names`](rust_hdf5::H5File::dataset_names)
 /// enumerates every dataset (full paths, nested included); the result is sorted
 /// so the auto-selection ([`read_mask_hdf5_auto`]) is deterministic.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn list_mask_datasets_hdf5(path: &std::path::Path) -> std::io::Result<Vec<String>> {
     use rust_hdf5::H5File;
     let to_io = |e: rust_hdf5::Hdf5Error| std::io::Error::other(e.to_string());
@@ -703,6 +705,7 @@ pub fn list_mask_datasets_hdf5(path: &std::path::Path) -> std::io::Result<Vec<St
 /// cast to `uint8` (see `read_hdf5_as_mask`). A
 /// body whose length is not `width * height` is an
 /// [`std::io::ErrorKind::InvalidData`] error.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_mask_hdf5(
     path: &std::path::Path,
     data_path: &str,
@@ -726,6 +729,7 @@ pub fn read_mask_hdf5(
     Ok((height as u32, width as u32, data))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn hdf5_shape(ds: &rust_hdf5::H5Dataset) -> std::io::Result<Vec<usize>> {
     ds.shape()
         .map_err(|e| std::io::Error::other(e.to_string()))?
@@ -739,6 +743,7 @@ fn hdf5_shape(ds: &rust_hdf5::H5Dataset) -> std::io::Result<Vec<usize>> {
 /// truncate. `rust-hdf5` converts per dataset class (integers checked, floats
 /// widened), so each class is tried in turn; one-byte enum/bool data is read
 /// raw.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_hdf5_as_mask(ds: &rust_hdf5::H5Dataset) -> std::io::Result<Vec<u8>> {
     if let Ok(v) = ds.read_numeric_as::<i64>() {
         return Ok(v.into_iter().map(|x| x as u8).collect());
@@ -761,6 +766,7 @@ fn read_hdf5_as_mask(ds: &rust_hdf5::H5Dataset) -> std::io::Result<Vec<u8>> {
 /// When several 2D datasets exist, the first by sorted path is read; callers that
 /// need an explicit choice enumerate with [`list_mask_datasets_hdf5`] and call
 /// [`read_mask_hdf5`]. An error is returned when the file holds no 2D dataset.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_mask_hdf5_auto(path: &std::path::Path) -> std::io::Result<(u32, u32, Vec<u8>)> {
     let datasets = list_mask_datasets_hdf5(path)?;
     let first = datasets.first().ok_or_else(|| {
@@ -784,6 +790,7 @@ pub fn read_mask_hdf5_auto(path: &std::path::Path) -> std::io::Result<(u32, u32,
 /// Datasets with any other element size are rejected. This is a documented
 /// limitation of the dependency, not silently masked. `elements` is the expected
 /// element count, used to reject a short/long read.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_hdf5_elements_as_f32(
     ds: &rust_hdf5::H5Dataset,
     elements: usize,
@@ -822,6 +829,7 @@ fn read_hdf5_elements_as_f32(
 /// `f64`→`f32`); `rust-hdf5` 0.2 exposes only an element's byte size, not its
 /// datatype class, so a same-width integer dataset would be reinterpreted — a
 /// documented limitation of the dependency, with other element sizes rejected.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_image_hdf5(
     path: &std::path::Path,
     data_path: &str,
@@ -849,6 +857,7 @@ pub fn read_image_hdf5(
 /// lazy path. A non-3D dataset or an out-of-range `index` is rejected. Only
 /// float datasets are read (4-byte `f32` / 8-byte `f64`→`f32`); see
 /// [`read_image_hdf5`] for the float-dtype caveat.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_image_hdf5_slice(
     path: &std::path::Path,
     data_path: &str,
