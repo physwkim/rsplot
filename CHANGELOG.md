@@ -11,6 +11,26 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+### Changed
+
+- **rsplot**, **rsdm**, **adl2rsdm**: built on egui, egui-wgpu and eframe
+  0.38. rsplot re-exports egui, so code on `rsplot::egui` moves with it.
+  egui 0.38's default style is taller (20 px widgets, wider button padding)
+  and its dark Button grey is 50, so the parts of the widgets that follow the
+  host style change with it.
+- **rsplot**: egui is built with `monochrome_emoji_fonts`, the emoji fonts
+  egui 0.36 bundled by default.
+- **rsplot**: built on rust-hdf5 0.8; the HDF5 save and load API is unchanged.
+- **rsdm**: the pvAccess codec is built on rust-zstd 0.5.
+- **adl2rsdm**: generated screens call `egui::Id::unique` and `Ui::scope_id`,
+  the egui 0.38 names.
+
+### Fixed
+
+- **rsdm**: `CaPlugin::with_addresses` replaces the CA search list and the
+  auto address list, as `EPICS_CA_ADDR_LIST` with `EPICS_CA_AUTO_ADDR_LIST=NO`
+  would, so a channel no longer connects to a LAN IOC serving the same name.
+
 ## [0.7.1] - 2026-12-13
 
 ### Changed
