@@ -152,7 +152,7 @@ impl RsdmLineEdit {
 
         let inner = self.base.framed_alarm_content(ui, &state, true, |ui| {
             let mut edit = egui::TextEdit::singleline(&mut self.edit_buffer)
-                .horizontal_align(self.alignment.to_align());
+                .align(egui::Align2([self.alignment.to_align(), egui::Align::TOP]));
             if layout_justify(ui).1 {
                 // A justified cell is the MEDM text-entry rect; `TextEdit`
                 // top-aligns its single row (galley at top + margin), so size

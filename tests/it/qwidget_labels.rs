@@ -19,6 +19,7 @@ fn harness(
     rsplot::install(&rs);
     let ui = ui(rs.clone());
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(size)
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

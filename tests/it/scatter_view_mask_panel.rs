@@ -29,6 +29,7 @@ fn harness_with(
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 800.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -211,6 +212,7 @@ fn scatter_panel_docks_at_the_bottom_and_shrinks_the_plot() {
     let area = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
     let (ac, rc) = (app.clone(), area.clone());
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

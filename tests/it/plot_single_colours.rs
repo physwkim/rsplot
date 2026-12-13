@@ -56,6 +56,7 @@ fn margin_renders_white_under_a_dark_host_theme() {
     let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
     let plot_ui = plot.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(300.0, 200.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

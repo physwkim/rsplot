@@ -728,7 +728,7 @@ fn grid_label(ui: &mut egui::Ui, rect: egui::Rect, text: &str) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().text_color();
     let response = ui.allocate_rect(rect, egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
@@ -771,9 +771,7 @@ fn list_item(
     selected: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
     let visuals = ui.visuals();
     let mut color = visuals.text_color();
     if selected {
@@ -792,9 +790,7 @@ fn cell_text(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     let mut cell = ui.max_rect();
     cell.max -= egui::vec2(1.0, 1.0);
     let response = ui.allocate_rect(cell, egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
     let visuals = ui.visuals();
     let mut color = visuals.text_color();
     if selected {
@@ -810,7 +806,7 @@ fn cell_text(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
 fn header_text(ui: &mut egui::Ui, title: &str) {
     let cell = ui.max_rect();
     let response = ui.allocate_rect(cell, egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().text_color();
     let (x, galley) =
@@ -1169,7 +1165,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut dialog =
             ItemsSelectionDialog::new(vec![SelectableItem::new("box", PlotItemKind::Shape, false)]);
-        let mut h = egui_kittest::Harness::new_ui(|ui| dialog.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| dialog.ui(ui));
         h.run();
         assert!(h.query_all_by_label("item").count() > 0);
         assert_eq!(h.query_all_by_label("shape").count(), 0);
@@ -1193,6 +1191,7 @@ mod tests {
             let mut dialog = two_curves();
             let mut pressed = DialogButtons::default();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(ItemsSelectionDialog::SIZE_HINT)
                 .build_ui(|ui| {
                     let b = dialog.show(ui);
@@ -1212,6 +1211,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut dialog = two_curves();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(ItemsSelectionDialog::SIZE_HINT)
             .build_ui(|ui| {
                 dialog.show(ui);
@@ -1238,6 +1238,7 @@ mod tests {
         let mut dialog = two_curves();
         dialog.set_selection_mode(SelectionMode::Single);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(ItemsSelectionDialog::SIZE_HINT)
             .build_ui(|ui| {
                 dialog.show(ui);
@@ -1270,6 +1271,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut dialog = two_curves();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(ItemsSelectionDialog::SIZE_HINT)
             .build_ui(|ui| {
                 dialog.show(ui);

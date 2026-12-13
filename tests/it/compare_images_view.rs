@@ -22,6 +22,7 @@ fn harness_with(setup: impl FnOnce(&mut CompareImages)) -> (App, Harness<'static
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -284,6 +285,7 @@ fn with_dialog(mode: CompareMode) -> (App, Harness<'static>) {
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1600.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -354,6 +356,7 @@ fn a_modal_dialog_stops_the_mode_shortcuts() {
     dialog.borrow_mut().open_with(Vec::new(), None);
     let (v, d) = (view.clone(), dialog.clone());
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
         .build_ui(move |ui| {

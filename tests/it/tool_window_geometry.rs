@@ -154,7 +154,7 @@ fn a_reopened_fit_picker_does_not_keep_its_geometry() {
 
 /// Set a window's open flag, which its toolbar button keeps in egui memory.
 fn flag(ctx: &egui::Context, plot: u64, name: &str, open: bool) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(plot).with(name), open));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(plot).with(name), open));
 }
 
 #[test]

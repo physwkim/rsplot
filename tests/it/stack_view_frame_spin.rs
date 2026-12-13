@@ -20,6 +20,7 @@ fn typing_the_frame_number_browses_the_stack() {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 120.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {
@@ -56,6 +57,7 @@ fn hiding_the_options_hides_the_frame_controls() {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 120.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {

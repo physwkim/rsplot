@@ -18,6 +18,7 @@ fn harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
     let h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 520.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

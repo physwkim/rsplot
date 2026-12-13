@@ -81,6 +81,7 @@ fn middle_click_copies_the_stripped_pv_name() {
     );
     let label = RefCell::new(label);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(200.0, 60.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| drop(label.borrow_mut().show(ui)));
@@ -112,16 +113,17 @@ fn smallest_touched_widget_wins_the_copy() {
     );
     let widgets = RefCell::new((drawing, label));
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(260.0, 120.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {
             let (drawing, label) = &mut *widgets.borrow_mut();
             // Back-to-front like the generated screens: decoration, then the
             // smaller widget pinned on top of it.
-            egui::Area::new(ui.id().with("deco"))
+            egui::Area::new(ui.scope_id().with("deco"))
                 .fixed_pos(egui::pos2(0.0, 0.0))
                 .show(ui.ctx(), |ui| drop(drawing.show(ui)));
-            egui::Area::new(ui.id().with("ctl"))
+            egui::Area::new(ui.scope_id().with("ctl"))
                 .fixed_pos(egui::pos2(40.0, 30.0))
                 .show(ui.ctx(), |ui| drop(label.show(ui)));
         });
@@ -142,6 +144,7 @@ fn placeholder_channels_do_not_copy() {
         .with_placeholder_channel();
     let drawing = RefCell::new(drawing);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(200.0, 100.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| drop(drawing.borrow_mut().show(ui)));
@@ -167,6 +170,7 @@ fn address_tooltip_shows_only_while_middle_is_held() {
     );
     let label = RefCell::new(label);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(200.0, 60.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| drop(label.borrow_mut().show(ui)));
@@ -191,7 +195,8 @@ fn address_tooltip_shows_only_while_middle_is_held() {
         modifiers: egui::Modifiers::NONE,
     });
     // The plugin records the winner at the end of the press pass; the held
-    // tooltip renders from the following pass.
+    // tooltip is sized invisibly on the following pass and shown on the next.
+    harness.step();
     harness.step();
     harness.step();
     assert!(
@@ -217,6 +222,7 @@ fn helper_joins_multiple_channels_like_medm_start_drag() {
     // The plots hand the helper several addresses; MEDM space-joins the
     // record names (StartDrag strcat " "), PyDM space-joins the stripped ones.
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(200.0, 100.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {

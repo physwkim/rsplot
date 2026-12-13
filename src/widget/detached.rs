@@ -336,7 +336,7 @@ fn block_under_modal(ctx: &egui::Context) {
     };
     // A shield of the dialog's own: egui keeps the order of two shields raised in
     // one pass, which would leave an older dialog's above a reopened one.
-    let id = egui::Id::new(("rsplot_modal_shield", order));
+    let id = egui::Id::unique(("rsplot_modal_shield", order));
     let shield = egui::LayerId::new(egui::Order::Middle, id);
     // One area a pass, however many windows ask.
     let pass = ctx.cumulative_pass_nr();
@@ -615,7 +615,7 @@ mod tests {
             let mut run = ctx.run_ui(raw, |ui| {
                 root = Some(seen(ui.ctx()));
                 if modal {
-                    let id = egui::Id::new("dialog");
+                    let id = egui::Id::unique("dialog");
                     let modal = dialog.id();
                     super::show_modal_detached(ui.ctx(), modal, id, "Dialog", SIZE, None, |_| {});
                 }
@@ -682,11 +682,11 @@ mod tests {
             let (mut clicked, mut close) = (false, false);
             let mut run = ctx.run_ui(Default::default(), |ui| {
                 if modal {
-                    let id = egui::Id::new("dialog");
+                    let id = egui::Id::unique("dialog");
                     let modal = dialog.id();
                     super::show_modal_detached(ui.ctx(), modal, id, "Dialog", SIZE, None, |_| {});
                 }
-                let id = egui::Id::new("other");
+                let id = egui::Id::unique("other");
                 let signals = super::show_detached(ui.ctx(), id, "Other", SIZE, None, |ui| {
                     let response = ui.button("press");
                     button = response.rect;
@@ -809,7 +809,7 @@ mod tests {
                             .0
                             .replace(key.then(|| escape(true)).into_iter().collect());
                         let (id, title) = [("lower", "Lower"), ("upper", "Other")][k];
-                        let id = egui::Id::new(id);
+                        let id = egui::Id::unique(id);
                         let modal = dialogs[k].as_ref().expect("an open dialog").id();
                         super::show_modal_detached(ui.ctx(), modal, id, title, SIZE, None, |ui| {
                             seen[k] = escape_rejects(ui);
@@ -973,7 +973,7 @@ mod tests {
             for frame in 1..4 {
                 let focused = pass(vec![tab.clone()]);
                 let layer = focused.and_then(|id| ctx.read_response(id));
-                let under = layer.is_some_and(|r| r.layer_id.id == egui::Id::new("Lower"));
+                let under = layer.is_some_and(|r| r.layer_id.id == egui::Id::unique("Lower"));
                 assert!(!under, "{host:?}, frame {frame}");
             }
         }
@@ -1132,7 +1132,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut sense = None;
         ctx.run_ui(Default::default(), |ui| {
-            let id = egui::Id::new("detached");
+            let id = egui::Id::unique("detached");
             super::show_detached(ui.ctx(), id, "t", vec2(200.0, 100.0), None, |ui| {
                 sense = Some(ui.label("text").sense);
             });
@@ -1173,7 +1173,7 @@ mod tests {
         let restored = (Some(left.0), left.1);
         for close_requested in [true, false] {
             let ctx = egui::Context::default();
-            let mut win = super::DetachedWindow::new(egui::Id::new("w"), initial.1);
+            let mut win = super::DetachedWindow::new(egui::Id::unique("w"), initial.1);
             assert_eq!(show(&ctx, &mut win, left, false), initial);
             assert_eq!(show(&ctx, &mut win, left, close_requested), initial);
             if !close_requested {
@@ -1196,7 +1196,7 @@ mod tests {
         let seeded = (Some(seed.min), seed.size());
         let ctx = egui::Context::default();
 
-        let mut win = super::DetachedWindow::new(egui::Id::new("w"), initial.1);
+        let mut win = super::DetachedWindow::new(egui::Id::unique("w"), initial.1);
         assert_eq!(win.remembered_geometry(), None);
         win.set_remembered_geometry(Some(seed));
         assert_eq!(win.remembered_geometry(), Some(seed));

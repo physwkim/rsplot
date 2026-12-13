@@ -184,11 +184,7 @@ impl RangeSlider {
             .into_iter()
             .map(|[r, g, b, _]| Color32::from_rgb(r, g, b))
             .collect();
-        self.set_groove_pixmap(Some(egui::ColorImage {
-            size: [profile.len(), 1],
-            source_size: vec2(profile.len() as f32, 1.0),
-            pixels,
-        }));
+        self.set_groove_pixmap(Some(egui::ColorImage::new([profile.len(), 1], pixels)));
     }
 
     /// silx `__pixMapRect`: the inclusive `(left, top, right, bottom)` the
@@ -897,6 +893,7 @@ mod tests {
         use egui_kittest::wgpu::WgpuTestRenderer;
         let rs = crate::test_util::render_state();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(200.0, 20.0))
             .with_pixels_per_point(1.0)
             .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -922,11 +919,11 @@ mod tests {
         assert!(s.groove_pixmap().is_none());
         s.set_groove_pixmap_from_profile(Some(&[0.0, 5.0, 10.0]), None);
         let image = s.groove_pixmap().expect("pixmap set");
-        assert_eq!(image.size, [3, 1]);
+        assert_eq!(image.resolution(), [3, 1]);
         let gray = |c: Color32| c.r();
-        assert_eq!(gray(image.pixels[0]), 0);
-        assert_eq!(gray(image.pixels[2]), 255);
-        assert!(gray(image.pixels[1]) > 100 && gray(image.pixels[1]) < 160);
+        assert_eq!(gray(image.pixels()[0]), 0);
+        assert_eq!(gray(image.pixels()[2]), 255);
+        assert!(gray(image.pixels()[1]) > 100 && gray(image.pixels()[1]) < 160);
         // None and an empty profile unset it.
         s.set_groove_pixmap_from_profile(Some(&[]), None);
         assert!(s.groove_pixmap().is_none());
@@ -934,7 +931,7 @@ mod tests {
         s.set_groove_pixmap_from_profile(None, None);
         assert!(s.groove_pixmap().is_none());
         s.set_groove_pixmap(Some(egui::ColorImage::filled([2, 2], Color32::RED)));
-        assert_eq!(s.groove_pixmap().unwrap().size, [2, 2]);
+        assert_eq!(s.groove_pixmap().unwrap().resolution(), [2, 2]);
         s.set_groove_pixmap(None);
         assert!(s.groove_pixmap().is_none());
     }
@@ -953,9 +950,11 @@ mod tests {
         for enabled in [true, false] {
             let mut s = RangeSlider::new();
             s.set_groove_pixmap_from_profile(Some(&[0.0, 1.0, 2.0, 3.0]), None);
-            let mut harness = egui_kittest::Harness::new_ui(|ui| {
-                ui.fusion_enabled_ui(enabled, |ui| s.show(ui));
-            });
+            let mut harness = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(|ui| {
+                    ui.fusion_enabled_ui(enabled, |ui| s.show(ui));
+                });
             harness.run();
             drop(harness);
             assert!(s.texture.is_some());
@@ -1072,6 +1071,7 @@ mod tests {
         let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
         let (s2, o2) = (s.clone(), origin.clone());
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(300.0, 60.0))
             .build_ui(move |ui| {
                 let r = ui
@@ -1110,6 +1110,7 @@ mod tests {
         let s = std::rc::Rc::new(std::cell::RefCell::new(slider));
         let shown = s.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(300.0, 100.0))
             .build_ui(move |ui| {
                 let rect = Rect::from_min_size(pos2(0.0, 30.0), vec2(200.0, 20.0));
@@ -1249,6 +1250,7 @@ mod tests {
         let (slider_in, ids_in) = (s.clone(), ids.clone());
         let slider_in_rect = slider_rect.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(300.0, 100.0))
             .build_ui(move |ui| {
                 let above = ui.button("above").id;
@@ -1295,6 +1297,7 @@ mod tests {
         let w = width.clone();
         let mut s = RangeSlider::new();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 100.0))
             .build_ui(move |ui| {
                 w.set(s.show(ui).rect.width());

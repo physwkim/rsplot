@@ -145,6 +145,7 @@ fn hidden_modes_leave_the_toolbar_menus() {
     v.set_visible_modes(&[CompareMode::OnlyB, CompareMode::HalfHalf]);
     v.set_visible_alignments(&[CompareAlignment::Center, CompareAlignment::Origin]);
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 400.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui_state(

@@ -19,6 +19,7 @@ fn every_group_starts_with_silx_grip_dots() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 100.0))
         .renderer(renderer)
         .build_ui(move |ui| {

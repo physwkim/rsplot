@@ -82,6 +82,7 @@ fn shot(x: Scale, y: Scale, x_limits: (f64, f64), y_limits: (f64, f64), spec: Cu
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

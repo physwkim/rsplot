@@ -906,7 +906,7 @@ const SCROLL_BAR: f32 = 14.0;
 fn header_section(ui: &mut egui::Ui, title: &str, indicator: Option<bool>) -> egui::Response {
     let cell = ui.max_rect();
     let response = ui.allocate_rect(cell, egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().text_color();
     let mut span = cell.x_range();
@@ -941,9 +941,7 @@ fn body_cell(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     // `item_table_cell` hands the cell less its grid line.
     let cell = ui.max_rect();
     let response = ui.allocate_rect(cell, egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
     let visuals = ui.visuals();
     let mut color = visuals.text_color();
     if selected {
@@ -2126,6 +2124,7 @@ mod tests {
     fn the_table_is_drawn_as_a_qtablewidget() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(300.0, 200.0))
             .build_ui_state(
                 |ui, w: &mut StatsWidget| {
@@ -2188,6 +2187,7 @@ mod tests {
     fn a_click_moves_the_current_cell() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 200.0))
             .build_ui_state(
                 |ui, w: &mut StatsWidget| {
@@ -2211,6 +2211,7 @@ mod tests {
     fn the_current_cell_follows_its_item_through_a_sort() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 200.0))
             .build_ui_state(
                 |ui, w: &mut StatsWidget| {
@@ -2530,6 +2531,7 @@ mod table_tests {
             widget
                 .add_custom_stat(CustomStat::new("own", |_, _| None).with_description(description));
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(1600.0, 400.0))
                 .build_ui(move |ui| widget.ui(ui, &items(), &[], None));
             h.get_by_label("Own").hover();
@@ -2691,6 +2693,7 @@ mod table_tests {
     fn the_options_are_silxs_toolbar() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 300.0))
             .build_ui_state(
                 |ui, widget: &mut StatsWidget| widget.ui(ui, &[], &[], None),
@@ -2718,6 +2721,7 @@ mod table_tests {
         use egui_kittest::kittest::Queryable;
         for grid in [true, false] {
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(900.0, 200.0))
                 .build_ui_state(
                     move |ui, state: &mut (BasicGridStatsWidget, BasicLineStatsWidget, f32)| {
@@ -2758,6 +2762,7 @@ mod table_tests {
                 BasicLineStatsWidget::new("curve"),
             );
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(900.0, 300.0))
                 .build_ui_state(
                     move |ui, seen: &mut Seen| {
@@ -2811,13 +2816,15 @@ mod table_tests {
     #[test]
     fn only_the_statistic_values_are_selectable() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, widget: &mut BasicLineStatsWidget| {
-                widget.ui(ui, &[], &[], None);
-                ui.label("host");
-            },
-            BasicLineStatsWidget::new("curve"),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, widget: &mut BasicLineStatsWidget| {
+                    widget.ui(ui, &[], &[], None);
+                    ui.label("host");
+                },
+                BasicLineStatsWidget::new("curve"),
+            );
         h.run();
         let name = h.state().labels()[0].clone();
         let mut cursor_over = |label: &str| {

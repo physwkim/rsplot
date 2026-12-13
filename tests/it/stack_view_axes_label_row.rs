@@ -15,6 +15,7 @@ fn the_axes_selection_label_sits_on_the_browser_label_baseline() {
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
         .unwrap();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 80.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

@@ -19,9 +19,13 @@ fn the_image_stack_filter_writes_the_loaded_volume() {
     v.set_volume(data.clone(), [2, 3, 4], Colormap::viridis(0.0, 23.0))
         .unwrap();
     // The image item, which makes the image filters available.
-    egui_kittest::Harness::new_ui(|ui| {
-        v.show(ui);
-    });
+    drop(
+        egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                v.show(ui);
+            }),
+    );
     assert!(v.save_dialog_filters().iter().any(|(n, _)| n == FILTER));
 
     let dir = std::env::temp_dir().join(format!("rsplot-stack-save-{}", std::process::id()));

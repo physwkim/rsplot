@@ -486,7 +486,7 @@ impl ProfileWindow {
             curve_handles: Vec::new(),
             // silx: Qt's default size for the window's `Plot1D`.
             window: DetachedWindow::new(
-                egui::Id::new(plot_id).with("profile_window"),
+                egui::Id::unique(plot_id).with("profile_window"),
                 egui::vec2(640.0, 536.0),
             ),
             open: false,
@@ -903,7 +903,9 @@ mod tests {
     fn window_shows_the_plot1d_toolbar() {
         use egui_kittest::kittest::Queryable;
         let mut w = window();
-        let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| w.ui(ui));
         h.run();
         assert!(h.query_by_label("Open a fit dialog").is_some());
     }
@@ -912,7 +914,9 @@ mod tests {
     fn width_and_method_live_in_the_overflow_menu() {
         use egui_kittest::kittest::Queryable;
         let mut w = window();
-        let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| w.ui(ui));
         h.run();
         assert!(h.query_by_label("Width:").is_none());
         h.get_by_label("Plot options").click();
@@ -927,10 +931,12 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut w = window();
         let method = std::cell::Cell::new(ProfileMethod::Mean);
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            w.ui(ui);
-            method.set(w.method());
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                w.ui(ui);
+                method.set(w.method());
+            });
         h.run();
         h.get_by_label("Plot options").click();
         h.run();
@@ -951,10 +957,12 @@ mod tests {
         let mut w = window();
         w.set_line_width(999);
         let width = std::cell::Cell::new(0);
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            w.ui(ui);
-            width.set(w.line_width());
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                w.ui(ui);
+                width.set(w.line_width());
+            });
         h.run();
         h.get_by_label("Plot options").click();
         h.run();
@@ -975,10 +983,12 @@ mod tests {
         let mut w = window();
         w.set_line_width(5000);
         let width = std::cell::Cell::new(0);
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            w.ui(ui);
-            width.set(w.line_width());
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                w.ui(ui);
+                width.set(w.line_width());
+            });
         h.run();
         h.get_by_label("Plot options").click();
         h.run();
@@ -998,10 +1008,12 @@ mod tests {
         let mut w = window();
         w.set_line_width(5000);
         let written = std::cell::Cell::new((0, ProfileMethod::Mean));
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            w.ui(ui);
-            written.set((w.line_width(), w.method()));
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                w.ui(ui);
+                written.set((w.line_width(), w.method()));
+            });
         h.run();
         h.get_by_label("Plot options").click();
         h.run();
@@ -1016,6 +1028,7 @@ mod tests {
         let used = std::cell::Cell::new(egui::Rect::NOTHING);
         let client = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 536.0));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(700.0, 600.0))
             .build_ui(|ui| {
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(client));

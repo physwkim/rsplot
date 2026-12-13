@@ -402,7 +402,7 @@ fn selection_pixels(r: Rect, pixels_per_point: f32, clip: Rect) -> Vec<((i64, i6
 /// `CE_SizeGrip` dots (qfusionstyle.cpp:909), and a drag resizes the window.
 fn size_grip(ui: &egui::Ui, rect: Rect) {
     let resp = ui
-        .interact(rect, ui.id().with("size_grip"), egui::Sense::drag())
+        .interact(rect, ui.scope_id().with("size_grip"), egui::Sense::drag())
         .on_hover_and_drag_cursor(egui::CursorIcon::ResizeNwSe);
     // An embedded viewport has no window of its own to resize.
     if resp.drag_started() && !ui.ctx().embed_viewports() {
@@ -602,7 +602,7 @@ fn system_clipboard_has_text() -> bool {
 
 /// The `TextEdit` of the text being edited in the page `ui`.
 fn text_edit_id(ui: &egui::Ui) -> egui::Id {
-    ui.id().with("print_page_text")
+    ui.scope_id().with("print_page_text")
 }
 
 /// What `QWidgetTextControl` keeps beside a page text.
@@ -878,11 +878,11 @@ fn blit_text(
     // Layout first: it adds the glyphs to the atlas.
     let (offset, galley) = place.layout(ctx, 1.0, text);
     let atlas = ctx.fonts(|f| f.image());
-    let [aw, ah] = atlas.size;
+    let [aw, ah] = atlas.resolution();
     let coverage = |x: i64, y: i64| {
         let x = x.clamp(0, aw as i64 - 1) as usize;
         let y = y.clamp(0, ah as i64 - 1) as usize;
-        f32::from(atlas.pixels[y * aw + x].a()) / 255.0
+        f32::from(atlas.pixels()[y * aw + x].a()) / 255.0
     };
     for placed in &galley.rows {
         let origin = place.at + offset + placed.pos.to_vec2();
@@ -971,6 +971,7 @@ fn edit_text(
     }
     // The texts share the id: it holds the state of the one being edited.
     control.state.clone().store(&ctx, id);
+    let kept = control.state.cursor.char_range();
     let rect = Rect::from_min_size(at + offset, galley.size() + vec2(2.0, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.visuals_mut().text_cursor.stroke = egui::Stroke::new(1.0, Color32::BLACK);
@@ -997,6 +998,11 @@ fn edit_text(
     }
     control.history.feed(time, text);
     control.state = edit.state;
+    // `QTextCursor` outlives the focus, where `TextEdit` collapses an
+    // unfocused selection.
+    if !edit.response.has_focus() {
+        control.state.cursor.set_char_range(kept);
+    }
     if selection.is_some() {
         control.state.cursor.set_char_range(selection);
     }
@@ -1266,7 +1272,7 @@ impl PrintPreview {
             open: false,
             ctx: None,
             last_shown_pass: None,
-            win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
+            win: DetachedWindow::new(egui::Id::unique("rsplot_print_preview"), vec2(560.0, 500.0)),
             drag: None,
             editing: None,
             last_text: None,
@@ -2064,7 +2070,7 @@ impl PrintPreview {
         };
         let mut open = true;
         let mut chosen = None;
-        let id = ui.id().with("print_text_menu");
+        let id = ui.scope_id().with("print_text_menu");
         egui::Popup::new(id, ui.ctx().clone(), screen, ui.layer_id())
             .kind(egui::PopupKind::Menu)
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
@@ -2237,10 +2243,12 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut preview = PrintPreview::new();
         preview.error = Some(("Printing problem".to_owned(), Modal::open()));
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, preview: &mut PrintPreview| preview.error_box_ui(ui),
-            preview,
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, preview: &mut PrintPreview| preview.error_box_ui(ui),
+                preview,
+            );
         h.run();
         h.get_by_label("Printing problem").hover();
         h.run();
@@ -2343,6 +2351,7 @@ mod tests {
         assert_eq!(pv.hovered_handle, Some(0));
 
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 700.0))
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
         h.run();
@@ -2431,6 +2440,7 @@ mod tests {
         let rs = crate::test_util::render_state();
         let pv = PrintPreview::new().with_page_size(793, 1122);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(600.0, 700.0))
             .with_pixels_per_point(2.0)
             .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -2470,7 +2480,9 @@ mod tests {
     #[test]
     fn a_text_block_is_as_wide_as_qts_natural_text_width() {
         let bytes = crate::test_util::NOTO_SANS;
-        let mut h = egui_kittest::Harness::new_ui(|_| {});
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|_| {});
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
             .insert("noto".into(), egui::FontData::from_static(bytes).into());
@@ -2684,7 +2696,9 @@ mod tests {
         }
         assert_eq!(darkest(&pv, 48, 232), 255);
         // The same after a draw, on that context's fonts.
-        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| pv.ui(ui));
         h.run();
         drop(h);
         assert!(darkest(&pv, 24, 40) < 64);
@@ -2743,7 +2757,9 @@ mod tests {
     /// `pv`'s single item after a draw at 100 % in Qt's desktop font.
     fn drawn(mut pv: PrintPreview) -> (Rect, Rect, Rect) {
         pv.view_scale = 1.0;
-        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| pv.ui(ui));
         let mut defs = egui::FontDefinitions::default();
         defs.font_data.insert(
             "noto".into(),
@@ -2794,7 +2810,9 @@ mod tests {
     /// The screen x of each painted text row reading one of `lines`.
     fn line_lefts(mut pv: PrintPreview, lines: [&str; 2]) -> [f32; 2] {
         pv.view_scale = 1.0;
-        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| pv.ui(ui));
         h.run();
         lines.map(|line| {
             h.output()
@@ -2875,6 +2893,7 @@ mod tests {
         let image = vec![0; 300 * 200 * 4];
         pv.add_image(image, 300, 200, "Title", "Comment", Default::default());
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(560.0, 500.0))
             .with_pixels_per_point(1.0)
             .build_ui(|ui| {
@@ -2954,7 +2973,9 @@ mod tests {
         let mut pv = PrintPreview::new().with_page_size(400, 300);
         pv.add_image(vec![0; 100 * 50 * 4], 100, 50, "", "", Default::default());
         let rect = pv.items[0].rect;
-        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
         h.run();
         let page = page_corner(&h);
         // 3 px inside the left edge, dragged away to the right in one move.
@@ -2984,6 +3005,7 @@ mod tests {
         let rect = pv.items[0].rect;
         let handle = PrintPreview::handle_rect(&pv.items[0]);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 700.0))
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
         h.run();
@@ -3121,6 +3143,7 @@ mod tests {
         pv.view_scale = 1.0;
         add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 1200.0))
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
@@ -3179,6 +3202,7 @@ mod tests {
         pv.view_scale = 1.0;
         add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 1200.0))
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
@@ -3217,6 +3241,7 @@ mod tests {
         }
         pv.items[1].rect = pv.items[1].rect.translate(vec2(0.0, 300.0));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 1200.0))
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
@@ -3282,6 +3307,7 @@ mod tests {
         pv.clipboard_has_text = || true;
         add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 1200.0))
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
@@ -3392,6 +3418,7 @@ mod tests {
             pv.clipboard_has_text = clipboard;
             add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(900.0, 1200.0))
                 .with_step_dt(1.0 / 60.0)
                 .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
@@ -3433,6 +3460,7 @@ mod tests {
             "Comment",
         );
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 1200.0))
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
@@ -3511,6 +3539,7 @@ mod tests {
         pv.open = true;
         add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 1200.0))
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
@@ -3574,7 +3603,9 @@ mod tests {
     fn zooming_keeps_the_page_point_at_the_view_centre() {
         let mut pv = PrintPreview::new();
         pv.view_scale = 2.0;
-        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
         h.run();
         // `fitInView` centred the page: this is the viewport's centre.
         let centre = page_corner(&h) + h.state().page_size + Vec2::splat(0.5);
@@ -3584,6 +3615,7 @@ mod tests {
             delta: vec2(-150.0, -250.0),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::default(),
+            source: egui::MouseWheelSource::Wheel,
         });
         h.run();
         let under_centre = |h: &egui_kittest::Harness<PrintPreview>| {
@@ -3789,6 +3821,7 @@ mod tests {
             it.rect = Rect::from_min_size(pos2(x, 100.0), vec2(200.0, 100.0));
         }
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 800.0))
             // A press and its release stay within egui's click duration.
             .with_step_dt(1.0 / 60.0)
@@ -3881,6 +3914,7 @@ mod tests {
         pv.items[0].selected = true;
         let rect = pv.items[0].rect;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(900.0, 800.0))
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
@@ -3927,6 +3961,7 @@ mod tests {
         let pos = CommentPosition::Center;
         pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "Title", "", pos);
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             // Tall enough to show the whole page, unscrolled.
             .with_size(vec2(900.0, 1200.0))
             .with_step_dt(1.0 / 60.0)
@@ -4003,6 +4038,7 @@ mod tests {
         use egui_kittest::wgpu::WgpuTestRenderer;
         let rs = crate::test_util::render_state();
         let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(560.0, 500.0))
             .with_pixels_per_point(1.0)
             .with_theme(egui::Theme::Light)
@@ -4198,6 +4234,7 @@ mod tests {
 
         let mut pv = PrintPreview::new();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(576.0, 516.0))
             .build_ui(|ui| pv.ui(ui));
         h.ctx.set_embed_viewports(false);
@@ -4225,6 +4262,7 @@ mod tests {
         std::fs::remove_file(&path).expect("remove");
         let area = std::cell::Cell::new(Rect::NOTHING);
         let h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(576.0, 516.0))
             .build_ui(|ui| {
                 area.set(ui.max_rect());
@@ -4243,6 +4281,7 @@ mod tests {
         let mut pv = PrintPreview::new();
         pv.set_output_file_name(&path);
         let h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(576.0, 516.0))
             .build_ui(|ui| pv.ui(ui));
         h.get_by_label(&format!("File:{}", path.display()));
@@ -4300,7 +4339,9 @@ mod tests {
             for _ in 0..presses {
                 pv.zoom_in();
             }
-            let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+            let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(|ui| pv.ui(ui));
             h.run_steps(4);
             let vertices: usize = h
                 .output()
@@ -4387,6 +4428,7 @@ mod tests {
         let mut pv = PrintPreview::new();
         let area = std::cell::Cell::new(Rect::NOTHING);
         let h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             // silx's 560 px dialog inside the harness's 8 px margin.
             .with_size(vec2(576.0, 516.0))
             .build_ui(|ui| {
@@ -4418,7 +4460,9 @@ mod tests {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut pv = PrintPreview::new();
         add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
-        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| pv.ui(ui));
         assert!(!h.get_by_label("Remove").accesskit_node().is_disabled());
         h.get_by_label("Remove").click();
         h.run();
@@ -4432,6 +4476,7 @@ mod tests {
         pv.set_open(true);
         add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
         egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(700.0, 800.0))
             .with_max_steps(60)
             .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv)
@@ -4674,7 +4719,9 @@ mod tests {
         let mut pv = PrintPreview::new();
         add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
         pv.set_open(true);
-        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| pv.ui(ui));
         h.get_by_label("Hide").click();
         h.run();
         drop(h);
@@ -4702,7 +4749,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut pv = PrintPreview::new();
         pv.set_open(true);
-        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
         let scale = h.state().view_scale;
         h.get_by_label("Zoom +").focus();
         h.run();
@@ -4727,7 +4776,9 @@ mod tests {
         add_plot(&mut pv, vec![9, 9, 9, 9], 1, 1, "", "");
         let missing = std::env::temp_dir().join(format!("rsplot-no-dir-{}", std::process::id()));
         pv.save_page_reporting(&missing.join("page.png"));
-        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
         h.get_by_label("ERROR");
         h.get_by_label_contains("Printing problem:");
         h.key_press(egui::Key::Escape);

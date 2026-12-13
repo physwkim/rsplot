@@ -19,6 +19,7 @@ fn harness() -> Harness<'static> {
         .unwrap();
     let app = Rc::new(RefCell::new(v));
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 80.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -129,12 +130,12 @@ fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
         [f(bg.r()), f(bg.g()), f(bg.b())]
     };
     // Frame 0: the handle is at the left end; its interior is the Button
-    // gradient (Fusion over Button 60: 82 on row 7; 251 over Button 239).
-    assert_eq!(pixel!(img, r.min.x + 7.0, r.min.y + 7.0), [82; 3], "handle");
+    // gradient (Fusion over Button 50: 68 on row 7; 251 over Button 239).
+    assert_eq!(pixel!(img, r.min.x + 7.0, r.min.y + 7.0), [68; 3], "handle");
     let x = r.max.x - 20.0;
     assert_eq!(pixel!(img, x, r.min.y + 5.0), darker(171), "groove outline");
-    // The fill follows Button (egui dark: 60), not the panel: Fusion's 64 for it.
-    assert_eq!(pixel!(img, x, r.min.y + 7.0), [64; 3], "groove fill");
+    // The fill follows Button (egui dark: 50), not the panel: Fusion's 54 for it.
+    assert_eq!(pixel!(img, x, r.min.y + 7.0), [54; 3], "groove fill");
     assert_eq!(
         pixel!(img, x, r.min.y + 4.0),
         darker(239),
@@ -153,6 +154,7 @@ fn clicking_the_slider_end_goes_to_the_last_frame() {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 80.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
@@ -209,6 +211,7 @@ fn the_slider_row_is_exact_on_the_first_frame_and_after_a_resize() {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 80.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
@@ -424,6 +427,7 @@ fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
     let height = Rc::new(std::cell::Cell::new(0.0));
     let consumed = height.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 80.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {

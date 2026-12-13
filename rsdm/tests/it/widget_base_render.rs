@@ -72,6 +72,7 @@ fn render(severity: AlarmSeverity, connected: bool) -> Frame {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 200.0))
         .with_pixels_per_point(PPP)
         .renderer(renderer)

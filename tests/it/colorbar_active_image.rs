@@ -15,6 +15,7 @@ fn shown() -> (Harness<'static>, Rc<RefCell<PlotWidget>>) {
     let plot = Rc::new(RefCell::new(PlotWidget::new(&rs, 0)));
     let app = plot.clone();
     let harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -94,6 +95,7 @@ fn plot2d_colorbar_shows_the_default_colormap_with_nothing_active() {
     let plot = Rc::new(RefCell::new(rsplot::Plot2D::new(&rs, 0)));
     let app = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

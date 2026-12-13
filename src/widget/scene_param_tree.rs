@@ -57,11 +57,7 @@ pub(crate) fn colour_dialog_button(
             .min_size(egui::vec2(32.0, ui.spacing().interact_size.y)),
     );
     swatch.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::ColorButton,
-            true,
-            format!("Select {name}"),
-        )
+        egui::WidgetInfo::labeled(egui::Role::ColorWell, true, format!("Select {name}"))
     });
     if swatch.clicked() && !opened {
         let dialog = ColourDialog {
@@ -130,7 +126,7 @@ fn settings_rows(ui: &mut Ui, widget: &mut SceneWidget) {
     let colour_row = |ui: &mut Ui, name: &str, mut c: Color32| -> Option<Color32> {
         ui.horizontal(|ui| {
             ui.label(name);
-            let id = ui.id().with(name);
+            let id = ui.scope_id().with(name);
             colour_dialog_button(
                 ui,
                 id,
@@ -330,7 +326,7 @@ fn group_property_rows(
 }
 
 fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
-    let state = CollapsingState::load_with_default_open(ui.ctx(), ui.id().with(id), true);
+    let state = CollapsingState::load_with_default_open(ui.ctx(), ui.scope_id().with(id), true);
     let mut visible = tree.is_visible(id);
     let mut clicked = false;
     let mut removed = false;
@@ -340,7 +336,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         .show_header(ui, |ui| {
             ui.checkbox(&mut visible, "");
             let response = ui.selectable_label(selected, label);
-            press_makes_current(ui, &response, ui.id().with(("node", id)));
+            press_makes_current(ui, &response, ui.scope_id().with(("node", id)));
             clicked = response.clicked();
         })
         .body(|ui| {
@@ -466,7 +462,7 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
 /// silx `MatrixProxyRow`: a nameless row reading `x; y; z` (`%g`) whose
 /// cell opens a `Vector3DEditor`.
 fn matrix_row(ui: &mut Ui, index: usize, row: &mut [f32; 3]) {
-    let id = ui.id().with(("matrix_row", index));
+    let id = ui.scope_id().with(("matrix_row", index));
     let text = format!(
         "{}; {}; {}",
         fmt_g(row[0], false),
@@ -479,7 +475,7 @@ fn matrix_row(ui: &mut Ui, index: usize, row: &mut [f32; 3]) {
 /// The key of the tree's current cell, `QAbstractItemView::currentIndex`.
 /// There is one per context, which two panels in one context share.
 fn current_cell_key() -> egui::Id {
-    egui::Id::new("scene_param_tree::current_cell")
+    egui::Id::unique("scene_param_tree::current_cell")
 }
 
 fn is_current(ctx: &egui::Context, id: egui::Id) -> bool {
@@ -547,7 +543,7 @@ fn float_cell(ui: &mut Ui, id: egui::Id, value: f64) -> Option<f64> {
 
 /// A row `name` whose value is a [`float_cell`].
 fn float_row(ui: &mut Ui, name: &str, value: f64) -> Option<f64> {
-    let id = ui.id().with(name);
+    let id = ui.scope_id().with(name);
     ui.horizontal(|ui| {
         cell(ui, id.with("name"), name);
         float_cell(ui, id, value)
@@ -638,7 +634,7 @@ fn apply_scale(t: &mut Item3DTransform, s: [f32; 3]) -> bool {
 /// A row `name` whose value is a [`vector_cell`] reading as the delegate
 /// paints a `QVector3D` (ParamTreeView.py:265-271).
 fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
-    let id = ui.id().with(name);
+    let id = ui.scope_id().with(name);
     let text = format!(
         "(x: {}; y: {}; z: {})",
         fmt_g(v[0], false),
@@ -735,7 +731,7 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
         // `Color32::r()` is premultiplied, darker by the alpha.
         let a = color.a();
         let mut picked = crate::core::color::with_alpha(color, 255);
-        let dialog_id = ui.id().with(("iso_colour", id));
+        let dialog_id = ui.scope_id().with(("iso_colour", id));
         if colour_dialog_button(
             ui,
             dialog_id,
@@ -816,7 +812,7 @@ fn commit_slider(
     current: i32,
     range: std::ops::RangeInclusive<i32>,
 ) -> Option<i32> {
-    let key = ui.id().with((id, label));
+    let key = ui.scope_id().with((id, label));
     let mut v = ui.data(|d| d.get_temp::<i32>(key)).unwrap_or(current);
     let r = ui.add(egui::Slider::new(&mut v, range).text(label));
     if r.dragged() {
@@ -911,7 +907,7 @@ fn plane_rows(
                 ui.selectable_value(&mut chosen, name, name);
             }
         });
-    let id = ui.id().with("Equation");
+    let id = ui.scope_id().with("Equation");
     ui.horizontal(|ui| {
         cell(ui, id.with("name"), "Equation");
         vector_cell(ui, id, &equation_text(&parameters), &mut equation);
@@ -1308,7 +1304,7 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             ("Min.", &mut lo, &mut lo_set),
             ("Max.", &mut hi, &mut hi_set),
         ] {
-            let id = ui.id().with(name);
+            let id = ui.scope_id().with(name);
             ui.horizontal(|ui| {
                 ui.checkbox(set, name).on_hover_text(format!(
                     "Colormap {} bound:\nCheck to set bound manually, uncheck for autoscale",
@@ -1409,7 +1405,9 @@ mod tests {
     fn settings_rows_toggle_the_scene_widget_styles() {
         let rs = crate::test_util::render_state();
         let mut widget = SceneWidget::new(&rs, 98);
-        let mut harness = Harness::new_ui(|ui| scene_settings(ui, &mut widget));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| scene_settings(ui, &mut widget));
         harness.step();
         harness.get_by_label("Fog").click();
         harness.run();
@@ -1448,6 +1446,7 @@ mod tests {
         let blue = Color32::from_rgba_unmultiplied(0, 0, 255, 128);
         t.add(field, Isosurface::new(0.5, blue));
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(400.0, 900.0))
             .build_ui(move |ui| scene_param_tree(ui, &mut t));
         h.run();
@@ -1475,10 +1474,12 @@ mod tests {
             ..Default::default()
         }));
         let (t2, s2) = (tree.clone(), state.clone());
-        let mut h = Harness::builder().build_ui(move |ui| {
-            let root = t2.borrow().root();
-            scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut s2.borrow_mut());
-        });
+        let mut h = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                let root = t2.borrow().root();
+                scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut s2.borrow_mut());
+            });
         h.run();
         h.get_by_label("Set marker").click();
         h.get_by_label("Set marker size").click();
@@ -1507,6 +1508,7 @@ mod tests {
         let state = Rc::new(RefCell::new(GroupPropertiesState::default()));
         let t2 = tree.clone();
         let mut h = Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 800.0))
             .build_ui(move |ui| {
                 let root = t2.borrow().root();
@@ -1585,6 +1587,7 @@ mod tests {
     /// delay only at this pace.
     fn quick<'a, S>(app: impl FnMut(&mut Ui, &mut S) + 'a, state: S) -> Harness<'a, S> {
         Harness::builder()
+            .with_accessibility_check(false)
             .with_step_dt(0.05)
             .build_ui_state(app, state)
     }
@@ -1648,7 +1651,9 @@ mod tests {
     #[test]
     fn a_press_on_another_cell_commits_the_open_vector() {
         use crate::widget::form::line_edit_keys::type_into;
-        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        let mut h = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(transform_ui, Item3DTransform::default());
         h.run();
         h.get_by_label("(x: 0; y: 0; z: 0)").click();
         h.run();
@@ -1685,7 +1690,9 @@ mod tests {
     #[test]
     fn rotation_and_matrix_edit_in_float_edits() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
-        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        let mut h = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(transform_ui, Item3DTransform::default());
         h.run();
         h.get_by_label("Rotation").click();
         h.run();
@@ -1712,7 +1719,9 @@ mod tests {
             "{axis:?}"
         );
 
-        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        let mut h = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(transform_ui, Item3DTransform::default());
         h.run();
         h.get_by_label("Matrix").click();
         h.run();
@@ -1730,10 +1739,12 @@ mod tests {
     fn an_absolute_rotation_centre_is_a_combo_item() {
         use egui::accesskit::Role;
         use egui_kittest::kittest::By;
-        let mut h = Harness::new_ui_state(
-            |ui, c: &mut RotationCenter| center_row(ui, "X axis", c),
-            RotationCenter::Absolute(0.5),
-        );
+        let mut h = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, c: &mut RotationCenter| center_row(ui, "X axis", c),
+                RotationCenter::Absolute(0.5),
+            );
         h.run();
         let fields = |h: &Harness<'_, RotationCenter>| {
             let spins = h.query_all(By::new().role(Role::SpinButton)).count();
@@ -1755,13 +1766,15 @@ mod tests {
     #[test]
     fn the_plane_equation_edits_in_float_edits() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
-        let mut h = Harness::new_ui_state(
-            |ui, eq: &mut [f32; 4]| {
-                let normal = Vec3::new(eq[0], eq[1], eq[2]);
-                *eq = plane_rows(ui, &normal, *eq).2;
-            },
-            [0.0, 0.0, 1.0, 0.0],
-        );
+        let mut h = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, eq: &mut [f32; 4]| {
+                    let normal = Vec3::new(eq[0], eq[1], eq[2]);
+                    *eq = plane_rows(ui, &normal, *eq).2;
+                },
+                [0.0, 0.0, 1.0, 0.0],
+            );
         h.run();
         assert_eq!(inputs(&h), 0);
         h.get_by_label("0x +0y +1z +0 = 0").click();
@@ -1790,7 +1803,9 @@ mod tests {
         cm.set_normalization(Normalization::Gamma).unwrap();
         cm.try_set_vrange(None, None).unwrap();
         set_colormap_of(&mut t, id, cm);
-        let mut h = Harness::new_ui_state(move |ui, t: &mut SceneTree| colormap_rows(ui, t, id), t);
+        let mut h = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(move |ui, t: &mut SceneTree| colormap_rows(ui, t, id), t);
         h.run();
         h.get_by_label("Colormap").click();
         h.run();

@@ -18,6 +18,7 @@ fn plot2d() -> (Harness<'static>, Rc<RefCell<Plot2D>>) {
     let p = Rc::new(RefCell::new(plot));
     let pc = p.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 620.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -87,12 +88,13 @@ fn a_host_panel_sits_in_the_public_dock_frame_and_closes() {
     let open = Rc::new(RefCell::new(true));
     let o = open.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 620.0))
         .build_ui(move |ui| {
             if *o.borrow() {
                 let r = dock_widget(
                     ui,
-                    egui::Id::new("host"),
+                    egui::Id::unique("host"),
                     "Tools",
                     None,
                     egui::vec2(100.0, 50.0),
@@ -123,13 +125,14 @@ fn a_dock_opens_at_its_content_hint_plus_handle_with_the_content_at_its_edge() {
     let seen = Rc::new(RefCell::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
     let r = seen.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 620.0))
         .build_ui(move |ui| {
             let before = ui.available_width();
             let mut content = (0.0, 0.0);
             dock_widget(
                 ui,
-                egui::Id::new("hinted"),
+                egui::Id::unique("hinted"),
                 "Tools",
                 Some(rsplot::widget::dock::DockSide::Right),
                 egui::vec2(325.0, 31.0),

@@ -19,6 +19,7 @@ fn plot2d_harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
     let h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 130.0))
         .renderer(renderer)
         .build_ui(move |ui| {
@@ -174,6 +175,7 @@ fn the_scatter_visualization_sliders_leave_the_menu_open() {
     let mut button = ScatterVisualizationToolButton::new();
     let changes = RefCell::new(Vec::new());
     let mut h = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .build_ui(|ui| changes.borrow_mut().extend(button.ui(ui)));
     h.get_by_label(ScatterVisualizationToolButton::TOOLTIP)
@@ -208,6 +210,7 @@ fn the_scatter_visualization_slider_grooves_page() {
     let mut button = ScatterVisualizationToolButton::new();
     let changes = RefCell::new(Vec::new());
     let mut h = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .build_ui(|ui| changes.borrow_mut().extend(button.ui(ui)));
     h.get_by_label(ScatterVisualizationToolButton::TOOLTIP)
@@ -251,6 +254,7 @@ fn the_toolbar_symbol_size_applies_on_release() {
     let curve = p.borrow_mut().add_curve_auto(&[0.0, 1.0], &[0.0, 1.0]);
     let pc = p.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| pc.borrow_mut().symbol_tool_button(ui));
@@ -302,6 +306,7 @@ fn curve_toolbar_on_a_plot1d_holds_the_log_actions() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let p = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 100.0))
         .renderer(renderer)
         .build_ui(move |ui| {
@@ -403,6 +408,7 @@ fn plot1d_harness() -> (Rc<RefCell<rsplot::Plot1D>>, Harness<'static>) {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
     let h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 600.0))
         .renderer(renderer)
         .build_ui(move |ui| {
@@ -1010,6 +1016,7 @@ fn a_manager_profile_line_is_drawn_on_the_image() {
     let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let pc = p.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -1063,6 +1070,7 @@ fn the_median_filter_button_is_enabled_without_an_image() {
     let mut plot = Plot2D::new(&rs, 0);
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .renderer(renderer)
         .build_ui(move |ui| {
@@ -1085,6 +1093,7 @@ fn the_scatter_view_histogram_button_is_enabled_without_data() {
     let mut view = rsplot::ScatterView::new(&rs, 0);
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 130.0))
         .renderer(renderer)
         .build_ui(move |ui| {
@@ -1110,6 +1119,7 @@ fn the_standalone_scatter_toolbar_toggles_the_colormap_dialog() {
     let v = view.clone();
     let mut toolbar = rsplot::ScatterToolBar::new();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 130.0))
         .renderer(renderer)
         .build_ui(move |ui| {
@@ -1144,12 +1154,14 @@ fn clicking_a_stats_row_makes_that_item_active() {
     let a = plot.add_curve_with_legend(&[0.0, 1.0], &[1.0, 2.0], red, "alpha");
     let b = plot.add_curve_with_legend(&[0.0, 1.0], &[3.0, 4.0], red, "beta");
     plot.set_active_curve(Some(b));
-    let mut h = Harness::new_ui_state(
-        |ui, (p, s): &mut (rsplot::PlotWidget, rsplot::StatsWidget)| {
-            p.show_all_stats_widget(ui, s, None);
-        },
-        (plot, rsplot::StatsWidget::new()),
-    );
+    let mut h = Harness::builder()
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, (p, s): &mut (rsplot::PlotWidget, rsplot::StatsWidget)| {
+                p.show_all_stats_widget(ui, s, None);
+            },
+            (plot, rsplot::StatsWidget::new()),
+        );
     h.run();
     h.get_by_label("alpha").click();
     h.run();

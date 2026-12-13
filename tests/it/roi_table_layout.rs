@@ -21,6 +21,7 @@ fn panel() -> Harness<'static> {
     plot.set_roi_name(i, "Initial ROI");
     let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIDTH, 200.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

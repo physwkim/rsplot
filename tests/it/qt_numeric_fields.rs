@@ -35,6 +35,7 @@ fn qt_fonts<S>(h: &mut Harness<'_, S>) {
 
 fn builder<S>() -> egui_kittest::HarnessBuilder<S> {
     Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 560.0))
         .with_pixels_per_point(1.0)
 }

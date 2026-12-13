@@ -68,6 +68,7 @@ fn roi_manager_table_renders_rows_and_click_makes_current() {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W, H))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -119,6 +120,7 @@ fn roi_manager_offers_the_silx_creation_actions_not_seed_buttons() {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W, H))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -161,6 +163,7 @@ fn a_single_shot_creation_action_stops_after_the_roi_is_drawn() {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(500.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

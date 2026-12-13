@@ -19,6 +19,7 @@ fn limit_is_applied_when_editing_finishes() {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(600.0, 60.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

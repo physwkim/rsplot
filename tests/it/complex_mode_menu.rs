@@ -14,6 +14,7 @@ fn harness(current: ComplexMode) -> (Rc<Cell<ModeToolbarEvent>>, Harness<'static
     let event = Rc::new(Cell::new(ModeToolbarEvent::default()));
     let out = event.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(300.0, 400.0))
         .build_ui(move |ui| {
             let e = mode_toolbar_ui(ui, current);

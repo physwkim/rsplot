@@ -18,6 +18,7 @@ fn open_window() -> egui_kittest::Harness<'static> {
     let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(420.0, 640.0))
         .with_theme(rsplot::egui::Theme::Light)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -73,6 +74,7 @@ fn open_dialog_with(
     let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(380.0, 560.0))
         .with_theme(rsplot::egui::Theme::Light)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -129,7 +131,7 @@ fn darkest(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -
     let mut m = u32::MAX;
     for y in y0.round() as usize..=y1.round() as usize {
         for x in x0.round() as usize..=x1.round() as usize {
-            let c = img.pixels[y * img.width() + x];
+            let c = img.pixels()[y * img.width() + x];
             m = m.min(u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b()));
         }
     }
@@ -205,7 +207,7 @@ fn most_colourful(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1:
     let mut m = 0;
     for y in y0.round() as usize..=y1.round() as usize {
         for x in x0.round() as usize..=x1.round() as usize {
-            let c = img.pixels[y * img.width() + x];
+            let c = img.pixels()[y * img.width() + x];
             let hi = c.r().max(c.g()).max(c.b());
             let lo = c.r().min(c.g()).min(c.b());
             m = m.max(hi - lo);
@@ -331,7 +333,7 @@ fn the_dialog_has_no_separator_lines() {
     let top = bounds(&h, "Colormap:").y0.round() as usize;
     let bottom = bounds(&h, "Close").y1.round() as usize;
     let (x0, x1) = (40, 300);
-    let at = |x: usize, y: usize| img.pixels[y * img.width() + x];
+    let at = |x: usize, y: usize| img.pixels()[y * img.width() + x];
     let lines: Vec<usize> = (top..bottom)
         .filter(|&y| {
             (x0..x1).all(|x| at(x, y) == at(x0, y))
@@ -352,7 +354,7 @@ fn the_histogram_plot_has_left_tick_marks() {
     let plot_top = bounds(&h, "NaN color:").y1.round() as usize + 4;
     let rows = |x: usize, c: rsplot::egui::Color32| -> Vec<usize> {
         (plot_top..img.height())
-            .filter(|&y| img.pixels[y * img.width() + x] == c)
+            .filter(|&y| img.pixels()[y * img.width() + x] == c)
             .collect()
     };
     let ticks = (20..120)
@@ -380,7 +382,7 @@ fn the_histogram_plot_has_left_tick_marks() {
 fn the_dialog_buttons_are_fusion_push_buttons() {
     let mut h = open_dialog();
     let img = image(&mut h);
-    let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize];
+    let px = |x: f64, y: f64| img.pixels()[y.round() as usize * img.width() + x.round() as usize];
     for label in ["Autoscale", "Reset", "Close"] {
         let r = bounds(&h, label);
         assert!((r.y1 - r.y0 - 25.0).abs() < 0.6, "{label} {r:?}");
@@ -522,7 +524,7 @@ fn the_bound_field_digits_sit_on_the_line_edit_baseline() {
     let (x0, x1) = ((field.x0 + 27.0) as usize, (field.x1 - 3.0) as usize);
     let dark = |y: usize| {
         (x0..x1).any(|x| {
-            let c = img.pixels[y * img.width() + x];
+            let c = img.pixels()[y * img.width() + x];
             u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b()) < 360
         })
     };
@@ -757,7 +759,7 @@ fn the_range_fill_is_silx_gray() {
         ((plot.x0 + plot.x1) / 2.0) as usize,
         (plot.y0 + 100.0) as usize,
     );
-    let c = img.pixels[y * img.width() + x];
+    let c = img.pixels()[y * img.width() + x];
     assert_eq!([c.r(), c.g(), c.b()], [160, 160, 164]);
 }
 
@@ -775,7 +777,7 @@ fn the_histogram_fill_is_outlined_as_matplotlib_draws_it() {
         .find(|r| r.y1 - r.y0 == 200.0)
         .expect("histogram plot");
     let rgb = |x: usize, y: usize| {
-        let c = img.pixels[y * img.width() + x];
+        let c = img.pixels()[y * img.width() + x];
         [c.r(), c.g(), c.b()]
     };
     let gray = [160, 160, 164];
@@ -810,7 +812,8 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
         .accesskit_node()
         .raw_bounds()
         .unwrap();
-    let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
+    let px =
+        |x: f64, y: f64| img.pixels()[y.round() as usize * img.width() + x.round() as usize].r();
     // The groove starts 4 px under the top of the 20 px slider (capture rows
     // 403 + 4..10).
     let top = (r.y0 + 4.0).round();
@@ -830,8 +833,9 @@ fn the_combo_arrow_is_fusions_small_triangle() {
     let mut h = open_noto_dialog();
     let img = image(&mut h);
     for combo in combo_bounds(&h) {
-        let px =
-            |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
+        let px = |x: f64, y: f64| {
+            img.pixels()[y.round() as usize * img.width() + x.round() as usize].r()
+        };
         let (top, cx) = (combo.y0 + 10.0, combo.x1 - 11.5);
         let width_at = |row: f64| {
             (0..16)
@@ -852,15 +856,16 @@ fn the_combo_arrow_is_fusions_small_triangle() {
 
 /// silx's Min/Max frames start 230 px under the Gamma spin box, whose bottom
 /// moves with the font (capture: box top 72, 26 px high, frames at 328); this
-/// dialog's kept NaN color row adds 21.
+/// dialog's kept NaN color row adds egui's colour button and 3.
 #[test]
 fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
     let h = open_noto_dialog();
     let [min, _] = min_max_fields(&h);
+    let nan_row = f64::from(h.ctx.global_style().spacing.interact_size.y) + 3.0;
     // The value fields sit 3 px inside their frames.
     assert_eq!(
         min.y0 - 3.0 - spin_box_top(&h, "Increase gamma"),
-        spin_box_hint_height(&h) + 230.0 + 21.0
+        spin_box_hint_height(&h) + 230.0 + nan_row
     );
 }
 
@@ -956,7 +961,7 @@ fn the_colormap_combo_matches_the_normalization_combo_geometry() {
     );
     let img = image(&mut h);
     let cy = ((name.y0 + name.y1) / 2.0) as usize;
-    let at = |x: f64| img.pixels[cy * img.width() + x as usize];
+    let at = |x: f64| img.pixels()[cy * img.width() + x as usize];
     let coloured =
         |c: rsplot::egui::Color32| c.r().max(c.g()).max(c.b()) - c.r().min(c.g()).min(c.b()) > 20;
     assert!(coloured(at(name.x0 + 6.0)), "gradient icon starts 6 px in");
@@ -998,7 +1003,7 @@ fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
     let mut h = open_dialog();
     let spin = bounds(&h, "Gamma:");
     let img = image(&mut h);
-    let px = |x: f64, y: f64| img.pixels[y as usize * img.width() + x as usize].r();
+    let px = |x: f64, y: f64| img.pixels()[y as usize * img.width() + x as usize].r();
     assert_eq!(px(spin.x0 + 120.0, (spin.y0 + spin.y1) / 2.0), 239);
     let text = darkest(&img, spin.x0, spin.x0 + 30.0, spin.y0 + 1.0, spin.y1 - 1.0);
     assert!((3 * 190..=3 * 195).contains(&text), "{text}");
@@ -1034,7 +1039,7 @@ fn the_min_max_captions_and_frames_follow_the_histogram_by_qts_spacing() {
     let [min, _] = min_max_fields(&h);
     let img = image(&mut h);
     let ink = (plot.y1 as usize + 1..)
-        .find(|&y| (88..264).any(|x| img.pixels[y * img.width() + x].r() != 239))
+        .find(|&y| (88..264).any(|x| img.pixels()[y * img.width() + x].r() != 239))
         .unwrap();
     assert_eq!(ink as f64 - plot.y1, 9.0, "caption ink {ink} {plot:?}");
     assert_eq!(min.y0 - plot.y1, 23.0, "{min:?} {plot:?}");
@@ -1088,7 +1093,7 @@ fn the_fixed_scale_label_ink_starts_140_px_below_the_histogram() {
     let label = bounds(&h, "Fixed scale on:");
     let img = image(&mut h);
     let ink = (label.y0 as usize - 4..)
-        .find(|&y| (7..90).any(|x| img.pixels[y * img.width() + x].r() < 180))
+        .find(|&y| (7..90).any(|x| img.pixels()[y * img.width() + x].r() < 180))
         .unwrap();
     assert_eq!(ink as f64 - plot.y1, 140.0, "{label:?} {plot:?}");
 }

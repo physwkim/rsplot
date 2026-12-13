@@ -73,7 +73,7 @@ impl StackProfileWindow {
             last_dims: None,
             last_profile: None,
             window: DetachedWindow::new(
-                egui::Id::new(plot_id).with("stack_profile_window"),
+                egui::Id::unique(plot_id).with("stack_profile_window"),
                 egui::vec2(420.0, 320.0),
             ),
             open: false,
@@ -248,14 +248,18 @@ mod tests {
     fn show_pops_the_window_up_unless_popup_is_off() {
         use egui_kittest::kittest::Queryable;
         let mut w = window();
-        let mut h = egui_kittest::Harness::new_ui(|ui| w.show(ui.ctx()));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| w.show(ui.ctx()));
         h.run();
         let popped = h.query_all_by_role(egui::accesskit::Role::Unknown).count();
         drop(h);
         assert!(popped > 0, "the plot toolbar is not drawn");
         w.set_popup(false);
         assert!(!w.popup());
-        let mut h = egui_kittest::Harness::new_ui(|ui| w.show(ui.ctx()));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| w.show(ui.ctx()));
         h.run();
         assert_eq!(
             h.query_all_by_role(egui::accesskit::Role::Unknown).count(),
@@ -268,7 +272,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut w = window();
         w.set_popup(false);
-        let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| w.ui(ui));
         h.run();
         assert!(h.query_all_by_role(egui::accesskit::Role::Unknown).count() > 0);
     }

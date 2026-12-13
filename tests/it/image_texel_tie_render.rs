@@ -41,6 +41,7 @@ fn assert_lower_texel(mut spec: ImageSpec<'_>) {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32 / 2.0, H as f32 / 2.0))
         .with_pixels_per_point(2.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

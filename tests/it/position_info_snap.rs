@@ -45,6 +45,7 @@ fn plot_rendered_at(
     let plot_ui = plot.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(pixels_per_point)
         .renderer(renderer)

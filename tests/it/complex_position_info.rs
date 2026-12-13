@@ -25,6 +25,7 @@ fn harness() -> (Rc<RefCell<ComplexImageView>>, Harness<'static>) {
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(500.0, 400.0))
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
         .build_ui(move |ui| {

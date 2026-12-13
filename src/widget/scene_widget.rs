@@ -2151,6 +2151,7 @@ mod tests {
             // momentum as more wheelEvents and silx steps on each.
             phase: TouchPhase::Move,
             modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
         }
     }
 

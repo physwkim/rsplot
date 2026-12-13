@@ -55,6 +55,7 @@ fn render_markers(markers: &[(Symbol, f64, f64)]) -> (Vec<u8>, Vec<Pos2>) {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -168,6 +169,7 @@ fn symbol_patches(
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(ppp)
         .renderer(WgpuTestRenderer::from_render_state(rs))

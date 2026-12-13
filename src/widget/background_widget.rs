@@ -342,7 +342,7 @@ impl BackgroundWidget {
                 let name = ui.interact(rect, flag.with(i), egui::Sense::hover());
                 name.widget_info(|| {
                     let text = format!("Anchor {}", i + 1);
-                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, text)
                 });
                 ui.fusion_enabled_ui(p.anchors_enabled, |ui| {
                     qt_spin_box_sized(
@@ -623,6 +623,7 @@ pub(crate) mod tests {
         let w = std::rc::Rc::new(std::cell::RefCell::new(w));
         let ui_w = w.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 400.0))
             .build_ui(move |ui| {
                 ui_w.borrow_mut().show(ui);
@@ -658,6 +659,7 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(700.0, 500.0))
             .build_ui_state(
                 |ui, w: &mut BackgroundWidget| {
@@ -692,6 +694,7 @@ pub(crate) mod tests {
             phase: egui::TouchPhase::Move,
             delta: egui::vec2(0.0, 1.0),
             modifiers: Default::default(),
+            source: egui::MouseWheelSource::Wheel,
         });
         h.run();
         assert_eq!(h.state().parameters().anchors, [11, 12, 12, 15]);
@@ -755,6 +758,7 @@ pub(crate) mod tests {
             phase: egui::TouchPhase::Move,
             delta: egui::vec2(0.0, 1.0),
             modifiers: Default::default(),
+            source: egui::MouseWheelSource::Wheel,
         });
         h.run();
         assert_eq!(w.borrow().parameters().smoothing_width, 7);
@@ -785,6 +789,7 @@ pub(crate) mod tests {
         d.borrow_mut().open();
         let (ui_d, ui_r) = (d.clone(), result.clone());
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(500.0, 500.0))
             .build_ui(move |ui| {
                 if let Some(r) = ui_d.borrow_mut().show(ui.ctx()) {
@@ -808,6 +813,7 @@ pub(crate) mod tests {
         d.borrow_mut().open();
         let (ui_d, ui_clicks) = (d.clone(), clicks.clone());
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui(move |ui| {
                 // A button in the corner, clear of the dialog.
@@ -909,6 +915,7 @@ pub(crate) mod tests {
             let mut d = dialog();
             d.open();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::Vec2::from(screen))
                 .build_ui(move |ui| {
                     d.show(ui.ctx());
@@ -941,6 +948,7 @@ pub(crate) mod tests {
         let mut d = dialog();
         d.open();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui(move |ui| {
                 d.show(ui.ctx());
@@ -964,6 +972,7 @@ pub(crate) mod tests {
         let mut d = dialog();
         d.open();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(1200.0, 900.0))
             .build_ui(move |ui| {
                 d.show(ui.ctx());
@@ -1034,6 +1043,7 @@ pub(crate) mod tests {
             let mut d = dialog();
             d.open();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(900.0, 700.0))
                 .build_ui_state(
                     |ui, d: &mut BackgroundDialog| {
@@ -1062,6 +1072,7 @@ pub(crate) mod tests {
         d.borrow_mut().open();
         let (ui_d, ui_r) = (d.clone(), result.clone());
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui(move |ui| {
                 if let Some(r) = ui_d.borrow_mut().show(ui.ctx()) {
@@ -1081,6 +1092,7 @@ pub(crate) mod tests {
         let mut d = dialog();
         d.open();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui_state(
                 |ui, d: &mut BackgroundDialog| {
@@ -1100,12 +1112,14 @@ pub(crate) mod tests {
     #[test]
     fn strip_iterations_is_a_line_edit_read_when_editing_ends() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, widget: &mut BackgroundWidget| {
-                widget.show(ui);
-            },
-            widget(),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, widget: &mut BackgroundWidget| {
+                    widget.show(ui);
+                },
+                widget(),
+            );
         h.run();
         let field = |h: &egui_kittest::Harness<'_, BackgroundWidget>| {
             h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Strip Iterations")
@@ -1138,12 +1152,14 @@ pub(crate) mod tests {
         use egui_kittest::kittest::Queryable;
         let mut parted = 0;
         for size in 10..=18 {
-            let mut h = egui_kittest::Harness::new_ui_state(
-                |ui, widget: &mut BackgroundWidget| {
-                    widget.show(ui);
-                },
-                widget(),
-            );
+            let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui_state(
+                    |ui, widget: &mut BackgroundWidget| {
+                        widget.show(ui);
+                    },
+                    widget(),
+                );
             h.ctx.all_styles_mut(|s| {
                 for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
                     s.text_styles.get_mut(&style).expect("style").size = size as f32;
@@ -1179,12 +1195,14 @@ pub(crate) mod tests {
     #[test]
     fn the_field_names_are_not_selectable() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, widget: &mut BackgroundWidget| {
-                widget.show(ui);
-            },
-            widget(),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, widget: &mut BackgroundWidget| {
+                    widget.show(ui);
+                },
+                widget(),
+            );
         h.run();
         // The spin box takes the same name: hover the label itself.
         h.get_by_role_and_label(egui::accesskit::Role::Label, "Strip Width")

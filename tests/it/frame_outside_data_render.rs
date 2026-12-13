@@ -34,6 +34,7 @@ fn frame_is_drawn_outside_the_data_area() {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -81,6 +82,7 @@ fn a_tick_just_above_a_row_boundary_lights_the_row_gl_snaps_it_to() {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, 2.0 * H as f32))
         .with_pixels_per_point(ppp as f32)
         .renderer(WgpuTestRenderer::from_render_state(rs))

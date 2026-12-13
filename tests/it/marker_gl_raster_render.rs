@@ -66,6 +66,7 @@ fn shoot_with(add: impl FnOnce(&mut PlotWidget)) -> Shot {
     let plot = Rc::new(RefCell::new(plot));
     let app = plot.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

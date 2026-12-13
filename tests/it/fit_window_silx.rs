@@ -46,6 +46,7 @@ mod layout {
         fit.set_open(true);
         let fit = Rc::new(RefCell::new(fit));
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(rsplot::egui::vec2(700.0, 900.0))
             .build_ui(move |ui| fit.borrow_mut().show(ui.ctx()));
         h.run();
@@ -122,6 +123,7 @@ mod hosted {
         let plot = Rc::new(RefCell::new(plot));
         let host = plot.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(rsplot::egui::vec2(900.0, 900.0))
             .build_ui(move |ui| {
                 let mut plot = host.borrow_mut();

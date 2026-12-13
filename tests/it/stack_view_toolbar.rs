@@ -20,6 +20,7 @@ fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1600.0, 100.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

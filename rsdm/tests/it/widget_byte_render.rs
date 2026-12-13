@@ -75,6 +75,7 @@ fn render(value: i64, num_bits: usize) -> Counts {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(200.0, 200.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

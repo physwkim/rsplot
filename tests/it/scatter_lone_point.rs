@@ -28,6 +28,7 @@ fn a_lone_irregular_grid_point_is_a_square_and_can_be_picked() {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(500.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

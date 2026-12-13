@@ -74,6 +74,7 @@ fn waveform_curve_renders_from_a_y_array() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -116,6 +117,7 @@ fn scatter_markers_render_from_injected_pairs() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -151,6 +153,7 @@ fn empty_array_plot_renders_no_curve_color() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

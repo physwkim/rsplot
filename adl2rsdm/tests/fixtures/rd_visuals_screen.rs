@@ -37,11 +37,11 @@ impl Screen {
         let __origin = avail.min;
         let sx = avail.width() / 300.0;
         let sy = avail.height() / 160.0;
-        place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::new(18446744073709551615u64), 0.0, 0.0, 300.0, 160.0, |ui| {
+        place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::unique(18446744073709551615u64), 0.0, 0.0, 300.0, 160.0, |ui| {
             let __sbg = ui.max_rect();
             ui.painter().rect_filled(__sbg, egui::CornerRadius::ZERO, Color32::from_rgb(192, 192, 192));
         });
-        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::new(0u64), 10.0, 10.0, 180.0, 24.0, |ui| {
+        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::unique(0u64), 10.0, 10.0, 180.0, 24.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.0 * sy));
                 let __rect = ui.max_rect();
@@ -65,7 +65,7 @@ impl Screen {
                 }
             }
         });
-        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::new(1u64), 10.0, 44.0, 180.0, 48.0, |ui| {
+        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::unique(1u64), 10.0, 44.0, 180.0, 48.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.0 * sy));
                 let __rect = ui.max_rect();
@@ -89,7 +89,7 @@ impl Screen {
                 }
             }
         });
-        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::new(2u64), 10.0, 100.0, 180.0, 24.0, |ui| {
+        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::unique(2u64), 10.0, 100.0, 180.0, 24.0, |ui| {
             {
                 let __rect = ui.max_rect();
                 let __r = ui.allocate_rect(__rect, egui::Sense::click()).on_hover_text("related display: open rd_target_e.adl");
@@ -107,7 +107,7 @@ impl Screen {
 /// screen origin, or a frame's pre-inset origin), so a frame's `BORDER_INSET`
 /// never shifts its children. The Area's `order` is the z-layer, so decoration
 /// (`Background`) renders and takes input below controls (`Foreground`) regardless
-/// of call order. The Area id is salted with the host `ui.id()` so two screen
+/// of call order. The Area id is salted with the host `ui.scope_id()` so two screen
 /// instances sharing one viewport (related-display children on an embedded
 /// fallback backend) keep distinct Area state.
 #[allow(clippy::too_many_arguments)]
@@ -126,7 +126,7 @@ fn place(
 ) {
     let rect =
         egui::Rect::from_min_size(origin + egui::vec2(x * sx, y * sy), egui::vec2(w * sx, h * sy));
-    egui::Area::new(ui.id().with(id))
+    egui::Area::new(ui.scope_id().with(id))
         .order(order)
         .fixed_pos(rect.min)
         .constrain(false)

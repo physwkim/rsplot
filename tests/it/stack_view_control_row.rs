@@ -24,6 +24,7 @@ fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 500.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -77,6 +78,7 @@ fn frames_loaded_with_set_stack_are_a_volume_with_the_plane_combo() {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 80.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -139,6 +141,7 @@ fn the_row_is_shown_with_a_disabled_browser_before_a_stack_is_set() {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 80.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

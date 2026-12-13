@@ -48,6 +48,7 @@ fn load_modal_loads_the_chosen_dataset() {
 
     let widget_ui = widget.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 400.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {
@@ -93,6 +94,7 @@ fn save_modal_writes_the_named_dataset() {
 
     let widget_ui = widget.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1000.0, 400.0))
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {

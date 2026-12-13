@@ -120,7 +120,7 @@ impl RsdmEnumComboBox {
                 .and_then(|i| options.get(i))
                 .map(String::as_str)
                 .unwrap_or("");
-            let id = egui::Id::new(("pydm_enum_combo", self.base.channel().address().raw()));
+            let id = egui::Id::unique(("pydm_enum_combo", self.base.channel().address().raw()));
             // Stock `egui::ComboBox` pins the caption to the face's left edge
             // (`Align2::LEFT_CENTER`, with no alignment hook — a pre-aligned
             // galley would centre around that left anchor instead), so the

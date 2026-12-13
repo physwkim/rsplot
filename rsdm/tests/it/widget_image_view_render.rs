@@ -87,6 +87,7 @@ fn gradient_array_renders_a_color_mapped_image() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -128,6 +129,7 @@ fn middle_click_copies_image_and_width_channels() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -181,6 +183,7 @@ fn view_without_data_renders_no_color_mapped_image() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

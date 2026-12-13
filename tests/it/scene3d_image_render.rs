@@ -96,6 +96,7 @@ fn scene3d_image_quad_projects_its_texels() {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -220,6 +221,7 @@ fn transparent_front_texel_does_not_occlude_geometry_behind() {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

@@ -265,7 +265,7 @@ struct FaceBytes(Arc<egui::FontData>);
 
 impl AsRef<[u8]> for FaceBytes {
     fn as_ref(&self) -> &[u8] {
-        &self.0.font
+        self.0.bytes()
     }
 }
 
@@ -345,7 +345,7 @@ fn texture(
     // The entry holds the faces, so their addresses name them while it lives.
     let key = faces.as_ref().map(|f| f.each_ref().map(Arc::as_ptr));
     let key = key.map(|f| f.map(|p| p as usize));
-    let id = egui::Id::new(("rsplot_silx_icon", name, px, dark, mode, bg, key));
+    let id = egui::Id::unique(("rsplot_silx_icon", name, px, dark, mode, bg, key));
     type Entry = (TextureHandle, Option<HostFaces>);
     if let Some((t, _)) = ctx.data(|d| d.get_temp::<Entry>(id)) {
         return Some(t);
@@ -624,7 +624,7 @@ pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
     );
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, galley.size().y), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     if ui.is_rect_visible(rect) {
         ui.painter().galley(rect.min, galley, color);
     }
@@ -708,9 +708,7 @@ fn push_button_core(
         egui::Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, name)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, name));
     if ui.is_rect_visible(rect) {
         paint_fusion_button(
             ui,
@@ -830,7 +828,7 @@ fn icon_button_core(
         None => response,
     };
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, text.name)
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, text.name)
     });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, checked);
@@ -979,8 +977,7 @@ pub(crate) fn dropdown_arrow_button(
         vec2(12.0, TOOLBAR_ICON_PX + BUTTON_PAD.y),
     );
     let response = qt_tool_tip(ui.allocate_rect(rect, egui::Sense::click()), tooltip);
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, checked, label));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, checked, label));
     if ui.is_rect_visible(rect) {
         paint_frame(
             ui,
@@ -1035,7 +1032,7 @@ pub(crate) struct ToolbarGrips;
 
 impl ToolbarGrips {
     fn id() -> egui::Id {
-        egui::Id::new("rsplot_toolbar_grips")
+        egui::Id::unique("rsplot_toolbar_grips")
     }
 
     fn record(ctx: &egui::Context, rect: egui::Rect) {
@@ -1142,7 +1139,7 @@ impl ComboIcon {
 /// 32 px square whose columns are the `lut`'s first 32 colours, cached by `key`.
 pub(crate) fn lut_icon(ui: &Ui, key: &str, lut: &[[u8; 4]]) -> egui::Image<'static> {
     const SIZE: usize = 32;
-    let id = egui::Id::new(("rsplot_lut_icon", key, lut.len()));
+    let id = egui::Id::unique(("rsplot_lut_icon", key, lut.len()));
     let tex = match ui.ctx().data(|d| d.get_temp::<TextureHandle>(id)) {
         Some(tex) => tex,
         None => {
@@ -1315,7 +1312,7 @@ pub(crate) fn fusion_combo_sized(
     if ui.is_rect_visible(rect) {
         // A combo whose popup is open is sunken and not hovered
         // (`qfusionstyle.cpp` CC_ComboBox).
-        let open = egui::Popup::is_id_open(ui.ctx(), egui::Id::new(&id_salt));
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Id::unique(&id_salt));
         paint_fusion_button(
             ui,
             rect,
@@ -1367,7 +1364,7 @@ pub(crate) fn fusion_combo_sized(
         qt_fusion_draw_arrow(ui.painter(), arrow, false, arrow_color(color));
     }
     egui::Popup::menu(&button)
-        .id(egui::Id::new(id_salt))
+        .id(egui::Id::unique(id_salt))
         .show(popup);
 }
 
@@ -1408,9 +1405,8 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
         *value = !*value;
         response.mark_changed();
     }
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *value, text)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *value, text));
     if ui.is_rect_visible(rect) {
         let indicator = Rect::from_min_size(
             pos2(rect.min.x, rect.min.y + ((height - BOX) / 2.0).floor()),
@@ -1492,6 +1488,10 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     {
         select(ui.ctx(), selected);
         ui.ctx().request_repaint();
+    } else if response.context_menu_opened() {
+        // A press in the menu takes the focus, and `TextEdit` collapses an
+        // unfocused selection; `QLineEdit` keeps it for its popup.
+        select(ui.ctx(), selected);
     }
     // `QLineEdit::createStandardContextMenu` of a read-only line edit.
     let mut chosen = false;
@@ -1690,7 +1690,7 @@ pub(crate) fn fusion_scroll_area_over<R>(
     let (outer, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let bg = ui.visuals().panel_fill;
     let frame = Rect::from_min_max(outer.min + vec2(1.0, 1.0), outer.max - vec2(1.0, 1.0));
-    let id = ui.id().with(&id_salt).with("fusion_scroll_bars");
+    let id = ui.scope_id().with(&id_salt).with("fusion_scroll_bars");
     let (show_h, show_v) = ui
         .data(|d| d.get_temp::<(bool, bool)>(id))
         .unwrap_or((false, false));
@@ -1713,30 +1713,34 @@ pub(crate) fn fusion_scroll_area_over<R>(
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
     inner.set_clip_rect(viewport);
     inner.spacing_mut().scroll.fade.strength = 0.0;
-    let out = egui::ScrollArea::both()
+    let bar_offset = id.with("offset");
+    let mut area = egui::ScrollArea::both()
         .id_salt(id_salt)
         .auto_shrink([false, false])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(&mut inner, |ui| {
-            let out = add(ui);
-            if let Some(columns) = columns {
-                // The last column starts at the viewport's header edge, as in
-                // a `QTableView`: leave the room the last page does not fill.
-                let per_column = ColumnScroll::new(columns, viewport.width());
-                let last: f32 = per_column.widths[per_column.widths.len() - per_column.page..]
-                    .iter()
-                    .sum();
-                let slack = (viewport.width() - per_column.header - last).max(0.0);
-                ui.expand_to_include_x(ui.min_rect().right() + slack);
-            }
-            out
-        });
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(offset) = ui.data_mut(|d| d.remove_temp::<egui::Vec2>(bar_offset)) {
+        area = area.scroll_offset(offset);
+    }
+    let out = area.show(&mut inner, |ui| {
+        let out = add(ui);
+        if let Some(columns) = columns {
+            // The last column starts at the viewport's header edge, as in
+            // a `QTableView`: leave the room the last page does not fill.
+            let per_column = ColumnScroll::new(columns, viewport.width());
+            let last: f32 = per_column.widths[per_column.widths.len() - per_column.page..]
+                .iter()
+                .sum();
+            let slack = (viewport.width() - per_column.header - last).max(0.0);
+            ui.expand_to_include_x(ui.min_rect().right() + slack);
+        }
+        out
+    });
     let needed = bars_needed(out.content_size, frame.size());
     if needed != (show_h, show_v) {
         ui.data_mut(|d| d.insert_temp(id, needed));
         ui.ctx().request_repaint();
     }
-    let mut offset = out.state.offset;
+    let mut offset = out.state.clamped_offset();
     let max = (out.content_size - out.inner_rect.size()).max(vec2(0.0, 0.0));
     let horizontal = Rect::from_min_size(
         pos2(viewport.min.x, viewport.max.y),
@@ -1779,10 +1783,8 @@ pub(crate) fn fusion_scroll_area_over<R>(
             backdrop,
         );
     }
-    if offset != out.state.offset {
-        let mut state = out.state;
-        state.offset = offset;
-        state.store(ui.ctx(), out.id);
+    if offset != out.state.clamped_offset() {
+        ui.data_mut(|d| d.insert_temp(bar_offset, offset));
         ui.ctx().request_repaint();
     }
     if show_h && show_v {
@@ -1858,7 +1860,7 @@ fn scroll_bar(
     };
     let length = along(bar.size());
     let track_len = (length - 2.0 * SCROLL_BAR).max(0.0);
-    let id = ui.id().with(("fusion_scroll_bar", horizontal));
+    let id = ui.scope_id().with(("fusion_scroll_bar", horizontal));
     let track = ui.interact(
         span(SCROLL_BAR, length - SCROLL_BAR),
         id,
@@ -2500,7 +2502,7 @@ mod tests {
         let at = |open: bool| {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 if open {
-                    egui::Popup::open_id(ui.ctx(), egui::Id::new("combo"));
+                    egui::Popup::open_id(ui.ctx(), egui::Id::unique("combo"));
                 }
                 fusion_combo_sized(ui, "combo", vec2(100.0, 25.0), None, "Text", |_| {});
             });
@@ -2530,6 +2532,7 @@ mod tests {
             let advance = std::rc::Rc::new(std::cell::Cell::new(0.0));
             let seen = advance.clone();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(160.0, 45.0))
                 .with_pixels_per_point(ppp)
                 .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
@@ -2761,12 +2764,14 @@ mod tests {
                     _ => None,
                 })
         }
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, text: &mut &'static str| {
-                read_only_line_edit(ui, text, 200.0);
-            },
-            "Ready to Fit",
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, text: &mut &'static str| {
+                    read_only_line_edit(ui, text, 200.0);
+                },
+                "Ready to Fit",
+            );
         h.run();
         h.key_press(egui::Key::Tab);
         h.run();
@@ -2818,6 +2823,7 @@ mod tests {
                 })
         }
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(400.0, 300.0))
             .build_ui(|ui| {
                 read_only_line_edit(ui, "Ready to Fit", 200.0);
@@ -2891,9 +2897,11 @@ mod tests {
                 _ => false,
             })
         };
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            read_only_line_edit(ui, "Ready", 200.0);
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                read_only_line_edit(ui, "Ready", 200.0);
+            });
         h.run();
         assert!(!outlined(&h));
         h.key_press(egui::Key::Tab);
@@ -2905,9 +2913,11 @@ mod tests {
     #[test]
     fn escape_leaves_a_read_only_line_edit_focused() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            read_only_line_edit(ui, "Ready", 200.0);
-        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                read_only_line_edit(ui, "Ready", 200.0);
+            });
         h.run();
         h.key_press(egui::Key::Tab);
         h.run();
@@ -2928,9 +2938,11 @@ mod tests {
         };
         // The button, and the tooltip when one shows.
         for (text, labelled) in [("Print preview".into(), 2), (named, 1)] {
-            let mut h = egui_kittest::Harness::new_ui(move |ui| {
-                popup_icon_button(ui, "document-print", false, true, text);
-            });
+            let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(move |ui| {
+                    popup_icon_button(ui, "document-print", false, true, text);
+                });
             h.get_by_label("Print preview").hover();
             // Past egui's tooltip delay.
             for _ in 0..8 {
@@ -2944,7 +2956,9 @@ mod tests {
     fn an_empty_tooltip_shows_nothing() {
         use egui_kittest::kittest::Queryable;
         fn shows(text: &'static str, button: fn(&mut Ui, &str)) -> bool {
-            let mut h = egui_kittest::Harness::new_ui(move |ui| button(ui, text));
+            let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(move |ui| button(ui, text));
             h.get_by_role(egui::accesskit::Role::Button).hover();
             // Past egui's tooltip delay.
             for _ in 0..8 {
@@ -2972,7 +2986,7 @@ mod tests {
                     range: 0..=9i32,
                     decimals: None,
                     step: |v: i32, _| v,
-                    caption: egui::Id::new("cap"),
+                    caption: egui::Id::unique("cap"),
                     tooltip: tip,
                     up_label: "up",
                     down_label: "down",
@@ -2989,7 +3003,9 @@ mod tests {
         }
         let spin = buttons[3];
         let shows_on_value = |text: &'static str| {
-            let mut h = egui_kittest::Harness::new_ui(move |ui| spin(ui, text));
+            let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(move |ui| spin(ui, text));
             h.get_by_role(egui::accesskit::Role::SpinButton).hover();
             for _ in 0..8 {
                 h.step();
@@ -3227,6 +3243,7 @@ mod tests {
         // The black pixels of the "B" of `compare-mode-b` at 32 px.
         let ink = |host_bold: Option<&'static str>| {
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(40.0, 40.0))
                 .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                     crate::test_util::render_state(),
@@ -3272,14 +3289,14 @@ mod tests {
             let image =
                 rasterize(name, 16, false, IconMode::Normal, bg, icon_options()).expect("icon");
             let alpha = |p: &Color32| f32::from(p.a()) / 255.0;
-            let sum: f32 = image.pixels.iter().map(alpha).sum();
+            let sum: f32 = image.pixels().iter().map(alpha).sum();
             assert!(
                 (sum - coverage).abs() <= coverage * 0.12,
                 "{name}: coverage {sum} vs {coverage}"
             );
             if let Some(width) = width {
                 let cols = (0..16)
-                    .filter(|x| (0..16).any(|y| image.pixels[y * 16 + x].a() > 127))
+                    .filter(|x| (0..16).any(|y| image.pixels()[y * 16 + x].a() > 127))
                     .count();
                 assert_eq!(cols, width, "{name} width");
             }
@@ -3295,7 +3312,7 @@ mod tests {
         )
         .unwrap();
         let (mut ink, mut x, mut y) = (0.0, 0.0, 0.0);
-        for (i, p) in close.pixels.iter().enumerate() {
+        for (i, p) in close.pixels().iter().enumerate() {
             let a = f32::from(p.a()) / 255.0;
             ink += a;
             x += a * ((i % 16) as f32 + 0.5);
@@ -3316,7 +3333,7 @@ mod tests {
             icon_options(),
         )
         .unwrap();
-        let bristle = reset.pixels[12 * 16 + 8];
+        let bristle = reset.pixels()[12 * 16 + 8];
         assert!(bristle.r() > 180 && bristle.b() < 120, "{bristle:?}");
     }
 
@@ -3351,7 +3368,7 @@ mod tests {
             '#' => 10,
             d => d.to_digit(10).expect("digit") as i32,
         };
-        for (y, row) in image.pixels.chunks(16).enumerate() {
+        for (y, row) in image.pixels().chunks(16).enumerate() {
             for (x, p) in row.iter().enumerate() {
                 let want = y
                     .checked_sub(3)
@@ -3378,6 +3395,7 @@ mod tests {
     #[test]
     fn an_image_icon_takes_the_icon_box_of_a_named_one() {
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(300.0, 150.0))
             .build_ui(|ui| {
                 let image = egui::Image::new(egui::load::SizedTexture::new(
@@ -3418,6 +3436,7 @@ mod tests {
         }
         let render = |draw: Draw| {
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(400.0, 100.0))
                 .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                     crate::test_util::render_state(),
@@ -3491,6 +3510,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         for icon_px in [FRAMED_ICON_PX, TOOLBAR_ICON_PX] {
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(200.0, 100.0))
                 .build_ui(move |ui| {
                     icon_button_sized(ui, "zoom-in", icon_px, false, true, "tip");
@@ -3508,6 +3528,7 @@ mod tests {
         use crate::widget::palette::FusionEnabled;
         let render = |enabled: bool| {
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(120.0, 50.0))
                 .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                     crate::test_util::render_state(),
@@ -3554,6 +3575,7 @@ mod tests {
     fn a_sized_combo_takes_the_given_geometry() {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(200.0, 100.0))
             .build_ui(|ui| {
                 fusion_combo_sized(ui, "c", vec2(99.0, 29.0), None, "FREE", |_| {});
@@ -3571,6 +3593,7 @@ mod tests {
         let content_x = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
         let seen = content_x.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(200.0, 100.0))
             .build_ui(move |ui| {
                 fusion_scroll_area(ui, "area", vec2(150.0, 60.0), None, |ui| {
@@ -3609,6 +3632,7 @@ mod tests {
         let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
         let seen = origin.clone();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(200.0, 100.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -3653,6 +3677,7 @@ mod tests {
     fn a_scroll_bar_end_button_shares_its_frame_side_with_the_area() {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(vec2(200.0, 100.0))
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
                 crate::test_util::render_state(),
@@ -4144,6 +4169,7 @@ mod tests {
         // (horizontal bar, vertical bar) for content of `content` in 150 x 60.
         let bars = |content: egui::Vec2| {
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(vec2(200.0, 100.0))
                 .build_ui(move |ui| {
                     fusion_scroll_area(ui, "area", vec2(150.0, 60.0), None, |ui| {
@@ -4226,7 +4252,7 @@ mod tests {
         let black = (4..18)
             .flat_map(|y| (4..17).map(move |x| (x, y)))
             .filter(|&(x, y)| {
-                let p = img.pixels[y * 24 + x];
+                let p = img.pixels()[y * 24 + x];
                 p.a() == 255 && p.r() < 20 && p.g() < 20
             })
             .count();
@@ -4240,9 +4266,9 @@ mod tests {
                 for dark in [false, true] {
                     let img = rasterize(name, px, dark, IconMode::Normal, BG, icon_options())
                         .unwrap_or_else(|| panic!("{name} failed at {px}px dark={dark}"));
-                    assert_eq!(img.size, [px as usize, px as usize]);
+                    assert_eq!(img.resolution(), [px as usize, px as usize]);
                     assert!(
-                        img.pixels.iter().any(|p| p.a() > 0),
+                        img.pixels().iter().any(|p| p.a() > 0),
                         "{name} {px}px dark={dark} is blank"
                     );
                 }
@@ -4254,7 +4280,7 @@ mod tests {
     fn dark_variant_differs_for_css_icons() {
         let light = rasterize("pan", 32, false, IconMode::Normal, BG, icon_options()).unwrap();
         let dark = rasterize("pan", 32, true, IconMode::Normal, BG, icon_options()).unwrap();
-        assert_ne!(light.pixels, dark.pixels);
+        assert_ne!(light.pixels(), dark.pixels());
     }
 
     /// The pan icon's horizontal bar covers 44/64 of rows 11 and 12 at 24 px:
@@ -4262,7 +4288,7 @@ mod tests {
     #[test]
     fn icon_edges_carry_exact_area_coverage() {
         let img = rasterize("pan", 24, false, IconMode::Normal, BG, icon_options()).unwrap();
-        assert_eq!([11, 12].map(|y| img.pixels[y * 24 + 8].a()), [176, 176]);
+        assert_eq!([11, 12].map(|y| img.pixels()[y * 24 + 8].a()), [176, 176]);
     }
 
     /// Row 2 of the stroked circle at 16 px as `QSvgRenderer` draws it: Qt's
@@ -4271,7 +4297,7 @@ mod tests {
     fn a_stroked_circle_matches_qt_to_the_grey_level() {
         let name = "add-shape-circle";
         let img = rasterize(name, 16, false, IconMode::Normal, BG, icon_options()).unwrap();
-        let row: Vec<u8> = img.pixels[32..48].iter().map(|p| p.a()).collect();
+        let row: Vec<u8> = img.pixels()[32..48].iter().map(|p| p.a()).collect();
         assert_eq!(
             row,
             [
@@ -4287,7 +4313,7 @@ mod tests {
         let row = |name, px: usize, y: usize| -> Vec<u8> {
             let img =
                 rasterize(name, px as u32, false, IconMode::Normal, BG, icon_options()).unwrap();
-            img.pixels[y * px..][..px].iter().map(|p| p.a()).collect()
+            img.pixels()[y * px..][..px].iter().map(|p| p.a()).collect()
         };
         // Width one: the shadow stays hidden under the arrow.
         assert_eq!(
@@ -4395,8 +4421,8 @@ mod tests {
         for name in ["zoom-in", "normal"] {
             let n = rasterize(name, 48, false, IconMode::Normal, BG, icon_options()).unwrap();
             let d = rasterize(name, 48, false, IconMode::Disabled, BG, icon_options()).unwrap();
-            assert_ne!(n.pixels, d.pixels, "{name}");
-            let alpha = |i: &ColorImage| i.pixels.iter().map(|p| p.a()).collect::<Vec<_>>();
+            assert_ne!(n.pixels(), d.pixels(), "{name}");
+            let alpha = |i: &ColorImage| i.pixels().iter().map(|p| p.a()).collect::<Vec<_>>();
             assert_eq!(alpha(&n), alpha(&d), "{name}");
         }
     }

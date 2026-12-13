@@ -134,15 +134,15 @@ arboard = { version = "3.6", default-features = false }
 
 [dev-dependencies]
 # Headless egui renderer for the widget render tests (alarm-border readback),
-# pinned to the same 0.36 the rsplot crate's tests use so there is one egui in
+# pinned to the same 0.38 the rsplot crate's tests use so there is one egui in
 # the tree. The `wgpu` feature provides the GPU readback (`Harness::render`); the
 # tests read pixels back and assert colours, the same empirical-verification
 # pattern as rsplot's `tests/it/mask_pointer_offset.rs` (no golden images).
-egui_kittest = { version = "0.36", features = ["wgpu"] }
+egui_kittest = { version = "0.38", features = ["wgpu"] }
 # Windowing for the runnable example panels (a wgpu `RenderState` + an event
-# loop), pinned to the same 0.36 the rsplot examples use. The library never
+# loop), pinned to the same 0.38 the rsplot examples use. The library never
 # depends on eframe — only the examples need a window.
-eframe = "0.36"
+eframe = "0.38"
 
 # A panel of PyDM-style widgets driven entirely by `loc://`/`fake://` channels,
 # so it runs with no IOC.

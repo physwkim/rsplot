@@ -336,9 +336,11 @@ mod tests {
         );
 
         let mut slider = slider;
-        let mut harness = egui_kittest::Harness::new_ui(move |ui| {
-            slider.show(ui);
-        });
+        let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                slider.show(ui);
+            });
         harness.step();
         // Give an in-flight echo put time to land before asserting.
         std::thread::sleep(Duration::from_millis(100));
@@ -367,10 +369,12 @@ mod tests {
 
         let size = Rc::new(RefCell::new(egui::Vec2::ZERO));
         let out = Rc::clone(&size);
-        let mut harness = egui_kittest::Harness::new_ui(move |ui| {
-            slider.show(ui);
-            *out.borrow_mut() = ui.min_size();
-        });
+        let mut harness = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                slider.show(ui);
+                *out.borrow_mut() = ui.min_size();
+            });
         harness.step();
         let size = *size.borrow();
         assert!(

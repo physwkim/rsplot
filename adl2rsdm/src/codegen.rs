@@ -3747,7 +3747,7 @@ impl OpenDisplay {
                 // window instead (MEDM `popupExistingDisplay` raises too).
                 ctx.move_to_top(egui::LayerId::new(
                     egui::Order::Middle,
-                    egui::Id::new(d.viewport),
+                    egui::Id::unique(d.viewport),
                 ));
             } else {
                 ctx.send_viewport_cmd_to(d.viewport, egui::ViewportCommand::Focus);
@@ -4155,7 +4155,7 @@ fn write_placement(
     let scale = if use_layout { "sx, sy, " } else { "" };
     let _ = writeln!(
         s,
-        "{inner}place(ui, {origin}, {scale}{}, egui::Id::new({}u64), {}.0, {}.0, {}.0, {}.0, |ui| {{",
+        "{inner}place(ui, {origin}, {scale}{}, egui::Id::unique({}u64), {}.0, {}.0, {}.0, {}.0, |ui| {{",
         p.z.order_ident(),
         p.id,
         x - dx,
@@ -4185,7 +4185,7 @@ fn emit_place_helper(s: &mut String, use_layout: bool) {
 /// screen origin, or a frame's pre-inset origin), so a frame's `BORDER_INSET`
 /// never shifts its children. The Area's `order` is the z-layer, so decoration
 /// (`Background`) renders and takes input below controls (`Foreground`) regardless
-/// of call order. The Area id is salted with the host `ui.id()` so two screen
+/// of call order. The Area id is salted with the host `ui.scope_id()` so two screen
 /// instances sharing one viewport (related-display children on an embedded
 /// fallback backend) keep distinct Area state.
 #[allow(clippy::too_many_arguments)]
@@ -4204,7 +4204,7 @@ fn place(
 ) {
     let rect =
         egui::Rect::from_min_size(origin + egui::vec2(x * sx, y * sy), egui::vec2(w * sx, h * sy));
-    egui::Area::new(ui.id().with(id))
+    egui::Area::new(ui.scope_id().with(id))
         .order(order)
         .fixed_pos(rect.min)
         .constrain(false)
@@ -4224,7 +4224,7 @@ fn place(
 /// pre-inset origin), so a frame's `BORDER_INSET` never shifts its children. The
 /// Area's `order` is the z-layer, so decoration (`Background`) renders and takes
 /// input below controls (`Foreground`) regardless of call order. The Area id is
-/// salted with the host `ui.id()` so two screen instances sharing one viewport
+/// salted with the host `ui.scope_id()` so two screen instances sharing one viewport
 /// (related-display children on an embedded fallback backend) keep distinct
 /// Area state.
 #[allow(clippy::too_many_arguments)]
@@ -4240,7 +4240,7 @@ fn place(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let rect = egui::Rect::from_min_size(origin + egui::vec2(x, y), egui::vec2(w, h));
-    egui::Area::new(ui.id().with(id))
+    egui::Area::new(ui.scope_id().with(id))
         .order(order)
         .fixed_pos(rect.min)
         .constrain(false)
@@ -4823,7 +4823,7 @@ text {
         // It is a Background-order Area at the native screen size (scaled by the
         // default responsive layout's sx/sy like every placement).
         assert!(g.source.contains(
-            "place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::new(18446744073709551615u64), 0.0, 0.0, 100.0, 80.0,"
+            "place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::unique(18446744073709551615u64), 0.0, 0.0, 100.0, 80.0,"
         ));
     }
 

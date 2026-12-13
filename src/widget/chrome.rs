@@ -1351,7 +1351,8 @@ fn gl_text(
 fn record_text(ctx: &egui::Context, shape: TextShape) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
-        let log = d.get_temp_mut_or_default::<(u64, Vec<TextShape>)>(egui::Id::new("painted-text"));
+        let log =
+            d.get_temp_mut_or_default::<(u64, Vec<TextShape>)>(egui::Id::unique("painted-text"));
         if log.0 != pass {
             *log = (pass, Vec::new());
         }
@@ -1363,7 +1364,7 @@ fn record_text(ctx: &egui::Context, shape: TextShape) {
 #[cfg(test)]
 pub(crate) fn painted_texts(ctx: &egui::Context) -> Vec<TextShape> {
     ctx.data(|d| {
-        d.get_temp::<(u64, Vec<TextShape>)>(egui::Id::new("painted-text"))
+        d.get_temp::<(u64, Vec<TextShape>)>(egui::Id::unique("painted-text"))
             .map(|l| l.1)
             .unwrap_or_default()
     })
@@ -1390,7 +1391,7 @@ fn paint_coverage(
     (image.width, image.height, image.coverage.len()).hash(&mut hasher);
     image.coverage.hash(&mut hasher);
     let key = hasher.finish();
-    let cache_id = egui::Id::new("rsplot-plot-text-textures");
+    let cache_id = egui::Id::unique("rsplot-plot-text-textures");
     let cached = ctx.data(|d| {
         d.get_temp::<Cache>(cache_id)
             .and_then(|c| c.get(&key).cloned())

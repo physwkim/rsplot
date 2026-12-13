@@ -176,7 +176,8 @@ impl RsdmWaveformTable {
 
         let cols = self.column_count.max(1);
         let rows = row_count(len, cols);
-        let grid_id = egui::Id::new(("rsdm_waveform_table", self.base.channel().address().raw()));
+        let grid_id =
+            egui::Id::unique(("rsdm_waveform_table", self.base.channel().address().raw()));
         let writable = state.connected;
         // Precompute the headers so the render closure borrows only the disjoint
         // `cells`/`editing` fields, not all of `self` (which `framed` borrows).

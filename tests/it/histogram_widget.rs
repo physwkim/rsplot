@@ -107,12 +107,14 @@ fn controls_and_statistic_labels_are_silx_s_even_without_an_item() {
     let mut plot = PlotWidget::new(&rs, 0);
     let image = plot.add_image_spec(image_spec(&pixels()));
     let mut w = HistogramWidget::new(&rs, 1);
-    let mut harness = Harness::new_ui_state(
-        |ui, w: &mut HistogramWidget| {
-            w.show(ui);
-        },
-        std::mem::replace(&mut w, HistogramWidget::new(&rs, 2)),
-    );
+    let mut harness = Harness::builder()
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, w: &mut HistogramWidget| {
+                w.show(ui);
+            },
+            std::mem::replace(&mut w, HistogramWidget::new(&rs, 2)),
+        );
     harness.run();
     for label in ["Histogram:", "N. bins:", "Use weights"] {
         assert!(harness.query_by_label(label).is_some(), "{label} (no item)");
@@ -141,6 +143,7 @@ fn the_histogram_plot_shows_the_xy_position_bar() {
     let app = Rc::new(RefCell::new(w));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(600.0, 500.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

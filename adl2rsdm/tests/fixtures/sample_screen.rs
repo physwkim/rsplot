@@ -123,11 +123,11 @@ impl Screen {
         // (Foreground), so controls are never occluded or click-stolen.
         let Self { _engine: _, alarm2, w3, w4, w5, w6, w7, w8, w9, w10, gate11, w12, w13, w14, w15, w16, w17, w18 } = self;
         let __origin = ui.max_rect().min;
-        place(ui, __origin, egui::Order::Background, egui::Id::new(18446744073709551615u64), 0.0, 0.0, 400.0, 500.0, |ui| {
+        place(ui, __origin, egui::Order::Background, egui::Id::unique(18446744073709551615u64), 0.0, 0.0, 400.0, 500.0, |ui| {
             let __sbg = ui.max_rect();
             ui.painter().rect_filled(__sbg, egui::CornerRadius::ZERO, Color32::from_rgb(192, 192, 192));
         });
-        place(ui, __origin, egui::Order::Background, egui::Id::new(0u64), 10.0, 10.0, 200.0, 20.0, |ui| {
+        place(ui, __origin, egui::Order::Background, egui::Id::unique(0u64), 10.0, 10.0, 200.0, 20.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.0));
                 let __font = ui.style().override_font_id.clone().unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
@@ -136,7 +136,7 @@ impl Screen {
                 ui.label(egui::RichText::new("Sample Panel DMM1:").color(Color32::from_rgb(0, 0, 0)));
             }
         });
-        place(ui, __origin, egui::Order::Background, egui::Id::new(1u64), 10.0, 475.0, 180.0, 18.0, |ui| {
+        place(ui, __origin, egui::Order::Background, egui::Id::unique(1u64), 10.0, 475.0, 180.0, 18.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(11.0));
                 let __c = alarm2.read(|s| severity_color_medm(s.effective_severity()));
@@ -147,7 +147,7 @@ impl Screen {
             }
         });
         if gate11.read(|s| s.value.as_ref().and_then(|v| v.as_f64())).is_some_and(|v| v != 0.0) {
-            place(ui, __origin, egui::Order::Background, egui::Id::new(10u64), 210.0, 10.0, 180.0, 120.0, |ui| {
+            place(ui, __origin, egui::Order::Background, egui::Id::unique(10u64), 210.0, 10.0, 180.0, 120.0, |ui| {
                 ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                     let spacing = ui.spacing_mut();
                     spacing.interact_size = egui::Vec2::ZERO;
@@ -156,7 +156,7 @@ impl Screen {
                 });
             });
         }
-        place(ui, __origin, egui::Order::Background, egui::Id::new(12u64), 210.0, 140.0, 60.0, 60.0, |ui| {
+        place(ui, __origin, egui::Order::Background, egui::Id::unique(12u64), 210.0, 140.0, 60.0, 60.0, |ui| {
             ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                 let spacing = ui.spacing_mut();
                 spacing.interact_size = egui::Vec2::ZERO;
@@ -164,7 +164,7 @@ impl Screen {
                 let _ = w12.show(ui);
             });
         });
-        place(ui, __origin, egui::Order::Background, egui::Id::new(13u64), 290.0, 140.0, 60.0, 60.0, |ui| {
+        place(ui, __origin, egui::Order::Background, egui::Id::unique(13u64), 290.0, 140.0, 60.0, 60.0, |ui| {
             ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                 let spacing = ui.spacing_mut();
                 spacing.interact_size = egui::Vec2::ZERO;
@@ -172,7 +172,7 @@ impl Screen {
                 let _ = w13.show(ui);
             });
         });
-        place(ui, __origin, egui::Order::Background, egui::Id::new(14u64), 210.0, 210.0, 80.0, 24.0, |ui| {
+        place(ui, __origin, egui::Order::Background, egui::Id::unique(14u64), 210.0, 210.0, 80.0, 24.0, |ui| {
             ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                 let spacing = ui.spacing_mut();
                 spacing.interact_size = egui::Vec2::ZERO;
@@ -180,7 +180,7 @@ impl Screen {
                 let _ = w14.show(ui);
             });
         });
-        place(ui, __origin, egui::Order::Middle, egui::Id::new(3u64), 10.0, 40.0, 120.0, 20.0, |ui| {
+        place(ui, __origin, egui::Order::Middle, egui::Id::unique(3u64), 10.0, 40.0, 120.0, 20.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.0));
                 ui.style_mut().visuals.override_text_color = Some(Color32::from_rgb(255, 255, 255));
@@ -192,7 +192,7 @@ impl Screen {
                 });
             }
         });
-        place(ui, __origin, egui::Order::Middle, egui::Id::new(8u64), 10.0, 170.0, 120.0, 20.0, |ui| {
+        place(ui, __origin, egui::Order::Middle, egui::Id::unique(8u64), 10.0, 170.0, 120.0, 20.0, |ui| {
             ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                 let spacing = ui.spacing_mut();
                 spacing.interact_size = egui::Vec2::ZERO;
@@ -200,7 +200,7 @@ impl Screen {
                 let _ = w8.show(ui);
             });
         });
-        place(ui, __origin, egui::Order::Middle, egui::Id::new(9u64), 10.0, 200.0, 180.0, 24.0, |ui| {
+        place(ui, __origin, egui::Order::Middle, egui::Id::unique(9u64), 10.0, 200.0, 180.0, 24.0, |ui| {
             ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                 let spacing = ui.spacing_mut();
                 spacing.interact_size = egui::Vec2::ZERO;
@@ -208,7 +208,7 @@ impl Screen {
                 let _ = w9.show(ui);
             });
         });
-        place(ui, __origin, egui::Order::Middle, egui::Id::new(15u64), 10.0, 240.0, 380.0, 110.0, |ui| {
+        place(ui, __origin, egui::Order::Middle, egui::Id::unique(15u64), 10.0, 240.0, 380.0, 110.0, |ui| {
             ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                 let spacing = ui.spacing_mut();
                 spacing.interact_size = egui::Vec2::ZERO;
@@ -216,7 +216,7 @@ impl Screen {
                 let _ = w15.show(ui);
             });
         });
-        place(ui, __origin, egui::Order::Middle, egui::Id::new(16u64), 10.0, 360.0, 380.0, 110.0, |ui| {
+        place(ui, __origin, egui::Order::Middle, egui::Id::unique(16u64), 10.0, 360.0, 380.0, 110.0, |ui| {
             ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                 let spacing = ui.spacing_mut();
                 spacing.interact_size = egui::Vec2::ZERO;
@@ -224,10 +224,10 @@ impl Screen {
                 let _ = w16.show(ui);
             });
         });
-        place(ui, __origin, egui::Order::Middle, egui::Id::new(17u64), 210.0, 210.0, 180.0, 24.0, |ui| {
+        place(ui, __origin, egui::Order::Middle, egui::Id::unique(17u64), 210.0, 210.0, 180.0, 24.0, |ui| {
             let __frame_origin_17 = ui.max_rect().min;
             let _ = w17.show(ui, |ui| {
-                place(ui, __frame_origin_17, egui::Order::Middle, egui::Id::new(18u64), 0.0, 0.0, 180.0, 24.0, |ui| {
+                place(ui, __frame_origin_17, egui::Order::Middle, egui::Id::unique(18u64), 0.0, 0.0, 180.0, 24.0, |ui| {
                     {
                         ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.0));
                         ui.style_mut().visuals.override_text_color = Some(Color32::from_rgb(255, 255, 255));
@@ -241,7 +241,7 @@ impl Screen {
                 });
             });
         });
-        place(ui, __origin, egui::Order::Foreground, egui::Id::new(4u64), 10.0, 70.0, 120.0, 20.0, |ui| {
+        place(ui, __origin, egui::Order::Foreground, egui::Id::unique(4u64), 10.0, 70.0, 120.0, 20.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.0));
                 ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
@@ -252,7 +252,7 @@ impl Screen {
                 });
             }
         });
-        place(ui, __origin, egui::Order::Foreground, egui::Id::new(5u64), 10.0, 100.0, 80.0, 24.0, |ui| {
+        place(ui, __origin, egui::Order::Foreground, egui::Id::unique(5u64), 10.0, 100.0, 80.0, 24.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.0));
                 let __bg = ui.max_rect();
@@ -272,7 +272,7 @@ impl Screen {
                 });
             }
         });
-        place(ui, __origin, egui::Order::Foreground, egui::Id::new(6u64), 100.0, 100.0, 100.0, 24.0, |ui| {
+        place(ui, __origin, egui::Order::Foreground, egui::Id::unique(6u64), 100.0, 100.0, 100.0, 24.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.0));
                 ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
@@ -283,7 +283,7 @@ impl Screen {
                 });
             }
         });
-        place(ui, __origin, egui::Order::Foreground, egui::Id::new(7u64), 10.0, 140.0, 180.0, 24.0, |ui| {
+        place(ui, __origin, egui::Order::Foreground, egui::Id::unique(7u64), 10.0, 140.0, 180.0, 24.0, |ui| {
             ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                 let spacing = ui.spacing_mut();
                 spacing.interact_size = egui::Vec2::ZERO;
@@ -299,7 +299,7 @@ impl Screen {
 /// pre-inset origin), so a frame's `BORDER_INSET` never shifts its children. The
 /// Area's `order` is the z-layer, so decoration (`Background`) renders and takes
 /// input below controls (`Foreground`) regardless of call order. The Area id is
-/// salted with the host `ui.id()` so two screen instances sharing one viewport
+/// salted with the host `ui.scope_id()` so two screen instances sharing one viewport
 /// (related-display children on an embedded fallback backend) keep distinct
 /// Area state.
 #[allow(clippy::too_many_arguments)]
@@ -315,7 +315,7 @@ fn place(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let rect = egui::Rect::from_min_size(origin + egui::vec2(x, y), egui::vec2(w, h));
-    egui::Area::new(ui.id().with(id))
+    egui::Area::new(ui.scope_id().with(id))
         .order(order)
         .fixed_pos(rect.min)
         .constrain(false)

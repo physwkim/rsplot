@@ -21,6 +21,7 @@ fn harness(tree: SceneTree) -> (Rc<RefCell<SceneTree>>, Harness<'static>) {
     let tree = Rc::new(RefCell::new(tree));
     let t = tree.clone();
     let h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(rsplot::egui::vec2(400.0, 600.0))
         .build_ui(move |ui| {
             scene_param_tree(ui, &mut t.borrow_mut());

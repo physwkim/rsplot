@@ -34,6 +34,7 @@ fn plot2d() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(500.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -54,6 +55,7 @@ fn plot1d_shows_the_xy_position_bar() {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(500.0, 400.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
@@ -100,6 +102,7 @@ fn image_view_draws_no_position_bar() {
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(600.0, 500.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
@@ -121,6 +124,7 @@ fn plot1d_with_toolbar() -> (Rc<RefCell<Plot1D>>, Harness<'static>) {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 500.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
@@ -191,6 +195,7 @@ fn plot1d_curve_style_button_cycles_the_defaults_without_an_active_curve() {
     let app = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 500.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

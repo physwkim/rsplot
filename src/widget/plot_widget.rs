@@ -2469,13 +2469,16 @@ fn apply_interaction(
         }
     }
     let menu_open = response.context_menu_opened();
+    // egui moves an open menu to a second right click, where Qt hides it and
+    // opens another.
+    let menu_moved = response.secondary_clicked();
     let menu_closed = ui.data_mut(|d| {
         let id = response.id.with("context-menu-open");
         let was_open = d.remove_temp::<bool>(id).is_some();
         if menu_open {
             d.insert_temp(id, true);
         }
-        was_open && !menu_open
+        was_open && (!menu_open || menu_moved)
     });
 
     // Low-level pointer event over the data area (silx prepareMouseSignal). A
@@ -3716,6 +3719,7 @@ mod tests {
                 delta: egui::vec2(0.0, dy),
                 phase: egui::TouchPhase::Move,
                 modifiers: egui::Modifiers::default(),
+                source: egui::MouseWheelSource::Wheel,
             });
             f
         };
@@ -3774,6 +3778,7 @@ mod tests {
                 delta: egui::vec2(0.0, 7.0),
                 phase: egui::TouchPhase::Move,
                 modifiers: egui::Modifiers::default(),
+                source: egui::MouseWheelSource::Wheel,
             });
             run_frame(ctx, plot, f)
         };
@@ -3834,6 +3839,7 @@ mod tests {
             delta: egui::vec2(0.0, 7.0),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::default(),
+            source: egui::MouseWheelSource::Wheel,
         });
         let _ = run_frame(&ctx, &mut plot, f);
 
@@ -3866,6 +3872,7 @@ mod tests {
             delta: egui::vec2(0.0, scroll_y),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::default(),
+            source: egui::MouseWheelSource::Wheel,
         });
         let _ = run_frame(ctx, plot, f);
     }
@@ -3902,6 +3909,7 @@ mod tests {
                 delta: egui::vec2(0.0, 7.0),
                 phase: egui::TouchPhase::Move,
                 modifiers,
+                source: egui::MouseWheelSource::Wheel,
             });
             let _ = run_frame(&ctx, &mut plot, f);
 
@@ -6099,7 +6107,7 @@ mod tests {
                     let response = PlotView::new()
                         .with_roi_limits(limits)
                         .show_with_interaction(ui, &mut plot, mode);
-                    let id = egui::Id::new("dialog");
+                    let id = egui::Id::unique("dialog");
                     let size = egui::vec2(100.0, 50.0);
                     crate::widget::detached::show_modal_detached(
                         ui.ctx(),

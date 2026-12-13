@@ -450,9 +450,11 @@ mod tests {
             AlphaSliderOrientation::Vertical,
         ] {
             let mut slider = AlphaSlider::new(10).with_orientation(orientation);
-            let h = egui_kittest::Harness::new_ui(|ui| {
-                slider.ui(ui);
-            });
+            let h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(|ui| {
+                    slider.ui(ui);
+                });
             assert_eq!(
                 h.query_all_by_role(egui::accesskit::Role::SpinButton)
                     .count(),
@@ -475,9 +477,11 @@ mod tests {
             (AlphaSliderOrientation::Vertical, egui::vec2(15.0, 84.0)),
         ] {
             let mut slider = AlphaSlider::new(10).with_orientation(orientation);
-            let h = egui_kittest::Harness::new_ui(|ui| {
-                slider.ui(ui);
-            });
+            let h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
+                .build_ui(|ui| {
+                    slider.ui(ui);
+                });
             let rect = h.get_by_role(egui::accesskit::Role::Slider).rect();
             assert_eq!(rect.size(), size, "{orientation:?}");
         }

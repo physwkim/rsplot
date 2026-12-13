@@ -38,6 +38,7 @@ fn deselecting_the_mask_tool_returns_to_the_last_zoom_or_pan_mode() {
     let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let app = plot.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 300.0))
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {

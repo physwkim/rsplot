@@ -24,6 +24,7 @@ fn clicking_a_legend_activates_that_curve() {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 100.0))
         .renderer(renderer)
         .build_ui(move |ui| {

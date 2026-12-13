@@ -61,6 +61,7 @@ fn scalar_field_properties_panel_drives_the_view() {
 
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -126,6 +127,7 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -168,6 +170,7 @@ fn panel_toggles_bounding_box_and_axes_indicator() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, 1200.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -192,6 +195,7 @@ fn showing_the_cut_plane_from_the_panel_moves_it_to_the_data_centre() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -227,6 +231,7 @@ fn light_azimuth_editor_is_limited_to_plus_minus_90() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -262,6 +267,7 @@ fn colormap_picker_follows_the_cut_plane_colormap() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -291,6 +297,7 @@ fn colormap_combo_offers_only_silx_cut_plane_names() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -344,6 +351,7 @@ fn normalization_change_recomputes_an_autoscaled_range() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -378,6 +386,7 @@ fn removing_an_isosurface_asks_first_and_only_ok_removes_it() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -415,6 +424,7 @@ fn panel_uses_the_silx_row_names_and_value_texts() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -462,6 +472,7 @@ fn delete_key_removes_the_selected_isosurface_or_asks_to_select_one() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -504,6 +515,7 @@ fn minus_button_asks_to_remove_the_selected_isosurface() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -542,6 +554,7 @@ fn panel_lists_the_data_dtype_size_offset_matrix_and_scale() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, 1200.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -573,6 +586,7 @@ fn plane_buttons_name_the_axis_they_are_perpendicular_to() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, 1200.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -602,6 +616,7 @@ fn the_isosurface_level_slider_spans_the_data_range() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, 1200.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -635,6 +650,7 @@ fn style_background_dialog_restores_on_cancel() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
@@ -674,6 +690,7 @@ fn cutting_plane_rows_follow_silx_order() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(WIN, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)

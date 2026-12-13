@@ -20,6 +20,7 @@ fn harness() -> (Rc<RefCell<ImageView>>, Harness<'static>) {
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -166,6 +167,7 @@ fn rgba_harness(channels: usize) -> (Rc<RefCell<ImageView>>, Harness<'static>) {
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut h = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(700.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

@@ -21,6 +21,7 @@ fn items_pick_in_stack_order_and_list_in_order_of_addition() {
     let plot = Rc::new(RefCell::new(plot));
     let plot_ui = plot.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(400.0, 400.0))
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
         .build_ui(move |ui| {

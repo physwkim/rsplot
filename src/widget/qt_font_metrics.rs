@@ -31,8 +31,7 @@ pub fn max_width(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
 /// ppem have identical metrics. Every function here reads its size from this
 /// and never from the fractional `font_id.size`.
 struct SizedFace<'a> {
-    font: &'a [u8],
-    index: u32,
+    data: &'a egui::FontData,
     metrics: FaceMetrics,
     ppem: f32,
     /// The egui font size that lays the face out at `ppem` pixels (egui's
@@ -54,9 +53,8 @@ fn with_face<R>(
             .and_then(|faces| definitions.font_data.get(faces.first()?))?;
         let ppem = (font_id.size * face.tweak.scale).round();
         Some(read(SizedFace {
-            font: &face.font,
-            index: face.index,
-            metrics: face_metrics(&face.font, face.index)?,
+            data: face,
+            metrics: face_metrics(face.bytes(), face.index)?,
             ppem,
             egui_size: ppem / face.tweak.scale,
         }))
@@ -130,19 +128,25 @@ struct Shaped {
 fn shaped(face: &SizedFace<'_>, text: &str) -> Option<Shaped> {
     use skrifa::MetadataProvider;
     use skrifa::raw::TableProvider;
-    let font = skrifa::FontRef::from_index(face.font, face.index).ok()?;
+    let font = skrifa::FontRef::from_index(face.data.bytes(), face.data.index).ok()?;
     let units_per_em = f64::from(font.head().ok()?.units_per_em());
-    let shaper_data = harfrust::ShaperData::new(&font);
-    let shaper = shaper_data.shaper(&font).build();
+    let shaper_font = harfrust::Font::new(face.data.font.clone(), face.data.index)?;
+    let shaper = harfrust::ShaperFont::new(&shaper_font);
     let shape = |features: &[harfrust::Feature]| {
-        let mut buffer = harfrust::UnicodeBuffer::new();
+        let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        shaper.shape(buffer, harfrust::ShapeOptions::new().features(features))
+        harfrust::shape(
+            &shaper,
+            &mut buffer,
+            harfrust::ShapeOptions::new().features(features),
+        )
+        .ok()?;
+        Some(buffer)
     };
     let no_kern = [harfrust::Feature::new(harfrust::Tag::new(b"kern"), 0, ..)];
-    let plain = shape(&no_kern);
-    let kerned = shape(&[]);
+    let plain = shape(&no_kern)?;
+    let kerned = shape(&[])?;
     let scale = f64::from(face.ppem) * 64.0 / units_per_em;
     let advances: Vec<f64> = plain
         .glyph_positions()
@@ -379,9 +383,9 @@ mod tests {
                 assert_eq!(height(ui.ctx(), &font), ascent + descent, "{font:?}");
                 // The face egui puts the baseline with.
                 let laid_out = ui.ctx().fonts_mut(|fonts| {
-                    let face = fonts.fonts.font(&font.family);
-                    face.styled_metrics(1.0, font.size, &Default::default())
-                        .ascent
+                    let galley =
+                        fonts.layout_no_wrap("X".into(), font.clone(), egui::Color32::WHITE);
+                    galley.rows[0].row.glyphs[0].font_ascent
                 });
                 assert_eq!(metrics.0, laid_out.round(), "{font:?}");
             }

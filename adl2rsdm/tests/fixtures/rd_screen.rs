@@ -42,11 +42,11 @@ impl Screen {
         let __origin = avail.min;
         let sx = avail.width() / 300.0;
         let sy = avail.height() / 120.0;
-        place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::new(18446744073709551615u64), 0.0, 0.0, 300.0, 120.0, |ui| {
+        place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::unique(18446744073709551615u64), 0.0, 0.0, 300.0, 120.0, |ui| {
             let __sbg = ui.max_rect();
             ui.painter().rect_filled(__sbg, egui::CornerRadius::ZERO, Color32::from_rgb(192, 192, 192));
         });
-        place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::new(0u64), 10.0, 10.0, 200.0, 20.0, |ui| {
+        place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::unique(0u64), 10.0, 10.0, 200.0, 20.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.0 * sy));
                 let __font = ui.style().override_font_id.clone().unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
@@ -55,7 +55,7 @@ impl Screen {
                 ui.label(egui::RichText::new("RD PARENT X:").color(Color32::from_rgb(0, 0, 0)));
             }
         });
-        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::new(1u64), 10.0, 40.0, 120.0, 24.0, |ui| {
+        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::unique(1u64), 10.0, 40.0, 120.0, 24.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.0 * sy));
                 ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
@@ -72,7 +72,7 @@ impl Screen {
                 });
             }
         });
-        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::new(2u64), 10.0, 80.0, 120.0, 24.0, |ui| {
+        place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::unique(2u64), 10.0, 80.0, 120.0, 24.0, |ui| {
             {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.0 * sy));
                 ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
@@ -98,7 +98,7 @@ impl Screen {
 /// screen origin, or a frame's pre-inset origin), so a frame's `BORDER_INSET`
 /// never shifts its children. The Area's `order` is the z-layer, so decoration
 /// (`Background`) renders and takes input below controls (`Foreground`) regardless
-/// of call order. The Area id is salted with the host `ui.id()` so two screen
+/// of call order. The Area id is salted with the host `ui.scope_id()` so two screen
 /// instances sharing one viewport (related-display children on an embedded
 /// fallback backend) keep distinct Area state.
 #[allow(clippy::too_many_arguments)]
@@ -117,7 +117,7 @@ fn place(
 ) {
     let rect =
         egui::Rect::from_min_size(origin + egui::vec2(x * sx, y * sy), egui::vec2(w * sx, h * sy));
-    egui::Area::new(ui.id().with(id))
+    egui::Area::new(ui.scope_id().with(id))
         .order(order)
         .fixed_pos(rect.min)
         .constrain(false)
@@ -165,7 +165,7 @@ impl OpenDisplay {
                 // window instead (MEDM `popupExistingDisplay` raises too).
                 ctx.move_to_top(egui::LayerId::new(
                     egui::Order::Middle,
-                    egui::Id::new(d.viewport),
+                    egui::Id::unique(d.viewport),
                 ));
             } else {
                 ctx.send_viewport_cmd_to(d.viewport, egui::ViewportCommand::Focus);
@@ -274,11 +274,11 @@ pub mod __rd_rd_child {
             let __origin = avail.min;
             let sx = avail.width() / 220.0;
             let sy = avail.height() / 90.0;
-            place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::new(18446744073709551615u64), 0.0, 0.0, 220.0, 90.0, |ui| {
+            place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::unique(18446744073709551615u64), 0.0, 0.0, 220.0, 90.0, |ui| {
                 let __sbg = ui.max_rect();
                 ui.painter().rect_filled(__sbg, egui::CornerRadius::ZERO, Color32::from_rgb(192, 192, 192));
             });
-            place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::new(0u64), 10.0, 10.0, 180.0, 20.0, |ui| {
+            place(ui, __origin, sx, sy, egui::Order::Background, egui::Id::unique(0u64), 10.0, 10.0, 180.0, 20.0, |ui| {
                 {
                     ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.0 * sy));
                     let __font = ui.style().override_font_id.clone().unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
@@ -287,7 +287,7 @@ pub mod __rd_rd_child {
                     ui.label(egui::RichText::new(__m.expand("CHILD $(P)").as_str()).color(Color32::from_rgb(0, 0, 0)));
                 }
             });
-            place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::new(1u64), 10.0, 50.0, 120.0, 24.0, |ui| {
+            place(ui, __origin, sx, sy, egui::Order::Foreground, egui::Id::unique(1u64), 10.0, 50.0, 120.0, 24.0, |ui| {
                 {
                     ui.style_mut().override_font_id = Some(egui::FontId::proportional(14.0 * sy));
                     ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
@@ -317,7 +317,7 @@ pub mod __rd_rd_child {
     /// screen origin, or a frame's pre-inset origin), so a frame's `BORDER_INSET`
     /// never shifts its children. The Area's `order` is the z-layer, so decoration
     /// (`Background`) renders and takes input below controls (`Foreground`) regardless
-    /// of call order. The Area id is salted with the host `ui.id()` so two screen
+    /// of call order. The Area id is salted with the host `ui.scope_id()` so two screen
     /// instances sharing one viewport (related-display children on an embedded
     /// fallback backend) keep distinct Area state.
     #[allow(clippy::too_many_arguments)]
@@ -336,7 +336,7 @@ pub mod __rd_rd_child {
     ) {
         let rect =
             egui::Rect::from_min_size(origin + egui::vec2(x * sx, y * sy), egui::vec2(w * sx, h * sy));
-        egui::Area::new(ui.id().with(id))
+        egui::Area::new(ui.scope_id().with(id))
             .order(order)
             .fixed_pos(rect.min)
             .constrain(false)

@@ -80,7 +80,7 @@ impl RsdmImage {
         let size = self.size.unwrap_or_else(|| {
             self.texture
                 .as_ref()
-                .map(TextureHandle::size_vec2)
+                .map(TextureHandle::resolution_vec2)
                 .unwrap_or(DEFAULT_SIZE)
         });
         let size = crate::widgets::base::justified_size(
@@ -158,10 +158,10 @@ mod tests {
     fn decode_yields_the_right_dimensions_and_pixels() {
         let bytes = png_bytes(3, 2, [10, 20, 30, 255]);
         let image = decode_color_image(&bytes).expect("decode");
-        assert_eq!(image.size, [3, 2]);
+        assert_eq!(image.resolution(), [3, 2]);
         // Every pixel is the solid colour it was encoded with.
-        assert_eq!(image.pixels[0], Color32::from_rgb(10, 20, 30));
-        assert_eq!(image.pixels.len(), 6);
+        assert_eq!(image.pixels()[0], Color32::from_rgb(10, 20, 30));
+        assert_eq!(image.pixels().len(), 6);
     }
 
     #[test]

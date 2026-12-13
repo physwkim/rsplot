@@ -44,6 +44,7 @@ fn capture(
 
     let renderer = WgpuTestRenderer::from_render_state(render_state);
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(size.0, size.1))
         .with_pixels_per_point(pixels_per_point)
         .with_max_steps(16)

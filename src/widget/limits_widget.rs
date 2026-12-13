@@ -31,7 +31,7 @@ impl Default for LimitsWidget {
     fn default() -> Self {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
-                egui::Id::new("limits_widget"),
+                egui::Id::unique("limits_widget"),
                 egui::vec2(300.0, 360.0),
             ),
             open: false,
@@ -248,10 +248,12 @@ mod tests {
     fn fields_harness() -> egui_kittest::Harness<'static, (LimitsWidget, Plot2D)> {
         let mut w = LimitsWidget::new();
         w.open = true;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, (w, plot): &mut (LimitsWidget, Plot2D)| w.show(ui.ctx(), plot),
-            (w, plot()),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (w, plot): &mut (LimitsWidget, Plot2D)| w.show(ui.ctx(), plot),
+                (w, plot()),
+            );
         h.run();
         h
     }

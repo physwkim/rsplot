@@ -54,6 +54,7 @@ fn render_gray(rs: RenderState, mut item: impl Shown, probes: &[(f64, f64)]) -> 
     let app = Rc::new(RefCell::new(item));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -227,6 +228,7 @@ fn interactive_bar_colours(rgba_image: bool) -> usize {
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -331,6 +333,7 @@ fn opaque_red_pixels(alpha: f32) -> usize {
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -360,6 +363,7 @@ fn show_frames(view: ImageView, rs: egui_wgpu::RenderState) -> ImageView {
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -439,6 +443,7 @@ fn hovered_value(
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
+        .with_accessibility_check(false)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

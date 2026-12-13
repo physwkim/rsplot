@@ -742,6 +742,7 @@ mod tests {
             let used = std::rc::Rc::new(std::cell::Cell::new(0.0));
             let u = used.clone();
             let mut h = egui_kittest::Harness::builder()
+                .with_accessibility_check(false)
                 .with_size(egui::vec2(width, 40.0))
                 .build_ui(move |ui| {
                     let r = ui.scope(|ui| info.ui(ui, Some([2.0, -1.234567e-8])));
@@ -771,6 +772,7 @@ mod tests {
     fn only_the_values_are_selectable() {
         let info = PositionInfo::with_xy();
         let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
             .with_size(egui::vec2(600.0, 40.0))
             .build_ui(move |ui| {
                 info.ui(ui, Some([2.0, 3.0]));
