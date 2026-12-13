@@ -19,12 +19,13 @@ use crate::core::scatter_viz::min_max_with_inf;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskAction, MaskColors, MaskEvent, MaskFilter, MaskHistory, MaskMessage, MaskPanel, MaskTool,
+    MaskAction, MaskColors, MaskEvent, MaskHistory, MaskMessage, MaskPanel, MaskTool,
     MultipleMasks, ShapeDraw, Threshold, ThresholdMode, ThresholdState, column_push_button,
     display_rows, draw_tool_rows, level_row, mask_action_row, paint_pencil_preview, pencil_rows,
-    pencil_steps, remove_existing, save_name, show_mask_message, strerror, threshold_group,
-    unwritable,
+    pencil_steps, show_mask_message, strerror, threshold_group, unwritable,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::widget::mask_tools::{MaskFilter, remove_existing, save_name};
 use crate::widget::plot_widget::{PlotResponse, paint_draw_preview};
 
 /// The scatter data the mask panel works on (silx `_data_scatter`): the
@@ -175,6 +176,7 @@ fn savetxt_value(v: u8) -> String {
 
 /// The Save and Load dialog filters, in silx `_saveMask` / `_loadMask` order
 /// (ScatterMaskToolsWidget.py:437-440, 474-477).
+#[cfg(not(target_arch = "wasm32"))]
 fn scatter_mask_filters() -> Vec<MaskFilter> {
     vec![
         ("NumPy binary file", vec!["npy"]),
@@ -614,8 +616,12 @@ impl ScatterMaskWidget {
             self.multiple_masks == MultipleMasks::Exclusive,
         )
         .or(clear_key.then_some(MaskAction::Clear));
+        #[cfg(target_arch = "wasm32")]
+        let _ = npoints;
         match action {
+            #[cfg(not(target_arch = "wasm32"))]
             Some(MaskAction::Load) => self.load_dialog(npoints),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(MaskAction::Save) => self.save_dialog(),
             Some(MaskAction::Undo) => {
                 self.undo();
@@ -646,6 +652,7 @@ impl ScatterMaskWidget {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn file_dialog(&self) -> rfd::FileDialog {
         scatter_mask_filters().iter().fold(
             rfd::FileDialog::new().set_directory(self.mask_file_directory()),
@@ -653,6 +660,7 @@ impl ScatterMaskWidget {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn load_dialog(&mut self, npoints: usize) {
         if let Some(path) = self.file_dialog().pick_file() {
             self.load_mask_file(&path, npoints);
@@ -661,6 +669,7 @@ impl ScatterMaskWidget {
 
     /// silx `_loadMask` once its dialog returns `path`: load it and raise
     /// the Critical box for a failure (ScatterMaskToolsWidget.py:450-467).
+    #[cfg(not(target_arch = "wasm32"))]
     fn load_mask_file(&mut self, path: &std::path::Path, npoints: usize) {
         self.mask_file_dir = path.parent().map(|p| p.to_path_buf());
         self.message = self
@@ -669,6 +678,7 @@ impl ScatterMaskWidget {
             .map(|e| MaskMessage::load_failed(&e));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_dialog(&mut self) {
         if let Some(path) = self.file_dialog().save_file() {
             self.save_mask_file(path);
@@ -679,6 +689,7 @@ impl ScatterMaskWidget {
     /// [`save_name`], replace an existing file, write the mask in that
     /// filter's format and raise the Critical box for a failure
     /// (ScatterMaskToolsWidget.py:469-526).
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_mask_file(&mut self, chosen: std::path::PathBuf) {
         let (path, kind) = save_name(chosen, &scatter_mask_filters());
         if let Err(message) = remove_existing(&path) {

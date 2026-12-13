@@ -142,6 +142,8 @@ pub enum PrintDialogAction {
         printer: String,
     },
     /// Open the figure save dialog instead (QPrintDialog's "Print to File").
+    /// Absent on wasm32, which has no file dialog.
+    #[cfg(not(target_arch = "wasm32"))]
     SaveToFile,
 }
 
@@ -292,6 +294,7 @@ impl PrintDialog {
                         printer: name.clone(),
                     });
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if ui
                     .button("Save to file…")
                     .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")

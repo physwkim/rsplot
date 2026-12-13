@@ -164,9 +164,11 @@ pub enum CurvesRoiAction {
     Delete(usize),
     /// Remove all ROIs and add the default one.
     Reset,
-    /// Load ROIs from an INI file.
+    /// Load ROIs from an INI file. Absent on wasm32, which has no file dialog.
+    #[cfg(not(target_arch = "wasm32"))]
     Load,
-    /// Save the ROIs to an INI file.
+    /// Save the ROIs to an INI file. Absent on wasm32, which has no file dialog.
+    #[cfg(not(target_arch = "wasm32"))]
     Save,
 }
 
@@ -495,20 +497,23 @@ impl CurvesRoiWidget {
             {
                 action = Some(CurvesRoiAction::Reset);
             }
-            ui.separator();
-            if ui
-                .button("Load")
-                .on_hover_text("Load ROIs from a .ini file")
-                .clicked()
+            #[cfg(not(target_arch = "wasm32"))]
             {
-                action = Some(CurvesRoiAction::Load);
-            }
-            if ui
-                .button("Save")
-                .on_hover_text("Save ROIs to a .ini file")
-                .clicked()
-            {
-                action = Some(CurvesRoiAction::Save);
+                ui.separator();
+                if ui
+                    .button("Load")
+                    .on_hover_text("Load ROIs from a .ini file")
+                    .clicked()
+                {
+                    action = Some(CurvesRoiAction::Load);
+                }
+                if ui
+                    .button("Save")
+                    .on_hover_text("Save ROIs to a .ini file")
+                    .clicked()
+                {
+                    action = Some(CurvesRoiAction::Save);
+                }
             }
         });
         action

@@ -33,7 +33,9 @@ use crate::widget::scene_param_tree::{
     GroupPropertiesState, scene_group_properties, scene_param_tree, scene_settings,
 };
 use crate::widget::scene_position_info::ScenePositionInfo;
-use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::widget::scene_video::VIDEO_FRAMES;
+use crate::widget::scene_video::{VideoFormat, VideoRecorder};
 use crate::widget::scene_widget::{interactive_mode_buttons_with, viewpoint_menu};
 
 /// Default width (points) of the properties side column.
@@ -292,6 +294,7 @@ impl SceneWindow {
 
     /// Ask for a file name and format, then record the video at the scene's
     /// current size (silx `VideoAction._triggered`). `Ok(false)` when cancelled.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn record_video_dialog(&mut self) -> Result<bool, SaveError> {
         let dialog = rfd::FileDialog::new()
             .set_title("Save video as...")
@@ -311,6 +314,7 @@ impl SceneWindow {
 
     /// Ask for a file name and format, then save a snapshot of the scene at its
     /// current size (silx `SaveAction`). `Ok(false)` when cancelled.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_snapshot_dialog(&mut self, render_state: &RenderState) -> Result<bool, SaveError> {
         let dialog = rfd::FileDialog::new()
             .set_title("Save snapshot as")
@@ -389,6 +393,7 @@ impl SceneWindow {
                 {
                     log_failure("copy", self.copy_snapshot(render_state, self.scene_size_px));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if ui
                     .button("Save...")
                     .on_hover_text("Save a snapshot of the 3D scene")
@@ -396,6 +401,7 @@ impl SceneWindow {
                 {
                     log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if ui
                     .button("Record video..")
                     .on_hover_text("Record a video of a 360 degrees rotation of the 3D scene.")
@@ -419,6 +425,7 @@ impl SceneWindow {
                 self.print_snapshot(render_state, &printer, self.scene_size_px)
                     .map(|_| ()),
             ),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(PrintDialogAction::SaveToFile) => {
                 log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
             }
@@ -489,6 +496,7 @@ impl SceneWindow {
         // `SceneWindow` also adds the output toolbar's Save and Print actions
         // (`addActions(toolbar.actions())`), with the same widget shortcut context.
         if response.contains_pointer() {
+            #[cfg(not(target_arch = "wasm32"))]
             if ui.input(|i| command_key_pressed(&i.events, egui::Key::S)) {
                 log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
             }
@@ -561,6 +569,7 @@ fn video_progress_bar(ui: &mut Ui, value: usize, maximum: usize) -> Response {
 /// Whether `events` hold the platform Copy shortcut (silx `CopyAction`'s
 /// `QKeySequence.Copy`): egui turns Ctrl/Cmd+C into [`egui::Event::Copy`], and
 /// a backend that does not still delivers the key press.
+#[cfg(not(target_arch = "wasm32"))]
 fn copy_shortcut_pressed(events: &[egui::Event]) -> bool {
     events.iter().any(|e| matches!(e, egui::Event::Copy))
         || command_key_pressed(events, egui::Key::C)

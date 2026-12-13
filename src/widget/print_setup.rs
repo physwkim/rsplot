@@ -617,6 +617,7 @@ fn output_path(text: &str, home: &Path) -> PathBuf {
 /// `getSaveFileName` the name as typed (qprintdialog_unix.cpp:1219), which
 /// looks a relative one up from the current directory, and stays there for a
 /// folder that does not exist.
+#[cfg(not(target_arch = "wasm32"))]
 fn browse_start(text: &str, cwd: &Path) -> (PathBuf, Option<String>) {
     let path = cwd.join(text);
     if path.is_dir() {
@@ -1177,6 +1178,7 @@ impl PrintSetup {
             let field = form::line_edit_with(ui, id, &mut self.output, spec);
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             field.labelled_by(caption);
+            #[cfg(not(target_arch = "wasm32"))]
             if ui.button("...").clicked() {
                 self.browse();
             }
@@ -1186,6 +1188,7 @@ impl PrintSetup {
     }
 
     /// The "..." button's "Print To File ..." file dialog.
+    #[cfg(not(target_arch = "wasm32"))]
     fn browse(&mut self) {
         let cwd = std::env::current_dir().unwrap_or_default();
         let (dir, name) = browse_start(&self.output, &cwd);

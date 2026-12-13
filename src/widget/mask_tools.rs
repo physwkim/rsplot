@@ -1217,6 +1217,7 @@ impl MaskMessage {
 /// silx `_saveMask`'s removal of an existing file before a save, and the
 /// Critical box it raises instead of saving when the removal fails
 /// (MaskToolsWidget.py:759-773, ScatterMaskToolsWidget.py:494-508).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn remove_existing(path: &std::path::Path) -> Result<(), MaskMessage> {
     if !path.exists() {
         return Ok(());
@@ -1260,7 +1261,9 @@ pub(crate) fn show_mask_message(ctx: &egui::Context, message: &mut Option<MaskMe
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MaskAction {
+    #[cfg(not(target_arch = "wasm32"))]
     Load,
+    #[cfg(not(target_arch = "wasm32"))]
     Save,
     Undo,
     Redo,
@@ -1286,20 +1289,24 @@ pub(crate) fn mask_action_row(
                 out.set(Some(action));
             }
         };
-        button(
-            ui,
-            "document-open",
-            true,
-            "Load mask from file",
-            MaskAction::Load,
-        );
-        button(
-            ui,
-            "document-save",
-            true,
-            "Save mask to file",
-            MaskAction::Save,
-        );
+        // The file dialogs behind Load and Save do not exist on wasm32.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            button(
+                ui,
+                "document-open",
+                true,
+                "Load mask from file",
+                MaskAction::Load,
+            );
+            button(
+                ui,
+                "document-save",
+                true,
+                "Save mask to file",
+                MaskAction::Save,
+            );
+        }
         ui.add_space(FRAMED_GROUP_GAP);
         // silx `undoAction` / `redoAction`: the SP_ArrowBack / SP_ArrowForward
         // standard icons, enabled by `sigUndoable` / `sigRedoable`.
@@ -1917,7 +1924,9 @@ impl MaskToolsWidget {
             self.can_redo(),
             self.multiple_masks == MultipleMasks::Exclusive,
         ) {
+            #[cfg(not(target_arch = "wasm32"))]
             Some(MaskAction::Load) => self.load_mask_dialog(),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(MaskAction::Save) => self.save_mask_dialog(),
             Some(MaskAction::Undo) => {
                 self.undo();
@@ -3095,6 +3104,7 @@ impl MaskToolsWidget {
         self.load_h5(path)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn mask_dialog(&self, filters: &[MaskFilter]) -> rfd::FileDialog {
         filters.iter().fold(
             rfd::FileDialog::new().set_directory(self.mask_file_directory()),
@@ -3104,6 +3114,7 @@ impl MaskToolsWidget {
 
     /// Remember the directory of a path the user just picked (silx
     /// `_saveMask` / `_loadMask` update `maskFileDir`).
+    #[cfg(not(target_arch = "wasm32"))]
     fn remember_dir(&mut self, path: &std::path::Path) {
         if let Some(dir) = path.parent() {
             self.mask_file_dir = Some(dir.to_path_buf());
@@ -3112,6 +3123,7 @@ impl MaskToolsWidget {
 
     /// Open the native Save dialog (silx `MaskToolsWidget._saveMask`) and
     /// save to the chosen path with [`save_mask_file`](Self::save_mask_file).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_mask_dialog(&mut self) {
         if let Some(path) = self.mask_dialog(&mask_save_filters()).save_file() {
             self.save_mask_file(path);
@@ -3122,6 +3134,7 @@ impl MaskToolsWidget {
     /// [`save_name`], replace an existing file unless HDF5 appends to it,
     /// write the mask in that filter's format (HDF5 defers to the "Select a
     /// 2D dataset" modal) and raise the Critical box for a failure.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_mask_file(&mut self, chosen: std::path::PathBuf) {
         let (path, kind) = save_name(chosen, &mask_save_filters());
         if !HDF5_EXTENSIONS.contains(&kind)
@@ -3153,6 +3166,7 @@ impl MaskToolsWidget {
 
     /// Open the native Load dialog (silx `MaskToolsWidget._loadMask`) and
     /// load the chosen file with [`load_mask_file`](Self::load_mask_file).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_mask_dialog(&mut self) {
         if let Some(path) = self.mask_dialog(&mask_load_filters()).pick_file() {
             self.load_mask_file(path);
@@ -3163,6 +3177,7 @@ impl MaskToolsWidget {
     /// extension (HDF5 through the "Select a 2D dataset" modal), cropping or
     /// padding it to the image, and raise the Warning box for a resize or the
     /// Critical box for a failure, an unsupported extension included.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn load_mask_file(&mut self, path: std::path::PathBuf) {
         self.remember_dir(&path);
         let loaded = match resolve_mask_load_format(&path) {
@@ -3180,6 +3195,7 @@ impl MaskToolsWidget {
 }
 
 /// A file-dialog filter: its caption and the extensions it lists.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type MaskFilter = (&'static str, Vec<&'static str>);
 
 /// silx `_saveMask`'s file name and save kind for the name `chosen` in a Save
@@ -3188,6 +3204,7 @@ pub(crate) type MaskFilter = (&'static str, Vec<&'static str>);
 /// the filter picked); its first extension is appended unless the name ends
 /// with one of its own, in any case (MaskToolsWidget.py:740-757,
 /// ScatterMaskToolsWidget.py:486-491).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_name(
     chosen: std::path::PathBuf,
     filters: &[MaskFilter],
@@ -3208,9 +3225,11 @@ pub(crate) fn save_name(
 }
 
 /// silx `_HDF5_EXT_STR` / `NEXUS_HDF5_EXT`.
+#[cfg(not(target_arch = "wasm32"))]
 const HDF5_EXTENSIONS: [&str; 6] = ["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
 
 /// The Save dialog filters, in silx `_saveMask` order.
+#[cfg(not(target_arch = "wasm32"))]
 fn mask_save_filters() -> Vec<MaskFilter> {
     vec![
         ("EDF", vec!["edf"]),
@@ -3222,6 +3241,7 @@ fn mask_save_filters() -> Vec<MaskFilter> {
 }
 
 /// The Load dialog filters, in silx `_loadMask` order.
+#[cfg(not(target_arch = "wasm32"))]
 fn mask_load_filters() -> Vec<MaskFilter> {
     let named = vec![
         ("EDF files", vec!["edf"]),
@@ -3241,6 +3261,7 @@ fn mask_load_filters() -> Vec<MaskFilter> {
 /// `MaskToolsWidget` set: NumPy `.npy`, ESRF `.edf`, `.tif`/`.tiff`, HDF5 (via
 /// the pure-Rust `rust-hdf5` crate), and Andy Hammersley fit2d `.msk` (binary).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
 enum MaskFileFormat {
     Npy,
     Edf,
@@ -3253,6 +3274,7 @@ enum MaskFileFormat {
 /// for an extension rsplot cannot handle. Single owner of the extension→format
 /// mapping shared by the save and load dialogs (silx dispatches the same way via
 /// `os.path.splitext(filename).lower()`).
+#[cfg(not(target_arch = "wasm32"))]
 fn mask_format_for_ext(ext: &str) -> Option<MaskFileFormat> {
     match ext.to_ascii_lowercase().as_str() {
         "npy" => Some(MaskFileFormat::Npy),
@@ -3268,6 +3290,7 @@ fn mask_format_for_ext(ext: &str) -> Option<MaskFileFormat> {
 /// Resolve the load format for `path` by extension; a missing or unsupported
 /// extension is rejected (a file's format cannot be guessed, faithful to silx
 /// `load` raising on an unknown extension).
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_mask_load_format(path: &std::path::Path) -> io::Result<MaskFileFormat> {
     let ext = path
         .extension()

@@ -1132,7 +1132,9 @@ enum ToolbarIcon {
     ZoomIn,
     ZoomOut,
     ZoomBack,
+    #[cfg(not(target_arch = "wasm32"))]
     Save,
+    #[cfg(not(target_arch = "wasm32"))]
     Copy,
     Print,
     AutoscaleX,
@@ -1183,7 +1185,9 @@ impl ToolbarIcon {
             Self::ZoomIn => "Zoom in the plot",
             Self::ZoomOut => "Zoom out the plot",
             Self::ZoomBack => "Zoom back the plot",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Save => "Save curve/image/plot snapshot dialog",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Copy => "Copy a snapshot of the plot into the clipboard",
             Self::Print => "Open print dialog",
             Self::AutoscaleX => {
@@ -1221,7 +1225,9 @@ impl ToolbarIcon {
             Self::ZoomIn => "zoom-in",
             Self::ZoomOut => "zoom-out",
             Self::ZoomBack => "zoom-back",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Save => "document-save",
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Copy => "edit-copy",
             Self::Print => "document-print",
             Self::AutoscaleX => "plot-xauto",
@@ -4400,9 +4406,12 @@ impl PlotWidget {
         if zoom_out {
             crate::widget::actions::control::zoom_out(self);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if save {
             let _ = self.save_dialog(self.snapshot_size());
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = save;
         if print {
             self.print_dialog.open_with_system_printers();
         }
@@ -9039,6 +9048,7 @@ impl PlotWidget {
                 crate::widget::print_dialog::PrintDialogAction::Print { printer } => {
                     let _ = self.print_graph_to(&printer, self.snapshot_size());
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 crate::widget::print_dialog::PrintDialogAction::SaveToFile => {
                     let _ = self.save_dialog(self.snapshot_size());
                 }
@@ -9483,6 +9493,7 @@ impl PlotWidget {
                     out.curve_style_changed = true;
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             ToolbarItem::Save => {
                 if toolbar_icon_button(ui, ToolbarIcon::Save, false, ToolbarIcon::Save.tooltip())
                     .clicked()
@@ -9493,6 +9504,9 @@ impl PlotWidget {
                     out.save = true;
                 }
             }
+            // No clipboard backend or file dialog on wasm32: the buttons are absent.
+            #[cfg(target_arch = "wasm32")]
+            ToolbarItem::Copy | ToolbarItem::Save => {}
             #[cfg(not(target_arch = "wasm32"))]
             ToolbarItem::Copy => {
                 if toolbar_icon_button(ui, ToolbarIcon::Copy, false, ToolbarIcon::Copy.tooltip())
@@ -11907,6 +11921,7 @@ impl PlotWidget {
     /// `Ok(false)` when the dialog was cancelled or the chosen path was not a
     /// recognized target. The dialog is a native shim; the save logic it calls is
     /// covered by unit tests.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_dialog(&self, size: (u32, u32)) -> Result<bool, SaveError> {
         let mut dialog = rfd::FileDialog::new();
         for (name, exts) in self.save_dialog_filters() {
@@ -11945,6 +11960,7 @@ impl PlotWidget {
     /// write the current ROIs to the chosen path via [`Self::save_rois_to_path`].
     /// Returns `Ok(true)` when a file was written, `Ok(false)` on cancel. The
     /// dialog is a native shim; the save logic it calls is unit-tested.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_rois_dialog(&self) -> std::io::Result<bool> {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("rsplot ROIs", &["rois", "txt"])
@@ -11960,6 +11976,7 @@ impl PlotWidget {
     /// replace the current ROIs with those from the chosen path via
     /// [`Self::load_rois_from_path`]. Returns `Ok(true)` when a file was loaded,
     /// `Ok(false)` on cancel. The dialog is a native shim.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_rois_dialog(&mut self) -> std::io::Result<bool> {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("rsplot ROIs", &["rois", "txt"])
@@ -12945,6 +12962,7 @@ impl Plot1D {
                 self.curves_roi.select(None);
             }
             A::Reset => self.reset_curves_rois(),
+            #[cfg(not(target_arch = "wasm32"))]
             A::Load => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("INI File", &["ini"])
@@ -12953,6 +12971,7 @@ impl Plot1D {
                     let _ = self.load_curves_rois(&path);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             A::Save => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("INI File", &["ini"])
