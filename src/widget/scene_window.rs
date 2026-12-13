@@ -24,6 +24,7 @@ use egui_wgpu::RenderState;
 use crate::core::scene3d::interaction::window_to_ndc;
 use crate::render::gpu_scene3d::Scene3dId;
 use crate::render::save::{SaveError, encode_png};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::widget::actions::io::rgba_to_clipboard_image;
 use crate::widget::print_dialog::{PrintDialog, PrintDialogAction};
 use crate::widget::scalar_field_properties::ScalarFieldProperties;
@@ -181,7 +182,8 @@ impl SceneWindow {
     }
 
     /// Put a `size_px` snapshot of the scene on the system clipboard (silx
-    /// `CopyAction`).
+    /// `CopyAction`). Absent on wasm32, which has no clipboard backend.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn copy_snapshot(
         &mut self,
         render_state: &RenderState,
@@ -379,6 +381,7 @@ impl SceneWindow {
                 ui.separator();
                 // silx `OutputToolBar`: copy, save, video, print the `grabGL` snapshot.
                 // Failures are only logged, like silx's `_logger.error`.
+                #[cfg(not(target_arch = "wasm32"))]
                 if ui
                     .button("Copy")
                     .on_hover_text("Copy a snapshot of the 3D scene to the clipboard")
@@ -479,6 +482,7 @@ impl SceneWindow {
 
         // Copy shortcut over the scene (silx `Plot3DWidget` adds `CopyAction`,
         // whose shortcut context is the widget).
+        #[cfg(not(target_arch = "wasm32"))]
         if response.contains_pointer() && ui.input(|i| copy_shortcut_pressed(&i.events)) {
             log_failure("copy", self.copy_snapshot(render_state, self.scene_size_px));
         }

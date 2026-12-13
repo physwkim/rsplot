@@ -68,6 +68,7 @@ fn save_snapshot_writes_png_and_jpeg_of_the_requested_size() {
 
 /// Copy needs a system clipboard, absent on a headless machine: the snapshot
 /// must still reach the clipboard call, so a failure may only be the clipboard's.
+#[cfg(not(target_arch = "wasm32"))]
 fn assert_copy_reached_the_clipboard(result: Result<impl Sized, SaveError>) {
     if let Err(e) = result {
         let msg = e.to_string();
@@ -75,6 +76,7 @@ fn assert_copy_reached_the_clipboard(result: Result<impl Sized, SaveError>) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn scene_copy_snapshot_reaches_the_clipboard_call() {
     let rs = crate::gpu::render_state();
@@ -82,6 +84,7 @@ fn scene_copy_snapshot_reaches_the_clipboard_call() {
     assert_copy_reached_the_clipboard(window.copy_snapshot(&rs, (32, 24)));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn plot_copy_to_clipboard_reaches_the_clipboard_call() {
     let (plot, _harness) = drawn_plot(66);

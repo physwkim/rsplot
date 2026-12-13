@@ -6,6 +6,7 @@
 //! — is pure and unit-tested; the native `rfd` file dialog and the GPU figure
 //! readback are thin untestable shims around it.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -1137,6 +1138,7 @@ pub fn decode_png_to_rgba(png_bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8
     Ok((info.width, info.height, buf))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Shape a tightly packed, row-major `width * height` RGBA8 buffer into an
 /// owned [`arboard::ImageData`] for the clipboard (silx `CopyAction` puts a
 /// figure bitmap on the clipboard via `QApplication.clipboard().setImage`).
@@ -1548,6 +1550,7 @@ mod tests {
         assert_eq!(curve_to_csv(&[], &[], "x", "y", None, None), "x,y\n");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn rgba_to_clipboard_image_shapes_a_valid_buffer() {
         // 2x1 image: two RGBA pixels (8 bytes).
@@ -1560,6 +1563,7 @@ mod tests {
         assert_eq!(image.bytes.as_ref(), rgba.as_slice());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn rgba_to_clipboard_image_rejects_wrong_length() {
         // 7 bytes for a 2x1 (needs 8) is rejected.

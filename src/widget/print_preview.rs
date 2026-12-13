@@ -593,11 +593,19 @@ struct TextMenu {
 /// `canInsertFromMimeData` (qwidgettextcontrol.cpp:2681-2691) for the plain
 /// text a page text takes: whether the clipboard holds some. A clipboard that
 /// cannot be asked is left to the paste itself.
+#[cfg(not(target_arch = "wasm32"))]
 fn system_clipboard_has_text() -> bool {
     match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
         Ok(text) => !text.is_empty(),
         Err(e) => !matches!(e, arboard::Error::ContentNotAvailable),
     }
+}
+
+/// wasm32 has no clipboard backend to ask: left to the paste itself, as for any
+/// clipboard that cannot be asked.
+#[cfg(target_arch = "wasm32")]
+fn system_clipboard_has_text() -> bool {
+    true
 }
 
 /// The `TextEdit` of the text being edited in the page `ui`.

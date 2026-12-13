@@ -4406,9 +4406,12 @@ impl PlotWidget {
         if print {
             self.print_dialog.open_with_system_printers();
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if copy {
             let _ = self.copy_to_clipboard(self.snapshot_size());
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = copy;
     }
 
     /// Render the widget in `ui`, handling interaction and plot item selection.
@@ -9490,6 +9493,7 @@ impl PlotWidget {
                     out.save = true;
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             ToolbarItem::Copy => {
                 if toolbar_icon_button(ui, ToolbarIcon::Copy, false, ToolbarIcon::Copy.tooltip())
                     .clicked()
@@ -12001,6 +12005,7 @@ impl PlotWidget {
     /// then placed on the clipboard. The GPU readback and the clipboard call are
     /// untested native shims; the PNG-decode and RGBA-shaping logic between them
     /// is unit-tested.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn copy_to_clipboard(&self, size: (u32, u32)) -> Result<bool, SaveError> {
         use crate::widget::actions::io::rgba_to_clipboard_image;
 

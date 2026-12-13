@@ -51,9 +51,6 @@ tiff = "0.11"
 rust-hdf5 = "0.8.5"
 # Native Save/load file dialog for the toolbar Save action (mirrors silx's QFileDialog).
 rfd = "0.17"
-# System clipboard for the toolbar Copy action (set_image with the wgpu readback RGBA).
-# Default features; the `image` crate it pulls is already in the tree via egui-winit.
-arboard = "3.6"
 # SIFT keypoint registration for CompareImages AUTO alignment (silx
 # `CompareImages` AUTO mode = `silx.image.sift` SiftPlan + MatchPlan +
 # matching_correction + LinearAlign). `lowe-sift` is a pure-Rust implementation
@@ -72,6 +69,12 @@ lowe-sift = { version = "0.2", default-features = false }
 # neither crate.
 tz-rs = "0.7.3"
 tzdb = "0.7.3"
+
+# System clipboard for the toolbar Copy action (set_image with the wgpu readback RGBA).
+# Default features; the `image` crate it pulls is already in the tree via egui-winit.
+# arboard has no wasm32 backend, so the Copy action is absent there.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+arboard = "3.6"
 
 # Only the example (an eframe app) needs a window + RenderState.
 [dev-dependencies]
