@@ -218,6 +218,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // is never NaN — matches the CPU color_at saturating cast and silx's
     // degenerate-range fallback.
     let coord = select(value, 0.0, is_nan_f32(value));
-    let rgb = textureSample(lut_tex, lut_samp, vec2<f32>(coord, 0.5)).rgb;
+    // An explicit level, because the NaN return above leaves this in non-uniform
+    // control flow, where WebGPU forbids textureSample's implicit derivatives.
+    // The LUT has one mip level and a nearest sampler, so level 0 is the texel
+    // textureSample read.
+    let rgb = textureSampleLevel(lut_tex, lut_samp, vec2<f32>(coord, 0.5), 0.0).rgb;
     return vec4<f32>(rgb, a);
 }
