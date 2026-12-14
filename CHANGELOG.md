@@ -11,6 +11,16 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-14
+
+### Fixed
+
+- **rsplot**: a scalar `ImageView` renders in Chrome. `image.wgsl` read the
+  colormap LUT with `textureSample` after the NaN early return, in
+  non-uniform control flow, which Chrome rejects (naga accepts it), so every
+  scalar image pipeline failed to compile in the browser. The LUT is now read
+  with `textureSampleLevel` at level 0; the output is unchanged.
+
 ## [0.8.1] - 2026-12-14
 
 ### Added
@@ -693,7 +703,8 @@ instead of Qt `.ui` XML.
 - rsplot is now the root of a three-crate workspace; `rsdm` reaches egui/wgpu
   through `rsplot::egui` to keep a single egui/wgpu in the tree.
 
-[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/physwkim/rsplot/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/physwkim/rsplot/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/physwkim/rsplot/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/physwkim/rsplot/compare/v0.7.0...v0.7.1
