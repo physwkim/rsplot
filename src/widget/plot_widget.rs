@@ -689,8 +689,8 @@ impl<'a> PlotView<'a> {
             ui.ctx().set_cursor_icon(shape.to_egui());
         }
 
-        // Chrome gutters depend only on which axes/colorbar/labels show, not on
-        // limits.
+        // Chrome gutters are silx's margins, grown where an axis' tick labels
+        // and title at the current limits would not fit side by side.
         let with_y2 = plot.has_right_axis();
         let axes_displayed = plot.axes_displayed();
         let chrome_request = chrome::ChromeRequest {
@@ -708,7 +708,9 @@ impl<'a> PlotView<'a> {
                 })
                 .collect(),
         };
-        let chrome_layout = chrome::layout(rect, &chrome_request);
+        let (chrome_layout, laid_text) = chrome::layout_clearing(rect, &chrome_request, |area| {
+            chrome::axis_text(ui.painter(), plot, area)
+        });
         let area = chrome_layout.data_area;
 
         // A resize (or any write that bypassed the setters) re-fits the stored
@@ -956,7 +958,15 @@ impl<'a> PlotView<'a> {
             let x_label = plot.displayed_x_label();
             let y_label = plot.displayed_y_label();
             let y2_label = plot.displayed_y2_label();
-            chrome::draw_labels(
+            // The limits may have moved since the layout measured the labels:
+            // the titles clear the labels as drawn, and the gutters catch up
+            // on the next frame.
+            let text = chrome::axis_text(painter, plot, area);
+            let gutters = chrome_layout.plot;
+            if laid_text.fits(gutters, area) && !text.fits(gutters, area) {
+                ui.ctx().request_repaint();
+            }
+            chrome::draw_labels_clearing(
                 painter,
                 chrome_layout.plot,
                 area,
@@ -968,6 +978,7 @@ impl<'a> PlotView<'a> {
                 },
                 with_y2,
                 &style,
+                &text,
             );
         }
 
@@ -3660,6 +3671,98 @@ mod tests {
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
             ..Default::default()
+        }
+    }
+
+    /// The ink of a painted text, rotated as it was painted.
+    fn ink_rect(t: &egui::epaint::TextShape) -> Rect {
+        let rot = egui::emath::Rot2::from_angle(t.angle);
+        let mut ink = Rect::NOTHING;
+        for row in &t.galley.rows {
+            for g in row.row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing()) {
+                let glyph = Rect::from_min_size(
+                    row.pos + g.pos.to_vec2() + g.uv_rect.offset,
+                    g.uv_rect.size,
+                );
+                for corner in [
+                    glyph.left_top(),
+                    glyph.right_top(),
+                    glyph.left_bottom(),
+                    glyph.right_bottom(),
+                ] {
+                    ink.extend_with(t.pos + rot * corner.to_vec2());
+                }
+            }
+        }
+        ink
+    }
+
+    /// Each axis title clears its tick labels and stays inside the plot,
+    /// linear or log, from 1 to 1e12 and negative, wherever silx's margin is
+    /// too narrow for both: the left and the right y axes and the x axis.
+    #[test]
+    fn axis_titles_clear_their_tick_labels_at_any_magnitude() {
+        use crate::core::transform::Scale;
+        let linear = [
+            (0.0, 1.0),
+            (0.0, 1e3),
+            (0.0, 1.2e6),
+            (0.0, 1e9),
+            (0.0, 1e12),
+            (-1e6, 1e6),
+            (-1e12, -1e9),
+            (-0.0002, 0.0001),
+        ];
+        let log = [(1.0, 1e12), (1e-6, 1.0)];
+        let cases = linear
+            .iter()
+            .map(|&r| (r, Scale::Linear))
+            .chain(log.iter().map(|&r| (r, Scale::Log10)));
+        let titles = ["Energy (eV)", "Counts", "Derivative"];
+        for screen in [
+            egui::vec2(615.0, 470.0),
+            egui::vec2(400.0, 300.0),
+            egui::vec2(615.0, 200.0),
+        ] {
+            for ((lo, hi), scale) in cases.clone() {
+                let ctx = egui::Context::default();
+                let mut plot = Plot::new(0);
+                plot.limits = (lo, hi, lo, hi);
+                plot.y2 = (lo, 3.0 * hi);
+                plot.set_right_axis(true);
+                plot.set_x_scale(scale);
+                plot.set_y_scale(scale);
+                plot.x_label = Some(titles[0].into());
+                plot.y_label = Some(titles[1].into());
+                plot.y2_label = Some(titles[2].into());
+                // The bundled font registers on the first pass.
+                run_frame(&ctx, &mut plot, screen_input(screen));
+                let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+                let texts = chrome::painted_texts(&ctx);
+                let screen_rect = Rect::from_min_size(Pos2::ZERO, screen);
+                let ink = |text: &str| {
+                    let t = texts.iter().find(|t| t.galley.text() == text);
+                    ink_rect(t.unwrap_or_else(|| panic!("{text} drawn")))
+                };
+                let labels: Vec<Rect> = texts
+                    .iter()
+                    .filter(|t| !titles.contains(&t.galley.text()))
+                    .map(ink_rect)
+                    .collect();
+                let side = |title: &str, beside: &dyn Fn(&Rect) -> bool| {
+                    let at = ink(title);
+                    let case = format!("{title} at {screen:?}, {lo}..{hi} {scale:?}");
+                    assert!(screen_rect.contains_rect(at), "{case}: {at:?} outside");
+                    let mine: Vec<&Rect> = labels.iter().filter(|r| beside(r)).collect();
+                    assert!(!mine.is_empty(), "{case}: no tick labels");
+                    for l in mine {
+                        assert!(!at.intersects(*l), "{case}: {at:?} over {l:?}");
+                    }
+                };
+                side(titles[0], &|r| r.top() > area.bottom());
+                side(titles[1], &|r| r.right() < area.left());
+                side(titles[2], &|r| r.left() > area.right());
+            }
         }
     }
 

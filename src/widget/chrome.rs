@@ -12,7 +12,7 @@ use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, dots_per_inch, points_to_px};
 use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
-use crate::core::plot::{BackendLook, GraphCursor};
+use crate::core::plot::{BackendLook, GraphCursor, Plot};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
     ArcGeometry, HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius,
@@ -130,12 +130,97 @@ pub struct ChromeRequest {
     pub extra: Vec<ExtraAxisChrome>,
 }
 
+/// Clear room between an axis' tick labels and its title, logical px.
+const TITLE_GAP: f32 = 4.0;
+
+/// How far one axis' text reaches out from the data area, logical px: its
+/// tick labels as drawn, from the data area's edge to their far edge, and its
+/// title's thickness across the axis (`0` without one).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AxisReach {
+    pub ticks: f32,
+    pub title: f32,
+}
+
+impl AxisReach {
+    /// The gutter the labels and the title take side by side; without a
+    /// title the gutter is silx's, the labels running out of it as in silx.
+    pub fn room(self) -> f32 {
+        if self.title > 0.0 {
+            self.ticks + TITLE_GAP + self.title
+        } else {
+            0.0
+        }
+    }
+}
+
+/// The [`AxisReach`] of the x axis below the data area, the y axis left of it
+/// and the y2 axis right of it (zero when not drawn).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AxisText {
+    pub bottom: AxisReach,
+    pub left: AxisReach,
+    pub right: AxisReach,
+}
+
+impl AxisText {
+    /// Whether the gutters around `area` in `plot` hold this text.
+    pub fn fits(&self, plot: Rect, area: Rect) -> bool {
+        self.bottom.room().ceil() <= plot.bottom() - area.bottom()
+            && self.left.room().ceil() <= area.left() - plot.left()
+            && self.right.room().ceil() <= plot.right() - area.right()
+    }
+}
+
 /// Size the data area by the margins (silx `GLPlotFrame.margins`) and place the
 /// interactive colorbar column and the extra axes. The colorbar column is taken
 /// from the right of `full` before the margins apply, as silx's `ColorBarWidget`
 /// sits outside the plot widget.
 pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
-    let plot = if req.colorbar {
+    let plot = plot_rect(full, req);
+    let margins = if req.axes_hidden {
+        Margins::ZERO
+    } else {
+        req.margins
+    };
+    place(full, plot, margins.data_area(plot), req)
+}
+
+/// [`layout`] with each gutter grown past silx's margin where the axis' tick
+/// labels and title, as `measure` finds them for a data area, do not fit side
+/// by side (silx keeps its margins and draws the title over wide labels). The
+/// bottom gutter is sized first: the x labels' height does not depend on the
+/// area's width, the y labels depend on its height. Returns the text the
+/// gutters were sized for.
+pub fn layout_clearing(
+    full: Rect,
+    req: &ChromeRequest,
+    measure: impl Fn(Rect) -> AxisText,
+) -> (ChromeLayout, AxisText) {
+    let silx = layout(full, req);
+    if req.axes_hidden {
+        return (silx, AxisText::default());
+    }
+    let (plot, silx_area) = (silx.plot, silx.data_area);
+    let mut area = silx_area;
+    let bottom = measure(area).bottom;
+    area.max.y = area.max.y.min(plot.bottom() - bottom.room().ceil());
+    if area.height() < 1.0 {
+        area.max.y = silx_area.max.y;
+    }
+    let sides = measure(area);
+    area.min.x = area.min.x.max(plot.left() + sides.left.room().ceil());
+    area.max.x = area.max.x.min(plot.right() - sides.right.room().ceil());
+    if area.width() < 1.0 {
+        (area.min.x, area.max.x) = (silx_area.min.x, silx_area.max.x);
+    }
+    let text = AxisText { bottom, ..sides };
+    (place(full, plot, area, req), text)
+}
+
+/// The rect the margins apply to: `full` less the interactive colorbar column.
+fn plot_rect(full: Rect, req: &ChromeRequest) -> Rect {
+    if req.colorbar {
         Rect::from_min_max(
             full.min,
             pos2(
@@ -145,13 +230,11 @@ pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
         )
     } else {
         full
-    };
-    let margins = if req.axes_hidden {
-        Margins::ZERO
-    } else {
-        req.margins
-    };
-    let data_area = margins.data_area(plot);
+    }
+}
+
+/// The colorbar column and the extra axes around `data_area`.
+fn place(full: Rect, plot: Rect, data_area: Rect, req: &ChromeRequest) -> ChromeLayout {
     let colorbar = req.colorbar.then(|| {
         Rect::from_min_max(
             pos2(plot.right(), data_area.top()),
@@ -499,6 +582,135 @@ fn minor_ticks(axis: &Axis) -> Vec<f64> {
     }
 }
 
+/// The labels of `ticks` an axis draws, each at `at(value)` px along it with
+/// its galley: [`LabelCull`] leaves out one that would crowd the last kept,
+/// by the galley's extent along the axis (`horizontal`: its width).
+fn kept_labels(
+    painter: &Painter,
+    ticks: &[(f64, String)],
+    font: &FontId,
+    color: Color32,
+    horizontal: bool,
+    at: impl Fn(f64) -> f32,
+) -> Vec<(f32, std::sync::Arc<egui::Galley>)> {
+    let mut cull = LabelCull::default();
+    let mut kept = Vec::new();
+    for (v, label) in ticks {
+        let p = at(*v);
+        let galley = painter.layout_no_wrap(label.clone(), font.clone(), color);
+        let size = galley.size();
+        let half = 0.5 * if horizontal { size.x } else { size.y };
+        if cull.admit(p - half, p + half) {
+            kept.push((p, galley));
+        }
+    }
+    kept
+}
+
+/// The width and height in device pixels of the [`TextImage`] of `galley`,
+/// remembered per text in the context: rasterising a label takes a tenth of a
+/// millisecond, and the layout measures the same labels every frame. The
+/// sizes are dropped when they outgrow a few hundred texts.
+fn image_size(painter: &Painter, galley: &egui::Galley, raster: Raster) -> Option<Vec2> {
+    use std::collections::HashMap;
+    type Sizes = HashMap<(String, bool, u32, u32), Option<Vec2>>;
+    let ctx = painter.ctx();
+    let em = galley
+        .job
+        .sections
+        .first()
+        .map_or(0.0, |s| s.format.font_id.size);
+    let key = (
+        galley.text().to_owned(),
+        raster == Raster::Math,
+        (em * ctx.pixels_per_point()).to_bits(),
+        dots_per_inch(ctx).to_bits(),
+    );
+    let id = egui::Id::unique("rsplot-text-image-sizes");
+    let known = ctx.data_mut(|d| d.get_temp_mut_or_default::<Sizes>(id).get(&key).copied());
+    if let Some(size) = known {
+        return size;
+    }
+    let size = TextImage::of(painter, galley, raster).map(|i| vec2(i.width, i.height));
+    ctx.data_mut(|d| {
+        let sizes = d.get_temp_mut_or_default::<Sizes>(id);
+        if sizes.len() >= 512 {
+            sizes.clear();
+        }
+        sizes.insert(key, size);
+    });
+    size
+}
+
+/// The [`AxisText`] of `plot` drawn with the data area `area`: the tick
+/// labels [`draw_axes_with_x_tick_mode`] and [`draw_y2_ticks`] keep there, as
+/// far as their [`TextImage`] quads reach, and the thickness of the x, y and
+/// y2 titles [`draw_labels_clearing`] draws.
+pub fn axis_text(painter: &Painter, plot: &Plot, area: Rect) -> AxisText {
+    let ctx = painter.ctx();
+    let (ppp, dpi) = (ctx.pixels_per_point(), dots_per_inch(ctx));
+    let font = plot_font::text_font(ctx);
+    let t = plot.transform_fitted(area);
+    let (xticks, yticks) = axis_tick_lists(
+        &t,
+        plot.x_max_ticks,
+        plot.y_max_ticks,
+        plot.x_tick_mode(),
+        plot.x_time_zone(),
+        plot.x_time_offset(),
+        ctx,
+    );
+    let color = Color32::WHITE;
+    let widest = |ticks: &[(f64, String)], t: &Transform| {
+        kept_labels(painter, ticks, &font, color, false, |v| tick_y(t, v, ppp))
+            .iter()
+            .filter_map(|(_, g)| image_size(painter, g, Raster::Math))
+            .fold(0.0f32, |w, s| w.max(s.x))
+    };
+    let tallest = kept_labels(painter, &xticks, &font, color, true, |v| tick_x(&t, v, ppp))
+        .iter()
+        .filter_map(|(_, g)| image_size(painter, g, Raster::Math))
+        .fold(0.0f32, |h, s| h.max(s.y));
+    let title = |label: Option<String>| {
+        let galley = painter.layout_no_wrap(label.unwrap_or_default(), font.clone(), color);
+        image_size(painter, &galley, Raster::Plain).map_or(0.0, |s| s.y / ppp)
+    };
+    // A quad's extent out from the frame, its tick and its image: gl_text
+    // truncates the anchor to a device pixel, which moves a left label up to
+    // one device pixel further out, past the frame's own pixel.
+    let reach = |device_px: f32, outward: f32| {
+        if device_px > 0.0 {
+            TICK_LENGTH + (device_px + outward) / ppp
+        } else {
+            0.0
+        }
+    };
+    let mut text = AxisText {
+        bottom: AxisReach {
+            ticks: reach(tallest, 0.0),
+            title: title(plot.displayed_x_label()),
+        },
+        left: AxisReach {
+            ticks: reach(widest(&yticks, &t), 2.0),
+            title: title(plot.displayed_y_label()),
+        },
+        right: AxisReach::default(),
+    };
+    if plot.has_right_axis() {
+        let t2 = plot.transform_y2_fitted(area);
+        let y2ticks = axis_ticks(
+            &t2.y,
+            y_tick_count(plot.y_max_ticks, area.height(), ppp, dpi),
+            axis_length_in(area.height(), ppp, dpi),
+        );
+        text.right = AxisReach {
+            ticks: reach(widest(&y2ticks, &t2), 0.0),
+            title: title(plot.displayed_y2_label()),
+        };
+    }
+    text
+}
+
 /// Draw the frame, ticks, and tick labels around the data area. The grid is
 /// drawn separately by [`draw_grid_with_x_tick_mode`], which the caller paints
 /// under the plot items (silx draws it in the frame layer, below the items).
@@ -780,10 +992,8 @@ pub fn draw_axes_with_x_tick_mode(
     );
 
     // X ticks + labels below the bottom edge.
-    let mut x_cull = LabelCull::default();
-    for (xv, label) in &xticks {
-        let px = tick_x(t, *xv, ppp);
-        let mark_x = vline_pos(px, ppp);
+    for (xv, _) in &xticks {
+        let mark_x = vline_pos(tick_x(t, *xv, ppp), ppp);
         painter.line_segment(
             [
                 pos2(mark_x, area.bottom() + axis.width),
@@ -791,18 +1001,18 @@ pub fn draw_axes_with_x_tick_mode(
             ],
             axis,
         );
-        let galley = painter.layout_no_wrap(label.clone(), font.clone(), style.text);
-        let half_w = galley.size().x * 0.5;
-        if x_cull.admit(px - half_w, px + half_w) {
-            gl_text(
-                painter,
-                galley,
-                pos2(px, area.bottom() + tick_len),
-                (HAlign::Center, VAlign::Top),
-                Raster::Math,
-                style.text,
-            );
-        }
+    }
+    for (px, galley) in kept_labels(painter, &xticks, &font, style.text, true, |v| {
+        tick_x(t, v, ppp)
+    }) {
+        gl_text(
+            painter,
+            galley,
+            pos2(px, area.bottom() + tick_len),
+            (HAlign::Center, VAlign::Top),
+            Raster::Math,
+            style.text,
+        );
     }
     // Unlabeled (log sub-)ticks are half length.
     for xv in minor_ticks(&t.x) {
@@ -826,10 +1036,8 @@ pub fn draw_axes_with_x_tick_mode(
         );
     }
     // Y ticks + labels left of the left edge.
-    let mut y_cull = LabelCull::default();
-    for (yv, label) in &yticks {
-        let py = tick_y(t, *yv, ppp);
-        let mark_y = hline_pos(py, ppp);
+    for (yv, _) in &yticks {
+        let mark_y = hline_pos(tick_y(t, *yv, ppp), ppp);
         painter.line_segment(
             [
                 pos2(area.left() - axis.width, mark_y),
@@ -837,18 +1045,18 @@ pub fn draw_axes_with_x_tick_mode(
             ],
             axis,
         );
-        let galley = painter.layout_no_wrap(label.clone(), font.clone(), style.text);
-        let size = galley.size();
-        if y_cull.admit(py - size.y * 0.5, py + size.y * 0.5) {
-            gl_text(
-                painter,
-                galley,
-                pos2(area.left() - axis.width - tick_len, py),
-                (HAlign::Right, VAlign::Center),
-                Raster::Math,
-                style.text,
-            );
-        }
+    }
+    for (py, galley) in kept_labels(painter, &yticks, &font, style.text, false, |v| {
+        tick_y(t, v, ppp)
+    }) {
+        gl_text(
+            painter,
+            galley,
+            pos2(area.left() - axis.width - tick_len, py),
+            (HAlign::Right, VAlign::Center),
+            Raster::Math,
+            style.text,
+        );
     }
 }
 
@@ -874,14 +1082,13 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
             axis,
         );
     }
-    let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(
+    let ticks = axis_ticks(
         &t.y,
         y_tick_count(y_max_ticks, area.height(), ppp, dpi),
         axis_length_in(area.height(), ppp, dpi),
-    ) {
-        let py = tick_y(t, yv, ppp);
-        let mark_y = hline_pos(py, ppp);
+    );
+    for (yv, _) in &ticks {
+        let mark_y = hline_pos(tick_y(t, *yv, ppp), ppp);
         painter.line_segment(
             [
                 pos2(area.right() + axis.width, mark_y),
@@ -889,18 +1096,18 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
             ],
             axis,
         );
-        let galley = painter.layout_no_wrap(label, font.clone(), style.text);
-        let half_h = galley.size().y * 0.5;
-        if cull.admit(py - half_h, py + half_h) {
-            gl_text(
-                painter,
-                galley,
-                pos2(area.right() + tick_len, py),
-                (HAlign::Left, VAlign::Center),
-                Raster::Math,
-                style.text,
-            );
-        }
+    }
+    for (py, galley) in kept_labels(painter, &ticks, &font, style.text, false, |v| {
+        tick_y(t, v, ppp)
+    }) {
+        gl_text(
+            painter,
+            galley,
+            pos2(area.right() + tick_len, py),
+            (HAlign::Left, VAlign::Center),
+            Raster::Math,
+            style.text,
+        );
     }
 }
 
@@ -1037,6 +1244,77 @@ pub fn draw_labels(
     with_y2: bool,
     style: &Style,
 ) {
+    let silx = TitleAnchors::silx(painter.ctx().pixels_per_point(), full, area);
+    draw_titles(painter, full, area, labels, with_y2, style, silx);
+}
+
+/// [`draw_labels`] with each axis title clear of the tick labels `text`
+/// measured: at silx's place unless that comes within [`TITLE_GAP`] of them,
+/// else just past them, and inside `full` when the gutter holds both.
+pub fn draw_labels_clearing(
+    painter: &Painter,
+    full: Rect,
+    area: Rect,
+    labels: &Labels,
+    with_y2: bool,
+    style: &Style,
+    text: &AxisText,
+) {
+    let silx = TitleAnchors::silx(painter.ctx().pixels_per_point(), full, area);
+    let clear = TitleAnchors {
+        x: area.bottom() + text.bottom.ticks + TITLE_GAP,
+        y: area.left() - text.left.ticks - TITLE_GAP,
+        y2: area.right() + text.right.ticks + TITLE_GAP,
+    };
+    let anchors = TitleAnchors {
+        x: silx
+            .x
+            .clamp(clear.x, (full.bottom() - text.bottom.title).max(clear.x)),
+        y: silx
+            .y
+            .clamp((full.left() + text.left.title).min(clear.y), clear.y),
+        y2: silx
+            .y2
+            .clamp(clear.y2, (full.right() - text.right.title).max(clear.y2)),
+    };
+    draw_titles(painter, full, area, labels, with_y2, style, anchors);
+}
+
+/// Where the axis titles go: the x title's top, the y title's right edge and
+/// the y2 title's left edge.
+#[derive(Clone, Copy)]
+struct TitleAnchors {
+    x: f32,
+    y: f32,
+    y2: f32,
+}
+
+impl TitleAnchors {
+    /// silx `_updateTitleOffset`: the X label hangs `bottom // 2` below the
+    /// axis, the Y label's edge sits `3 * left // 4` left of it and the y2
+    /// label's `3 * right // 4` right of it.
+    fn silx(ppp: f32, full: Rect, area: Rect) -> Self {
+        let x_label_offset = ((full.bottom() - area.bottom()) as i32).div_euclid(2) as f32;
+        // The left axis runs half a device pixel outside the data area.
+        let y_axis_x = area.left() - 0.5 / ppp;
+        Self {
+            x: area.bottom() + x_label_offset,
+            y: y_axis_x + (-3 * (area.left() - full.left()) as i32).div_euclid(4) as f32,
+            y2: area.right() + (3 * (full.right() - area.right()) as i32).div_euclid(4) as f32,
+        }
+    }
+}
+
+/// The graph title above the data area and the axis titles at `anchors`.
+fn draw_titles(
+    painter: &Painter,
+    full: Rect,
+    area: Rect,
+    labels: &Labels,
+    with_y2: bool,
+    style: &Style,
+    anchors: TitleAnchors,
+) {
     let title_font = plot_font::text_font(painter.ctx());
     let label_font = plot_font::text_font(painter.ctx());
 
@@ -1056,20 +1334,17 @@ pub fn draw_labels(
             style.text,
         );
     }
-    // silx `_updateTitleOffset`: the X label hangs `bottom // 2` below the axis,
-    // the Y label's edge sits `3 * left // 4` left of it and the y2 label's
-    // `3 * right // 4` right of it.
-    let x_label_offset = ((full.bottom() - area.bottom()) as i32).div_euclid(2) as f32;
-    // The left axis runs half a device pixel outside the data area.
-    let y_axis_x = area.left() - 0.5 / painter.ctx().pixels_per_point();
-    let y_label_x = y_axis_x + (-3 * (area.left() - full.left()) as i32).div_euclid(4) as f32;
-    let y2_label_x = area.right() + (3 * (full.right() - area.right()) as i32).div_euclid(4) as f32;
+    let TitleAnchors {
+        x: x_label_y,
+        y: y_label_x,
+        y2: y2_label_x,
+    } = anchors;
     if let Some(t) = labels.x {
         let galley = elided_singleline(painter, t, label_font.clone(), style.text, h_max);
         gl_text(
             painter,
             galley,
-            pos2(area.center().x, area.bottom() + x_label_offset),
+            pos2(area.center().x, x_label_y),
             (HAlign::Center, VAlign::Top),
             Raster::Plain,
             style.text,
