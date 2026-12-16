@@ -189,10 +189,8 @@ pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
 
 /// [`layout`] with each gutter grown past silx's margin where the axis' tick
 /// labels and title, as `measure` finds them for a data area, do not fit side
-/// by side (silx keeps its margins and draws the title over wide labels). The
-/// bottom gutter is sized first: the x labels' height does not depend on the
-/// area's width, the y labels depend on its height. Returns the text the
-/// gutters were sized for.
+/// by side (silx keeps its margins and draws the title over wide labels).
+/// Returns the text `measure` finds for the returned data area.
 pub fn layout_clearing(
     full: Rect,
     req: &ChromeRequest,
@@ -203,20 +201,36 @@ pub fn layout_clearing(
         return (silx, AxisText::default());
     }
     let (plot, silx_area) = (silx.plot, silx.data_area);
+    let area_for = |[bottom, left, right]: [f32; 3]| {
+        let mut area = silx_area;
+        area.max.y = area.max.y.min(plot.bottom() - bottom);
+        if area.height() < 1.0 {
+            area.max.y = silx_area.max.y;
+        }
+        area.min.x = area.min.x.max(plot.left() + left);
+        area.max.x = area.max.x.min(plot.right() - right);
+        if area.width() < 1.0 {
+            (area.min.x, area.max.x) = (silx_area.min.x, silx_area.max.x);
+        }
+        area
+    };
+    // The labels follow the area (tick count, and the range under the aspect
+    // lock), so measure again until the area holds what it shows. The gutters
+    // only grow, which ends the search.
+    let mut gutters = [0.0f32; 3];
     let mut area = silx_area;
-    let bottom = measure(area).bottom;
-    area.max.y = area.max.y.min(plot.bottom() - bottom.room().ceil());
-    if area.height() < 1.0 {
-        area.max.y = silx_area.max.y;
+    loop {
+        let text = measure(area);
+        let rooms = [text.bottom, text.left, text.right].map(|r| r.room().ceil());
+        for (gutter, room) in gutters.iter_mut().zip(rooms) {
+            *gutter = gutter.max(room);
+        }
+        let next = area_for(gutters);
+        if next == area {
+            return (place(full, plot, area, req), text);
+        }
+        area = next;
     }
-    let sides = measure(area);
-    area.min.x = area.min.x.max(plot.left() + sides.left.room().ceil());
-    area.max.x = area.max.x.min(plot.right() - sides.right.room().ceil());
-    if area.width() < 1.0 {
-        (area.min.x, area.max.x) = (silx_area.min.x, silx_area.max.x);
-    }
-    let text = AxisText { bottom, ..sides };
-    (place(full, plot, area, req), text)
 }
 
 /// The rect the margins apply to: `full` less the interactive colorbar column.
@@ -6306,6 +6320,35 @@ mod tests {
         assert!(l.extra[0].baseline_x >= l.data_area.right());
         assert_eq!(l.extra[2].side, AxisSide::Left);
         assert!(l.extra[2].baseline_x <= l.data_area.left());
+    }
+
+    #[test]
+    fn layout_clearing_returns_the_text_of_the_area_it_returns() {
+        // Under the aspect lock the y range, and so the y labels, follow the
+        // area's width: they can widen or narrow as the left gutter grows.
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(615.0, 470.0));
+        let req = ChromeRequest::default();
+        let silx = layout(full, &req).data_area;
+        for narrower in [100.0, 60.0] {
+            let measure = |area: Rect| AxisText {
+                bottom: AxisReach {
+                    ticks: 20.0,
+                    title: 15.0,
+                },
+                left: AxisReach {
+                    ticks: if area.width() < silx.width() - 2.0 {
+                        narrower
+                    } else {
+                        80.0
+                    },
+                    title: 15.0,
+                },
+                right: AxisReach::default(),
+            };
+            let (l, text) = layout_clearing(full, &req, measure);
+            assert_eq!(text, measure(l.data_area), "{narrower}");
+            assert!(text.fits(l.plot, l.data_area), "{narrower}");
+        }
     }
 
     #[test]
