@@ -24,6 +24,7 @@ pub mod scene3d;
 pub mod shape;
 pub mod sift_align;
 pub mod stats;
+pub(crate) mod tick_format;
 pub mod ticklayout;
 pub mod transform;
 pub mod triangles;

@@ -80,7 +80,120 @@ mod glyph_raster;
 mod hinted_extent;
 mod ink_edge;
 
+use glyph_raster::PlacedGlyph;
 pub(crate) use glyph_raster::{GlyphImage, glyph_image};
+
+use std::sync::Arc;
+
+use crate::core::tick_format::MathChar;
+
+/// A DejaVu Sans face of silx's plot text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Face {
+    Regular,
+    Bold,
+}
+
+impl Face {
+    fn data(self) -> &'static [u8] {
+        match self {
+            Self::Regular => DEJAVU_SANS,
+            Self::Bold => DEJAVU_SANS_BOLD,
+        }
+    }
+}
+
+/// mathtext's superscript shrink and `DejaVuSansFontConstants`.
+const SHRINK: f64 = 0.7;
+const X_HEIGHT: f64 = 1120.0 / 2048.0;
+const SUP1: f64 = 845.824 / 1120.0;
+const DELTA: f64 = 0.025;
+const SCRIPT_SPACE: f64 = 0.05;
+/// mathtext's space either side of a binary operator, in quads.
+const BINOP_SPACE: f64 = 0.2;
+
+/// Where mathtext sets each character of `text` at `em` device pixels under
+/// `dpi`: its pen from the left and its rise above the baseline, in pixels.
+/// Glyphs advance by their unhinted widths; a superscript's by the full-size
+/// width shrunk, after a `delta` kern and before a `script_space`, raised by
+/// `sup1` x-heights (`Parser.subsuper`); a spaced operator takes 0.2 quad
+/// either side (`Parser.symbol`). `None` for a character DejaVu Sans lacks.
+pub(crate) fn math_layout(text: &[MathChar], em: f32, dpi: f32) -> Option<Vec<(f64, f64)>> {
+    let fs = f64::from(em * dpi.floor() / dpi);
+    let unit = (fs * 64.0).round() / 64.0 / 2048.0;
+    let x_height = X_HEIGHT * f64::from(em);
+    let quad = units_advance(Face::Regular, 'm')? * unit;
+    let mut pen = 0.0;
+    let mut in_script = false;
+    let mut out = Vec::with_capacity(text.len());
+    for m in text {
+        if m.script != in_script {
+            pen += if m.script {
+                SHRINK * DELTA * x_height
+            } else {
+                SCRIPT_SPACE * x_height
+            };
+            in_script = m.script;
+        }
+        let space = if m.spaced { BINOP_SPACE * quad } else { 0.0 };
+        let scale = if m.script { SHRINK } else { 1.0 };
+        pen += space;
+        out.push((pen, if m.script { SUP1 * x_height } else { 0.0 }));
+        pen += units_advance(face_of(m), m.c)? * unit * scale + space;
+    }
+    Some(out)
+}
+
+/// silx's `rasterMathText` image of an axis' offset `text` at `em` device
+/// pixels under `dpi`, in the order&offset font: the [`math_layout`], its
+/// baseline from the unhinted box as [`text_rows`] takes it, each glyph
+/// hinted at its own size.
+pub(crate) fn math_image(text: &[MathChar], em: f32, dpi: f32) -> Option<Arc<GlyphImage>> {
+    use skrifa::MetadataProvider;
+    use skrifa::instance::{LocationRef, Size};
+    let placed = math_layout(text, em, dpi)?;
+    let fs = f64::from(em * dpi.floor() / dpi);
+    let px = |units: f32| (f64::from(units) * (fs * 64.0).round() / 2048.0).round() / 64.0;
+    let (mut h, mut d) = (0.0f64, 0.0f64);
+    for (m, &(_, rise)) in text.iter().zip(&placed) {
+        let font = skrifa::FontRef::new(face_of(m).data()).ok()?;
+        let gid = font.charmap().map(m.c)?;
+        let bounds = font
+            .glyph_metrics(Size::unscaled(), LocationRef::default())
+            .bounds(gid)?;
+        let scale = if m.script { SHRINK } else { 1.0 };
+        h = h.max(px(bounds.y_max) * scale + rise);
+        d = d.max(px(-bounds.y_min) * scale - rise);
+    }
+    let baseline = h + (1.2 * f64::from(em) - h.ceil() - d.ceil()) / 2.0;
+    let glyphs: Vec<PlacedGlyph> = text
+        .iter()
+        .zip(placed)
+        .map(|(m, (x, rise))| PlacedGlyph {
+            face: face_of(m),
+            c: m.c,
+            ppem: (fs * if m.script { SHRINK } else { 1.0 }).round() as u32,
+            x,
+            baseline: baseline - rise,
+        })
+        .collect();
+    glyph_raster::rasterise(&glyphs)
+}
+
+fn face_of(m: &MathChar) -> Face {
+    if m.bold { Face::Bold } else { Face::Regular }
+}
+
+/// The advance of `c` in `face`, in font units.
+fn units_advance(face: Face, c: char) -> Option<f64> {
+    use skrifa::MetadataProvider;
+    use skrifa::instance::{LocationRef, Size};
+    let font = skrifa::FontRef::new(face.data()).ok()?;
+    let gid = font.charmap().map(c)?;
+    font.glyph_metrics(Size::unscaled(), LocationRef::default())
+        .advance_width(gid)
+        .map(f64::from)
+}
 
 /// How silx rasterised a text: tick labels are mathtext (`$\mathdefault{..}$`,
 /// glyph extents unhinted), titles and axis labels plain text (hinted extents).
@@ -875,6 +988,296 @@ mod tests {
                     .map(|&v| u32::from(v))
                     .sum();
                 assert!(got.abs_diff(*want) <= 60, "{text} row {r}: {got} vs {want}");
+            }
+        }
+    }
+
+    /// mathtext's layout of silx's offset texts (`MathTextParser("path")`,
+    /// matplotlib 3.11.2, the order&offset font at 11 pt, 96 dpi): each
+    /// glyph's character, face, superscript, pen and rise.
+    #[test]
+    fn offset_texts_are_laid_out_as_mathtext_does() {
+        use crate::core::tick_format::TickOffset;
+        type Glyph = (char, bool, bool, f64, f64);
+        let cases: &[(i32, f64, &[Glyph])] = &[
+            (
+                -12,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('−', true, true, 32.8512, 6.0573),
+                    ('1', true, true, 41.4566, 6.0573),
+                    ('2', true, true, 48.6027, 6.0573),
+                ],
+            ),
+            (
+                -9,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('−', true, true, 32.8512, 6.0573),
+                    ('9', true, true, 41.4566, 6.0573),
+                ],
+            ),
+            (
+                -6,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('−', true, true, 32.8512, 6.0573),
+                    ('6', true, true, 41.4566, 6.0573),
+                ],
+            ),
+            (
+                -5,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('−', true, true, 32.8512, 6.0573),
+                    ('5', true, true, 41.4566, 6.0573),
+                ],
+            ),
+            (
+                6,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('6', true, true, 32.8512, 6.0573),
+                ],
+            ),
+            (
+                9,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('9', true, true, 32.8512, 6.0573),
+                ],
+            ),
+            (
+                12,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('1', true, true, 32.8512, 6.0573),
+                    ('2', true, true, 39.9973, 6.0573),
+                ],
+            ),
+            (
+                -10,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('−', true, true, 32.8512, 6.0573),
+                    ('1', true, true, 41.4566, 6.0573),
+                    ('0', true, true, 48.6027, 6.0573),
+                ],
+            ),
+            (
+                0,
+                1000000.0,
+                &[
+                    ('+', true, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('6', true, true, 32.8512, 6.0573),
+                ],
+            ),
+            (
+                0,
+                -1000000.0,
+                &[
+                    ('−', true, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('×', true, false, 25.3606, 0.0000),
+                    ('1', true, false, 40.5124, 0.0000),
+                    ('0', true, false, 50.7211, 0.0000),
+                    ('6', true, true, 61.0702, 6.0573),
+                ],
+            ),
+            (
+                0,
+                1000.0,
+                &[
+                    ('+', true, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('3', true, true, 32.8512, 6.0573),
+                ],
+            ),
+            (
+                -6,
+                0.5,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('−', true, true, 32.8512, 6.0573),
+                    ('6', true, true, 41.4566, 6.0573),
+                    ('+', true, false, 49.0037, 0.0000),
+                    ('5', true, false, 61.2972, 0.0000),
+                    ('×', true, false, 74.3643, 0.0000),
+                    ('1', true, false, 89.5162, 0.0000),
+                    ('0', true, false, 99.7249, 0.0000),
+                    ('−', true, true, 110.0740, 6.0573),
+                    ('1', true, true, 118.6794, 6.0573),
+                ],
+            ),
+            (
+                0,
+                123456.0,
+                &[
+                    ('+', true, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('.', true, false, 22.5021, 0.0000),
+                    ('2', true, false, 28.0757, 0.0000),
+                    ('3', true, false, 38.2844, 0.0000),
+                    ('4', true, false, 48.4931, 0.0000),
+                    ('5', true, false, 58.7019, 0.0000),
+                    ('6', true, false, 68.9106, 0.0000),
+                    ('×', true, false, 81.9777, 0.0000),
+                    ('1', true, false, 97.1296, 0.0000),
+                    ('0', true, false, 107.3383, 0.0000),
+                    ('5', true, true, 117.6874, 6.0573),
+                ],
+            ),
+            (
+                -7,
+                0.0,
+                &[
+                    ('×', false, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('−', true, true, 32.8512, 6.0573),
+                    ('7', true, true, 41.4566, 6.0573),
+                ],
+            ),
+            (
+                0,
+                100000.0,
+                &[
+                    ('+', true, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('5', true, true, 32.8512, 6.0573),
+                ],
+            ),
+            (
+                0,
+                1000000000000.0,
+                &[
+                    ('+', true, false, 0.0000, 0.0000),
+                    ('1', true, false, 12.2934, 0.0000),
+                    ('0', true, false, 22.5021, 0.0000),
+                    ('1', true, true, 32.8512, 6.0573),
+                    ('2', true, true, 39.9973, 6.0573),
+                ],
+            ),
+        ];
+        let em = 11.0 * 96.0 / 72.0;
+        for &(order, offset, want) in cases {
+            let text = TickOffset { order, offset }.text();
+            let got = math_layout(&text, em, 96.0).unwrap();
+            assert_eq!(text.len(), want.len(), "{order} {offset}");
+            for ((m, (x, rise)), &(c, bold, script, wx, wrise)) in text.iter().zip(got).zip(want) {
+                assert_eq!(
+                    (m.c, m.bold, m.script),
+                    (c, bold, script),
+                    "{order} {offset}"
+                );
+                assert!(
+                    (x - wx).abs() < 1e-3 && (rise - wrise).abs() < 1e-3,
+                    "{order} {offset} {c}: ({x}, {rise}) vs ({wx}, {wrise})"
+                );
+            }
+        }
+    }
+
+    /// silx's `rasterMathText` images of offset texts in its order&offset
+    /// font (matplotlib 3.11.2, 11 pt, 96 dpi): size, columns left of the ink,
+    /// and the coverage summed along each row.
+    #[test]
+    fn offset_images_match_matplotlibs_rasterisation() {
+        use crate::core::tick_format::TickOffset;
+        type Case = (i32, f64, usize, usize, usize, &'static [u32]);
+        let cases: &[Case] = &[
+            (
+                12,
+                0.0,
+                47,
+                1,
+                16,
+                &[
+                    0, 124, 1932, 972, 3038, 3245, 3491, 4056, 5442, 2820, 2819, 2945, 2859, 2444,
+                    2933, 0,
+                ],
+            ),
+            (
+                -5,
+                0.0,
+                48,
+                1,
+                16,
+                &[
+                    0, 242, 1029, 629, 3577, 3920, 3107, 3632, 3827, 2764, 2870, 2934, 2843, 2527,
+                    2455, 0,
+                ],
+            ),
+            (
+                0,
+                1000100.0,
+                115,
+                1,
+                16,
+                &[
+                    0, 52, 923, 512, 8531, 9322, 9100, 10149, 10164, 11265, 10801, 9108, 9562,
+                    9464, 11174, 0,
+                ],
+            ),
+            (
+                3,
+                1000000.0,
+                80,
+                1,
+                16,
+                &[
+                    0, 92, 1978, 967, 5824, 6755, 6361, 6971, 7289, 7327, 7287, 5440, 5273, 4827,
+                    6305, 0,
+                ],
+            ),
+        ];
+        let em = 11.0 * 96.0 / 72.0;
+        for &(order, offset, width, ink_x, height, sums) in cases {
+            let img = math_image(&TickOffset { order, offset }.text(), em, 96.0).unwrap();
+            assert_eq!(
+                (img.width, img.height, img.ink_x),
+                (width, height, ink_x),
+                "{order} {offset}"
+            );
+            for (r, want) in sums.iter().enumerate() {
+                let got: u32 = img.coverage[r * img.width..(r + 1) * img.width]
+                    .iter()
+                    .map(|&v| u32::from(v))
+                    .sum();
+                assert!(
+                    got.abs_diff(*want) <= 60,
+                    "{order} {offset} row {r}: {got} vs {want}"
+                );
             }
         }
     }

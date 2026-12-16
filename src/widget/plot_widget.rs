@@ -3700,6 +3700,120 @@ mod tests {
     /// Each axis title clears its tick labels and stays inside the plot,
     /// linear or log, from 1 to 1e12 and negative, wherever silx's margin is
     /// too narrow for both: the left and the right y axes and the x axis.
+    /// What the tick labels leave out (silx's order&offset text) sits where
+    /// silx draws it: right-aligned below the x axis' right end, above the
+    /// y axis' top-left and the y2 axis' top-right, and above each extra
+    /// axis' spine, outward. Log axes keep their `1e+NN` labels and draw none.
+    #[test]
+    fn each_axis_draws_its_multiplier_and_offset_where_silx_does() {
+        use crate::core::transform::{AxisSide, Scale};
+        type Case = (
+            (f64, f64),
+            (f64, f64),
+            Option<&'static str>,
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let x9 = Some("×109");
+        let x12 = Some("×1012");
+        let x6 = Some("×106");
+        let cases: [Case; 6] = [
+            ((0.0, 10.0), (0.0, 1.0), None, None, None),
+            ((0.0, 10.0), (0.0, 1.2e6), None, x6, x6),
+            ((0.0, 1e9), (0.0, 1e12), x9, x12, x12),
+            ((0.0, 10.0), (-1e12, -1e9), None, x12, x12),
+            (
+                (0.0, 10.0),
+                (0.0, 3e-9),
+                None,
+                Some("×10\u{2212}9"),
+                Some("×10\u{2212}9"),
+            ),
+            ((0.0, 10.0), (1e6, 1e6 + 10.0), None, Some("+106"), x6),
+        ];
+        let screen = egui::vec2(615.0, 470.0);
+        let font_px = 10.0 * 96.0 / 72.0;
+        for ((xlo, xhi), (lo, hi), want_x, want_y, want_y2) in cases {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (xlo, xhi, lo, hi);
+            plot.y2 = (lo, 3.0 * hi);
+            plot.set_right_axis(true);
+            run_frame(&ctx, &mut plot, screen_input(screen));
+            let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+            let offsets = chrome::painted_offsets(&ctx);
+            let case = format!("x {xlo}..{xhi}, y {lo}..{hi}: {offsets:?}");
+            let above = (area.top() - 4.5 - font_px / 2.0).trunc();
+            let wanted = [
+                (
+                    want_x,
+                    egui::pos2(
+                        (area.right() + 0.5).trunc(),
+                        (area.bottom() + 0.5 + 1.2 * font_px).trunc(),
+                    ),
+                ),
+                (want_y, egui::pos2((area.left() - 0.5).trunc(), above)),
+                (want_y2, egui::pos2((area.right() + 0.5).trunc(), above)),
+            ];
+            let corners = [
+                |r: &Rect| r.right_top(),
+                |r: &Rect| r.right_bottom(),
+                |r: &Rect| r.left_bottom(),
+            ];
+            for ((want, at), corner) in wanted.iter().zip(corners) {
+                if let Some(text) = want {
+                    assert!(
+                        offsets.iter().any(|(t, r)| t == text && corner(r) == *at),
+                        "{case}: {text} at {at:?}"
+                    );
+                }
+            }
+            let count = wanted.iter().filter(|(w, _)| w.is_some()).count();
+            assert_eq!(offsets.len(), count, "{case}");
+        }
+
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (1.0, 1e9, 1.0, 1e12);
+        plot.y2 = (1.0, 1e12);
+        plot.set_right_axis(true);
+        plot.set_x_scale(Scale::Log10);
+        plot.set_y_scale(Scale::Log10);
+        run_frame(&ctx, &mut plot, screen_input(screen));
+        run_frame(&ctx, &mut plot, screen_input(screen));
+        assert!(chrome::painted_offsets(&ctx).is_empty(), "log axes");
+        let texts = chrome::painted_texts(&ctx);
+        assert!(
+            texts.iter().any(|t| t.galley.text() == "1e+12"),
+            "log labels"
+        );
+
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 1.0);
+        let right = plot.add_extra_axis(AxisSide::Right);
+        let left = plot.add_extra_axis(AxisSide::Left);
+        plot.extra_axis_mut(right).unwrap().range = Some((0.0, 1e9));
+        plot.extra_axis_mut(left).unwrap().range = Some((-5e-10, -1e-10));
+        run_frame(&ctx, &mut plot, screen_input(screen));
+        let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let offsets = chrome::painted_offsets(&ctx);
+        let above = (area.top() - 4.5 - font_px / 2.0).trunc();
+        let found = |text: &str| {
+            offsets
+                .iter()
+                .find(|(t, _)| t == text)
+                .unwrap_or_else(|| panic!("{text} in {offsets:?}"))
+                .1
+        };
+        let (r, l) = (found("×109"), found("×10\u{2212}10"));
+        assert_eq!(r.bottom(), above, "right extra axis");
+        assert_eq!(l.bottom(), above, "left extra axis");
+        // The first extra axis on each side has its spine on the frame line.
+        assert_eq!(r.left(), (area.right() + 0.5).trunc(), "right extra axis");
+        assert_eq!(l.right(), (area.left() - 0.5).trunc(), "left extra axis");
+    }
+
     #[test]
     fn axis_titles_clear_their_tick_labels_at_any_magnitude() {
         use crate::core::transform::Scale;

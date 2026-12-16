@@ -19,6 +19,7 @@ use crate::core::roi::{
     arc_outer_radius,
 };
 use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
+use crate::core::tick_format::{self, TickOffset};
 use crate::core::ticklayout::{
     TICK_LABELS_PER_INCH_MICROSECONDS, adaptive_n_ticks, adaptive_n_ticks_density, nice_num,
 };
@@ -313,12 +314,6 @@ pub fn nice_ticks(min: f64, max: f64, n_ticks: usize) -> (Vec<f64>, f64) {
     (ticks, step)
 }
 
-/// Format a tick value with enough decimals for the step size.
-fn format_tick(v: f64, step: f64) -> String {
-    let decimals = (-step.log10().floor()).clamp(0.0, 6.0) as usize;
-    format!("{v:.decimals$}")
-}
-
 /// silx `niceNumbersForLog10`'s default tick count (`ticklayout.py:205`).
 const LOG_NUM_TICKS: usize = 5;
 
@@ -400,10 +395,35 @@ fn format_axis_log_tick(v: f64) -> String {
     format!("1e{logpos:+03}")
 }
 
+/// An axis' labelled ticks and what their labels leave out, drawn at the
+/// axis end by [`draw_offset_text`].
+struct AxisTicks {
+    ticks: TickList,
+    offset: TickOffset,
+}
+
+impl AxisTicks {
+    fn labels_only(ticks: TickList) -> Self {
+        Self {
+            ticks,
+            offset: TickOffset::default(),
+        }
+    }
+
+    /// silx's labels for `locs` on a linear axis over `[min, max]`.
+    fn scalar(locs: Vec<f64>, min: f64, max: f64) -> Self {
+        let (labels, offset) = tick_format::format_ticks(&locs, min, max);
+        Self {
+            ticks: locs.into_iter().zip(labels).collect(),
+            offset,
+        }
+    }
+}
+
 /// Tick values plus their formatted labels for one axis: "nice" numbers on a
 /// linear axis, one-per-decade on a log axis. The default [`TickMode::Numeric`]
 /// path is unchanged.
-fn axis_ticks(axis: &Axis, max_ticks: usize, length_in: f64) -> Vec<(f64, String)> {
+fn axis_ticks(axis: &Axis, max_ticks: usize, length_in: f64) -> AxisTicks {
     axis_ticks_with_mode(
         axis,
         max_ticks,
@@ -439,7 +459,7 @@ fn axis_ticks_with_mode(
     tick_mode: TickMode,
     tz: TimeZone,
     time_offset: f64,
-) -> Vec<(f64, String)> {
+) -> AxisTicks {
     if tick_mode == TickMode::TimeSeries && axis.scale == Scale::Linear {
         let (lo, hi) = if axis.max >= axis.min {
             (axis.min, axis.max)
@@ -464,36 +484,38 @@ fn axis_ticks_with_mode(
             .filter(|&epoch| epoch >= lo_epoch && epoch <= hi_epoch)
             .collect();
         let labels = dtime_ticks::format_ticks_tz(&visible, spacing, unit, tz);
-        return visible
-            .into_iter()
-            .map(|epoch| epoch - time_offset)
-            .zip(labels)
-            .collect();
+        return AxisTicks::labels_only(
+            visible
+                .into_iter()
+                .map(|epoch| epoch - time_offset)
+                .zip(labels)
+                .collect(),
+        );
     }
     match axis.scale {
         Scale::Asinh => asinh_ticks(axis, length_in),
-        Scale::Linear => {
-            let (ticks, step) = nice_ticks(axis.min, axis.max, max_ticks);
-            ticks
+        Scale::Linear => AxisTicks::scalar(
+            nice_ticks(axis.min, axis.max, max_ticks).0,
+            axis.min,
+            axis.max,
+        ),
+        Scale::Log10 => AxisTicks::labels_only(
+            log_decade_ticks(axis.min, axis.max)
                 .into_iter()
-                .map(|v| (v, format_tick(v, step)))
-                .collect()
-        }
-        Scale::Log10 => log_decade_ticks(axis.min, axis.max)
-            .into_iter()
-            .map(|v| (v, format_axis_log_tick(v)))
-            .collect(),
+                .map(|v| (v, format_axis_log_tick(v)))
+                .collect(),
+        ),
     }
 }
 
 /// silx asinh axis ticks (`_PlotFrameCore.py:394-457`): linear in asinh space,
 /// reverted and snapped to `sign·10^floor(log10|v|)`, deduplicated, with 0 added
 /// across zero and ticks within 0.5 in of 0 dropped. Fewer than two survivors
-/// fall back to the linear-in-asinh-space ticks (labels use [`format_tick`]).
-fn asinh_ticks(axis: &Axis, length_in: f64) -> Vec<(f64, String)> {
+/// fall back to the linear-in-asinh-space ticks, labelled as a linear axis.
+fn asinh_ticks(axis: &Axis, length_in: f64) -> AxisTicks {
     let (lo, hi) = (axis.min, axis.max);
     if lo == hi || !lo.is_finite() || !hi.is_finite() {
-        return Vec::new();
+        return AxisTicks::labels_only(Vec::new());
     }
     let n_ticks = (2 * ((1.3 * length_in).round_ties_even() as i64) / 2 + 1).max(3) as usize;
     let (smin, smax) = (Scale::Asinh.apply(lo), Scale::Asinh.apply(hi));
@@ -526,27 +548,22 @@ fn asinh_ticks(axis: &Axis, length_in: f64) -> Vec<(f64, String)> {
         });
     }
     if ticks.len() >= 2 {
-        return ticks
-            .into_iter()
-            .map(|v| {
-                let label = if v == 0.0 {
-                    "0".to_string()
-                } else {
-                    let sign = if v < 0.0 { "-" } else { "" };
-                    format!("{sign}1e{}", v.abs().log10().floor() as i32)
-                };
-                (v, label)
-            })
-            .collect();
+        return AxisTicks::labels_only(
+            ticks
+                .into_iter()
+                .map(|v| {
+                    let label = if v == 0.0 {
+                        "0".to_string()
+                    } else {
+                        let sign = if v < 0.0 { "-" } else { "" };
+                        format!("{sign}1e{}", v.abs().log10().floor() as i32)
+                    };
+                    (v, label)
+                })
+                .collect(),
+        );
     }
-    let step = linspace
-        .windows(2)
-        .map(|w| (w[1] - w[0]).abs())
-        .fold(f64::INFINITY, f64::min);
-    linspace
-        .into_iter()
-        .map(|v| (v, format_tick(v, step)))
-        .collect()
+    AxisTicks::scalar(linspace, lo, hi)
 }
 
 fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
@@ -667,10 +684,12 @@ pub fn axis_text(painter: &Painter, plot: &Plot, area: Rect) -> AxisText {
             .filter_map(|(_, g)| image_size(painter, g, Raster::Math))
             .fold(0.0f32, |w, s| w.max(s.x))
     };
-    let tallest = kept_labels(painter, &xticks, &font, color, true, |v| tick_x(&t, v, ppp))
-        .iter()
-        .filter_map(|(_, g)| image_size(painter, g, Raster::Math))
-        .fold(0.0f32, |h, s| h.max(s.y));
+    let tallest = kept_labels(painter, &xticks.ticks, &font, color, true, |v| {
+        tick_x(&t, v, ppp)
+    })
+    .iter()
+    .filter_map(|(_, g)| image_size(painter, g, Raster::Math))
+    .fold(0.0f32, |h, s| h.max(s.y));
     let title = |label: Option<String>| {
         let galley = painter.layout_no_wrap(label.unwrap_or_default(), font.clone(), color);
         image_size(painter, &galley, Raster::Plain).map_or(0.0, |s| s.y / ppp)
@@ -691,7 +710,7 @@ pub fn axis_text(painter: &Painter, plot: &Plot, area: Rect) -> AxisText {
             title: title(plot.displayed_x_label()),
         },
         left: AxisReach {
-            ticks: reach(widest(&yticks, &t), 2.0),
+            ticks: reach(widest(&yticks.ticks, &t), 2.0),
             title: title(plot.displayed_y_label()),
         },
         right: AxisReach::default(),
@@ -704,7 +723,7 @@ pub fn axis_text(painter: &Painter, plot: &Plot, area: Rect) -> AxisText {
             axis_length_in(area.height(), ppp, dpi),
         );
         text.right = AxisReach {
-            ticks: reach(widest(&y2ticks, &t2), 0.0),
+            ticks: reach(widest(&y2ticks.ticks, &t2), 0.0),
             title: title(plot.displayed_y2_label()),
         };
     }
@@ -818,7 +837,7 @@ fn axis_tick_lists(
     x_time_zone: TimeZone,
     x_time_offset: f64,
     ctx: &egui::Context,
-) -> (TickList, TickList) {
+) -> (AxisTicks, AxisTicks) {
     let area = t.area;
     let (ppp, dpi) = (ctx.pixels_per_point(), dots_per_inch(ctx));
     // With no explicit cap, the tick count adapts to each axis's logical length
@@ -937,11 +956,19 @@ pub fn draw_grid_with_x_tick_mode(
         // Grid lines first, so the frame and ticks sit on top of them.
         // A tick on the data-area edge has its grid line on the frame, outside
         // the viewport (silx draws it there, so nothing shows inside).
-        for (xv, _) in xticks.iter().filter(|(v, _)| *v > t.x.min && *v < t.x.max) {
+        for (xv, _) in xticks
+            .ticks
+            .iter()
+            .filter(|(v, _)| *v > t.x.min && *v < t.x.max)
+        {
             let px = tick_x(t, *xv, ppp);
             painter.vline(vline_pos(px, ppp), area.y_range(), grid);
         }
-        for (yv, _) in yticks.iter().filter(|(v, _)| *v > t.y.min && *v < t.y.max) {
+        for (yv, _) in yticks
+            .ticks
+            .iter()
+            .filter(|(v, _)| *v > t.y.min && *v < t.y.max)
+        {
             let py = tick_y(t, *yv, ppp);
             painter.hline(area.x_range(), hline_pos(py, ppp), grid);
         }
@@ -992,7 +1019,7 @@ pub fn draw_axes_with_x_tick_mode(
     );
 
     // X ticks + labels below the bottom edge.
-    for (xv, _) in &xticks {
+    for (xv, _) in &xticks.ticks {
         let mark_x = vline_pos(tick_x(t, *xv, ppp), ppp);
         painter.line_segment(
             [
@@ -1002,7 +1029,7 @@ pub fn draw_axes_with_x_tick_mode(
             axis,
         );
     }
-    for (px, galley) in kept_labels(painter, &xticks, &font, style.text, true, |v| {
+    for (px, galley) in kept_labels(painter, &xticks.ticks, &font, style.text, true, |v| {
         tick_x(t, v, ppp)
     }) {
         gl_text(
@@ -1036,7 +1063,7 @@ pub fn draw_axes_with_x_tick_mode(
         );
     }
     // Y ticks + labels left of the left edge.
-    for (yv, _) in &yticks {
+    for (yv, _) in &yticks.ticks {
         let mark_y = hline_pos(tick_y(t, *yv, ppp), ppp);
         painter.line_segment(
             [
@@ -1046,7 +1073,7 @@ pub fn draw_axes_with_x_tick_mode(
             axis,
         );
     }
-    for (py, galley) in kept_labels(painter, &yticks, &font, style.text, false, |v| {
+    for (py, galley) in kept_labels(painter, &yticks.ticks, &font, style.text, false, |v| {
         tick_y(t, v, ppp)
     }) {
         gl_text(
@@ -1058,6 +1085,80 @@ pub fn draw_axes_with_x_tick_mode(
             style.text,
         );
     }
+    let ends = AxisEnds::of(painter.ctx(), area);
+    draw_offset_text(
+        painter,
+        &xticks.offset,
+        pos2(ends.right, ends.bottom + 1.2 * ends.font_px),
+        (HAlign::Right, VAlign::Top),
+        style.text,
+    );
+    draw_offset_text(
+        painter,
+        &yticks.offset,
+        pos2(ends.left, ends.above_top),
+        (HAlign::Right, VAlign::Bottom),
+        style.text,
+    );
+}
+
+/// silx's axis ends in device pixels (`GLPlotFrame._buildVerticesAndLabels`):
+/// the frame lines' centres, the plot text size, and where the y and y2
+/// offset texts sit, `4 * dpr + font / 2` above the top line.
+struct AxisEnds {
+    left: f32,
+    right: f32,
+    bottom: f32,
+    above_top: f32,
+    font_px: f32,
+}
+
+impl AxisEnds {
+    fn of(ctx: &egui::Context, area: Rect) -> Self {
+        let ppp = ctx.pixels_per_point();
+        let font_px = plot_font::text_px(dots_per_inch(ctx)) * ppp;
+        Self {
+            left: area.left() * ppp - 0.5,
+            right: area.right() * ppp + 0.5,
+            bottom: area.bottom() * ppp + 0.5,
+            above_top: area.top() * ppp - 0.5 - 4.0 * ppp - font_px / 2.0,
+            font_px,
+        }
+    }
+}
+
+/// Draw an axis' [`TickOffset`] as silx draws its order&offset text: in a
+/// bold font 1.1 times the labels' (`_PlotAxis._orderAndOffsetFont`), its
+/// quad set by `align` on `int(anchor)`, `anchor` in device pixels.
+fn draw_offset_text(
+    painter: &Painter,
+    offset: &TickOffset,
+    anchor: Pos2,
+    align: (HAlign, VAlign),
+    color: Color32,
+) {
+    let text = offset.text();
+    if text.is_empty() {
+        return;
+    }
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point();
+    let em = 1.1 * plot_font::text_px(dots_per_inch(ctx)) * ppp;
+    let Some(image) = plot_font::math_image(&text, em, dots_per_inch(ctx)) else {
+        return;
+    };
+    let size = vec2(image.width as f32, image.height as f32);
+    let rect = Rect::from_min_size(quad_corner(anchor, align, size) / ppp, size / ppp);
+    let plain: String = text.iter().map(|m| m.c).collect();
+    let uv = [
+        pos2(0.0, 0.0),
+        pos2(1.0, 0.0),
+        pos2(1.0, 1.0),
+        pos2(0.0, 1.0),
+    ];
+    paint_coverage(painter, &image, &plain, rect, uv, color);
+    #[cfg(test)]
+    record_offset(ctx, plain, rect);
 }
 
 /// Draw the secondary right (y2) axis: tick marks and value labels just outside
@@ -1087,7 +1188,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
         y_tick_count(y_max_ticks, area.height(), ppp, dpi),
         axis_length_in(area.height(), ppp, dpi),
     );
-    for (yv, _) in &ticks {
+    for (yv, _) in &ticks.ticks {
         let mark_y = hline_pos(tick_y(t, *yv, ppp), ppp);
         painter.line_segment(
             [
@@ -1097,7 +1198,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
             axis,
         );
     }
-    for (py, galley) in kept_labels(painter, &ticks, &font, style.text, false, |v| {
+    for (py, galley) in kept_labels(painter, &ticks.ticks, &font, style.text, false, |v| {
         tick_y(t, v, ppp)
     }) {
         gl_text(
@@ -1109,6 +1210,14 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
             style.text,
         );
     }
+    let ends = AxisEnds::of(painter.ctx(), area);
+    draw_offset_text(
+        painter,
+        &ticks.offset,
+        pos2(ends.right, ends.above_top),
+        (HAlign::Left, VAlign::Bottom),
+        style.text,
+    );
 }
 
 /// Draw one extra (stacked) Y axis: a vertical spine at `baseline_x`, tick marks
@@ -1154,11 +1263,25 @@ pub fn draw_extra_y_ticks(
         );
     }
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(
+    let ticks = axis_ticks(
         &t.y,
         y_tick_count(y_max_ticks, area.height(), ppp, dpi),
         axis_length_in(area.height(), ppp, dpi),
-    ) {
+    );
+    // Outward from the spine, as silx sets the y and y2 offset texts.
+    let ends = AxisEnds::of(painter.ctx(), area);
+    let (spine, outward) = match side {
+        AxisSide::Right => (baseline_x * ppp + 0.5, HAlign::Left),
+        AxisSide::Left => (baseline_x * ppp - 0.5, HAlign::Right),
+    };
+    draw_offset_text(
+        painter,
+        &ticks.offset,
+        pos2(spine, ends.above_top),
+        (outward, VAlign::Bottom),
+        style.text,
+    );
+    for (yv, label) in ticks.ticks {
         let py = tick_y(t, yv, ppp);
         let mark_y = hline_pos(py, ppp);
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
@@ -1420,7 +1543,7 @@ fn draw_rotated_label(
             pos2(0.0, 1.0),
             pos2(0.0, 0.0),
         ];
-        paint_coverage(painter, glyphs, &galley, rect, uv, color);
+        paint_coverage(painter, glyphs, galley.text(), rect, uv, color);
         #[cfg(test)]
         record_text(
             painter.ctx(),
@@ -1561,7 +1684,7 @@ impl TextImage {
                     pos2(1.0, 1.0),
                     pos2(0.0, 1.0),
                 ];
-                paint_coverage(painter, image, &galley, rect, uv, color);
+                paint_coverage(painter, image, galley.text(), rect, uv, color);
                 #[cfg(test)]
                 record_text(
                     painter.ctx(),
@@ -1602,22 +1725,25 @@ fn gl_text(
     let Some(image) = TextImage::of(painter, &galley, raster) else {
         return;
     };
-    let (width, height) = (image.width, image.height);
+    let size = vec2(image.width, image.height);
+    let quad_min = quad_corner(anchor * ppp, align, size) / ppp;
+    image.paint(painter, quad_min, 0.0, galley, color);
+}
+
+/// The top-left of a `size` quad silx's `Text2D.getVertices` sets by `align`
+/// on `int(anchor)`, in device pixels.
+fn quad_corner(anchor: Pos2, align: (HAlign, VAlign), size: Vec2) -> Pos2 {
     let left = match align.0 {
         HAlign::Left => 0.0,
-        HAlign::Center => (-width / 2.0).floor(),
-        HAlign::Right => -width,
+        HAlign::Center => (-size.x / 2.0).floor(),
+        HAlign::Right => -size.x,
     };
     let top = match align.1 {
         VAlign::Top => 0.0,
-        VAlign::Center => (-height / 2.0).floor(),
-        VAlign::Bottom => -height,
+        VAlign::Center => (-size.y / 2.0).floor(),
+        VAlign::Bottom => -size.y,
     };
-    let quad_min = pos2(
-        ((anchor.x * ppp).trunc() + left) / ppp,
-        ((anchor.y * ppp).trunc() + top) / ppp,
-    );
-    image.paint(painter, quad_min, 0.0, galley, color);
+    pos2(anchor.x.trunc() + left, anchor.y.trunc() + top)
 }
 
 /// The text a pass painted as textures, as the shape the galley path would
@@ -1633,6 +1759,31 @@ fn record_text(ctx: &egui::Context, shape: TextShape) {
         }
         log.1.push(shape);
     });
+}
+
+/// The offset texts a pass painted, with their quads.
+#[cfg(test)]
+fn record_offset(ctx: &egui::Context, text: String, rect: Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let log = d.get_temp_mut_or_default::<(u64, Vec<(String, Rect)>)>(egui::Id::unique(
+            "painted-offsets",
+        ));
+        if log.0 != pass {
+            *log = (pass, Vec::new());
+        }
+        log.1.push((text, rect));
+    });
+}
+
+/// The offset texts the last pass of `ctx` painted, with their quads.
+#[cfg(test)]
+pub(crate) fn painted_offsets(ctx: &egui::Context) -> Vec<(String, Rect)> {
+    ctx.data(|d| {
+        d.get_temp::<(u64, Vec<(String, Rect)>)>(egui::Id::unique("painted-offsets"))
+            .map(|l| l.1)
+            .unwrap_or_default()
+    })
 }
 
 /// The texts the last pass of `ctx` painted as textures.
@@ -1652,7 +1803,7 @@ pub(crate) fn painted_texts(ctx: &egui::Context) -> Vec<TextShape> {
 fn paint_coverage(
     painter: &Painter,
     image: &plot_font::GlyphImage,
-    galley: &egui::Galley,
+    text: &str,
     rect: Rect,
     uv: [Pos2; 4],
     color: Color32,
@@ -1662,7 +1813,7 @@ fn paint_coverage(
     type Cache = HashMap<u64, egui::TextureHandle>;
     let ctx = painter.ctx();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    galley.text().hash(&mut hasher);
+    text.hash(&mut hasher);
     (image.width, image.height, image.coverage.len()).hash(&mut hasher);
     image.coverage.hash(&mut hasher);
     let key = hasher.finish();
@@ -2869,7 +3020,7 @@ fn draw_agg_text(
         pos2(0.0, 1.0),
     ];
     let rect = Rect::from_min_max(rect.min / ppp, rect.max / ppp);
-    paint_coverage(painter, &image, &galley, rect, uv, color);
+    paint_coverage(painter, &image, galley.text(), rect, uv, color);
     #[cfg(test)]
     record_text(painter.ctx(), TextShape::new(origin, galley, color));
 }
@@ -3916,7 +4067,7 @@ mod tests {
             0.0,
             &egui::Context::default(),
         );
-        assert_eq!(xticks.len(), 11, "step 1 over 0..10");
+        assert_eq!(xticks.ticks.len(), 11, "step 1 over 0..10");
         assert!((tick_x(&t, 1.0, 1.0) - (46.5 + 48.1)).abs() < 1e-3);
         assert!((tick_x(&t, 10.0, 1.0) - (527.5)).abs() < 1e-3);
         assert!((tick_y(&t, 10.0, 2.0) - (20.0 - 0.25)).abs() < 1e-3);
@@ -4097,7 +4248,9 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0, 96.0), 4.0).len()
+                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0, 96.0), 4.0)
+                    .ticks
+                    .len()
             };
             assert_eq!(
                 ticks_drawn(height, false, None),
@@ -4113,7 +4266,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, 2, 4.0).len()
+                axis_ticks(&t.y, 2, 4.0).ticks.len()
             };
             assert_eq!(ticks_drawn(height, false, Some(2)), capped, "y2 cap");
             assert_eq!(ticks_drawn(height, true, Some(2)), capped + 1, "extra cap");
@@ -5601,7 +5754,7 @@ mod tests {
         for &(lo, hi, inches, want) in cases {
             let mut axis = Axis::linear(lo, hi);
             axis.scale = Scale::Asinh;
-            let got = asinh_ticks(&axis, inches);
+            let got = asinh_ticks(&axis, inches).ticks;
             assert_eq!(got.len(), want.len(), "{lo}..{hi}: {got:?}");
             for ((gv, gl), (wv, wl)) in got.iter().zip(want) {
                 assert!(
@@ -5627,13 +5780,6 @@ mod tests {
         // nTicks=5 → niceNum(100/5=20, round) = 20 (the finding's example).
         let (_ticks, step) = nice_ticks(0.0, 100.0, 5);
         assert_eq!(step, 20.0);
-    }
-
-    #[test]
-    fn format_tick_uses_step_appropriate_decimals() {
-        assert_eq!(format_tick(2.0, 1.0), "2");
-        assert_eq!(format_tick(0.5, 0.5), "0.5");
-        assert_eq!(format_tick(0.25, 0.05), "0.25");
     }
 
     #[test]
@@ -5785,7 +5931,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         assert!(!ticks.is_empty(), "time-series ticks empty");
         // The week window selects the Days unit -> ISO date labels "YYYY-MM-DD".
         for (_, label) in &ticks {
@@ -5822,7 +5969,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         assert!(!ticks.is_empty(), "time-series ticks empty");
         for (pos, label) in &ticks {
             assert!(
@@ -5853,7 +6001,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let abs = axis_ticks_with_mode(&abs_axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let abs =
+            axis_ticks_with_mode(&abs_axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         // Relative layout: the X values are epoch - offset (start at 0); the offset
         // is supplied so the labels still read absolute.
         let rel_axis = Axis {
@@ -5869,7 +6018,8 @@ mod tests {
             TickMode::TimeSeries,
             TimeZone::Utc,
             offset,
-        );
+        )
+        .ticks;
         assert_eq!(abs.len(), rel.len());
         assert!(!rel.is_empty());
         for ((abs_pos, abs_label), (rel_pos, rel_label)) in abs.iter().zip(&rel) {
@@ -5902,8 +6052,10 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let few = axis_ticks_with_mode(&axis, 5, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let many = axis_ticks_with_mode(&axis, 15, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let few =
+            axis_ticks_with_mode(&axis, 5, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
+        let many =
+            axis_ticks_with_mode(&axis, 15, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         assert!(
             many.len() > few.len(),
             "TimeSeries must honor max_ticks: 15 -> {} ticks vs 5 -> {} ticks",
@@ -5922,8 +6074,9 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let numeric = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
-        let default_path = axis_ticks(&axis, 8, 4.0);
+        let numeric =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0).ticks;
+        let default_path = axis_ticks(&axis, 8, 4.0).ticks;
         assert_eq!(numeric, default_path);
         // And the labels are plain numbers, not dates (no '-' separators after a
         // possible leading sign).
@@ -5945,8 +6098,9 @@ mod tests {
             scale: Scale::Log10,
             inverted: false,
         };
-        let ts = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let log = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
+        let ts =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
+        let log = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0).ticks;
         assert_eq!(ts, log, "log axis should ignore TimeSeries");
     }
 
@@ -5968,9 +6122,9 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let jst_ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, jst, 0.0);
+        let jst_ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, jst, 0.0).ticks;
         let utc_ticks =
-            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         assert!(!jst_ticks.is_empty(), "zoned ticks empty");
         // Every tick sits at local midnight in the zone, and the first label is
         // the zone-local ISO date.
