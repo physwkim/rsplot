@@ -67,17 +67,15 @@ fn frame(button: egui::Rect) -> egui::Rect {
 }
 
 #[test]
-fn the_dock_fill_is_the_visuals_panel_fill() {
+fn the_dock_keeps_the_plot_palette_on_a_dark_host() {
     let (mut h, _) = plot2d();
-    let mut v = rsplot::widget::palette::fusion_visuals();
-    v.panel_fill = egui::Color32::from_gray(100);
-    h.ctx.set_visuals(v);
+    h.ctx.set_visuals(egui::Visuals::dark());
     h.run();
     let img = h.render().expect("headless wgpu render");
     let close = h.get_by_label("Close").rect();
     // The title bar between the float and close buttons is the dock fill.
     let p = img.get_pixel((close.min.x - 5.0) as u32, (close.min.y + 4.0) as u32);
-    assert_eq!([p[0], p[1], p[2]], [100; 3]);
+    assert_eq!([p[0], p[1], p[2]], [239; 3]);
 }
 
 /// A host can put its own panel in the dock frame through the public

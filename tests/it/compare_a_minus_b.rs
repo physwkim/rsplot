@@ -401,7 +401,7 @@ fn status_bar_fields_sit_in_sunken_panels() {
     // Qt `QFrame.WinPanel` + `Sunken` on a 239 panel, measured on silx's
     // render: outer top/left 2/3, inner top/left 100/202, inner
     // bottom/right 100/118, outer bottom/right `lighter(150)`.
-    let bg = ctx.global_style().visuals.panel_fill;
+    let bg = rsplot::widget::palette::fusion_visuals().panel_fill;
     let f = |num: u32, den: u32| {
         let c = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
         egui::Color32::from_rgb(c(bg.r()), c(bg.g()), c(bg.b()))
@@ -544,7 +544,7 @@ fn status_bar_labels_take_their_qt_size_hints() {
     });
     show_frame(&ctx, &mut v);
     let out = show_frame(&ctx, &mut v);
-    let bg = ctx.global_style().visuals.panel_fill;
+    let bg = rsplot::widget::palette::fusion_visuals().panel_fill;
     let outer = egui::Color32::from_rgb(
         ((u32::from(bg.r()) * 2 + 1) / 3) as u8,
         ((u32::from(bg.g()) * 2 + 1) / 3) as u8,

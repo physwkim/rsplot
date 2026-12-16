@@ -1857,7 +1857,9 @@ impl MaskToolsWidget {
     /// boxes (silx `MaskToolsWidget`; its Threshold and Other tools groups need
     /// the plot's image, so `Plot2D`'s mask dock adds them).
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
-        MaskPanel::show(ui, |panel| self.show_tool_groups(panel));
+        crate::widget::palette::with_plot_palette(ui, |ui| {
+            MaskPanel::show(ui, |panel| self.show_tool_groups(panel));
+        })
     }
 
     /// The Mask and Draw tools group boxes, the top of the mask panel.

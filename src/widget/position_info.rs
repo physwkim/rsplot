@@ -268,16 +268,18 @@ impl PositionInfo {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        // `QWidget` background, no rule and no margin (PositionInfo.py:123);
-        // one `QLabel` high: `QFontMetrics.height()`.
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
-        let fill = ui.visuals().panel_fill;
-        egui::Panel::bottom(id)
-            .frame(egui::Frame::NONE.fill(fill))
-            .show_separator_line(false)
-            .exact_size(row_height)
-            .show(ui, |ui| self.ui_with_extra(ui, cursor, snapped, extra));
+        crate::widget::palette::with_plot_palette(ui, |ui| {
+            // `QWidget` background, no rule and no margin (PositionInfo.py:123);
+            // one `QLabel` high: `QFontMetrics.height()`.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+            let fill = ui.visuals().panel_fill;
+            egui::Panel::bottom(id)
+                .frame(egui::Frame::NONE.fill(fill))
+                .show_separator_line(false)
+                .exact_size(row_height)
+                .show(ui, |ui| self.ui_with_extra(ui, cursor, snapped, extra));
+        })
     }
 
     /// [`Self::ui_snapped`] with `extra` `(label, value)` columns after the
@@ -290,72 +292,74 @@ impl PositionInfo {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        let font = crate::widget::qt_font_metrics::text_font(
-            ui.ctx(),
-            &egui::TextStyle::Body.resolve(ui.style()),
-        );
-        let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
-        // The labels are top-aligned, whole-pixel boxes, as in a QHBoxLayout.
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = row_height;
-            ui.horizontal_top(|ui| {
-                // The values opt back into selection.
-                crate::widget::palette::qwidget_defaults(ui);
-                // QHBoxLayout's default spacing between the labels.
-                ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
-                let values = self.values(cursor);
-                let columns: Vec<(&str, String)> = self
-                    .converters
-                    .iter()
-                    .map(|(label, _func)| label.as_str())
-                    .zip(values)
-                    .chain(extra.iter().map(|(label, value)| (*label, value.clone())))
-                    .collect();
-                // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
-                let bold = crate::widget::qt_font_metrics::text_font(
-                    ui.ctx(),
-                    &crate::widget::plot_font::bold_font_id(ui.ctx(), font.size),
-                );
-                // The names keep their width; the values give up what the row
-                // lacks, down to `ElidedLabel`'s "..." (ElidedLabel.py:58-64).
-                let names: f32 = columns
-                    .iter()
-                    .map(|(label, _)| name_width(ui, &bold, label))
-                    .sum();
-                let gaps = LAYOUT_SPACING * (2 * columns.len()).saturating_sub(1) as f32;
-                let hints: Vec<f32> = columns
-                    .iter()
-                    .map(|(_, value)| value_box_width(ui, &font, value))
-                    .collect();
-                let least =
-                    crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "...")
-                        .ceil();
-                let space = (ui.available_width() - names - gaps).floor();
-                let boxes = shrink_boxes(&hints, least, space);
-                for ((label, value), box_width) in columns.into_iter().zip(boxes) {
-                    let text_color = ui.visuals().text_color();
-                    let name = egui::RichText::new(format!("{label}:"))
-                        .font(bold.clone())
-                        .color(text_color);
-                    qt_label(
-                        ui,
-                        &bold,
-                        egui::vec2(name_width(ui, &bold, label), row_height),
-                        |ui| {
-                            ui.label(name);
-                        },
+        crate::widget::palette::with_plot_palette(ui, |ui| {
+            let font = crate::widget::qt_font_metrics::text_font(
+                ui.ctx(),
+                &egui::TextStyle::Body.resolve(ui.style()),
+            );
+            let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+            // The labels are top-aligned, whole-pixel boxes, as in a QHBoxLayout.
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = row_height;
+                ui.horizontal_top(|ui| {
+                    // The values opt back into selection.
+                    crate::widget::palette::qwidget_defaults(ui);
+                    // QHBoxLayout's default spacing between the labels.
+                    ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
+                    let values = self.values(cursor);
+                    let columns: Vec<(&str, String)> = self
+                        .converters
+                        .iter()
+                        .map(|(label, _func)| label.as_str())
+                        .zip(values)
+                        .chain(extra.iter().map(|(label, value)| (*label, value.clone())))
+                        .collect();
+                    // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
+                    let bold = crate::widget::qt_font_metrics::text_font(
+                        ui.ctx(),
+                        &crate::widget::plot_font::bold_font_id(ui.ctx(), font.size),
                     );
-                    qt_label(ui, &font, egui::vec2(box_width, row_height), |ui| {
-                        let mut value = egui::RichText::new(value);
-                        if !snapped {
-                            value = value.color(egui::Color32::RED);
-                        }
-                        // Elided with the full text as the tooltip.
-                        ui.add(egui::Label::new(value).truncate().selectable(true));
-                    });
-                }
+                    // The names keep their width; the values give up what the row
+                    // lacks, down to `ElidedLabel`'s "..." (ElidedLabel.py:58-64).
+                    let names: f32 = columns
+                        .iter()
+                        .map(|(label, _)| name_width(ui, &bold, label))
+                        .sum();
+                    let gaps = LAYOUT_SPACING * (2 * columns.len()).saturating_sub(1) as f32;
+                    let hints: Vec<f32> = columns
+                        .iter()
+                        .map(|(_, value)| value_box_width(ui, &font, value))
+                        .collect();
+                    let least =
+                        crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "...")
+                            .ceil();
+                    let space = (ui.available_width() - names - gaps).floor();
+                    let boxes = shrink_boxes(&hints, least, space);
+                    for ((label, value), box_width) in columns.into_iter().zip(boxes) {
+                        let text_color = ui.visuals().text_color();
+                        let name = egui::RichText::new(format!("{label}:"))
+                            .font(bold.clone())
+                            .color(text_color);
+                        qt_label(
+                            ui,
+                            &bold,
+                            egui::vec2(name_width(ui, &bold, label), row_height),
+                            |ui| {
+                                ui.label(name);
+                            },
+                        );
+                        qt_label(ui, &font, egui::vec2(box_width, row_height), |ui| {
+                            let mut value = egui::RichText::new(value);
+                            if !snapped {
+                                value = value.color(egui::Color32::RED);
+                            }
+                            // Elided with the full text as the tooltip.
+                            ui.add(egui::Label::new(value).truncate().selectable(true));
+                        });
+                    }
+                });
             });
-        });
+        })
     }
 }
 
@@ -1218,13 +1222,11 @@ mod converter_error_tests {
     }
 
     #[test]
-    fn field_names_follow_the_visuals_text_colour() {
+    fn field_names_keep_the_plot_palette_on_a_dark_host() {
         use crate::test_util::HeadlessRun;
         let bar = PositionInfo::with_xy();
         let ctx = egui::Context::default();
-        let mut v = crate::widget::palette::fusion_visuals();
-        v.override_text_color = Some(egui::Color32::from_rgb(200, 10, 20));
-        ctx.set_visuals(v);
+        ctx.set_visuals(egui::Visuals::dark());
         let mut out = None;
         for _ in 0..2 {
             out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
@@ -1232,10 +1234,7 @@ mod converter_error_tests {
             }));
         }
         let shapes = out.unwrap().shapes;
-        assert_eq!(
-            label_format(&shapes, "X:").color,
-            egui::Color32::from_rgb(200, 10, 20)
-        );
+        assert_eq!(label_format(&shapes, "X:").color, egui::Color32::BLACK);
     }
 
     #[test]
