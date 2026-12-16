@@ -896,6 +896,16 @@ impl<'a> PlotView<'a> {
             painter.add(data_callback(run));
         }
 
+        // The limits may have moved since the layout measured the labels: the
+        // extra axes and the titles clear the labels as drawn, and the gutters
+        // catch up on the next frame.
+        let text = chrome::axis_text(painter, plot, area);
+        if laid_text.fits(chrome_layout.plot, area, &chrome_request)
+            && !text.fits(chrome_layout.plot, area, &chrome_request)
+        {
+            ui.ctx().request_repaint();
+        }
+
         // Chrome (egui), drawn on top of / in the gutters around the data layer.
         // Per-axis tick mode routes date-time axes through dtime_ticks. When the
         // axes are hidden the frame/ticks/labels are not drawn (silx
@@ -914,10 +924,11 @@ impl<'a> PlotView<'a> {
             if plot.has_right_axis() {
                 chrome::draw_y2_ticks(painter, &transform_right, &style, plot.y_max_ticks);
             }
-            // Extra stacked axes: each draws against its own transform at the
-            // slot the layout reserved. An axis with no range (no transform) is
-            // skipped (nothing to scale).
-            for (i, slot) in chrome_layout.extra.iter().enumerate() {
+            // Extra stacked axes: each draws against its own transform, past
+            // the text of the axis before it. An axis with no range (no
+            // transform) is skipped (nothing to scale).
+            let slots = chrome::extra_slots(area, &chrome_request, &text);
+            for (i, slot) in slots.iter().enumerate() {
                 if let Some(Some(t)) = extra_transforms.get(i) {
                     chrome::draw_extra_y_ticks(
                         painter,
@@ -958,14 +969,6 @@ impl<'a> PlotView<'a> {
             let x_label = plot.displayed_x_label();
             let y_label = plot.displayed_y_label();
             let y2_label = plot.displayed_y2_label();
-            // The limits may have moved since the layout measured the labels:
-            // the titles clear the labels as drawn, and the gutters catch up
-            // on the next frame.
-            let text = chrome::axis_text(painter, plot, area);
-            let gutters = chrome_layout.plot;
-            if laid_text.fits(gutters, area) && !text.fits(gutters, area) {
-                ui.ctx().request_repaint();
-            }
             chrome::draw_labels_clearing(
                 painter,
                 chrome_layout.plot,
@@ -976,7 +979,7 @@ impl<'a> PlotView<'a> {
                     y: y_label.as_deref(),
                     y2: y2_label.as_deref(),
                 },
-                with_y2,
+                &chrome_request,
                 &style,
                 &text,
             );
@@ -3809,9 +3812,19 @@ mod tests {
         let (r, l) = (found("×109"), found("×10\u{2212}10"));
         assert_eq!(r.bottom(), above, "right extra axis");
         assert_eq!(l.bottom(), above, "left extra axis");
-        // The first extra axis on each side has its spine on the frame line.
+        // The first right extra axis has its spine on the frame line, the
+        // first left one stacks past the y axis' labels.
         assert_eq!(r.left(), (area.right() + 0.5).trunc(), "right extra axis");
-        assert_eq!(l.right(), (area.left() - 0.5).trunc(), "left extra axis");
+        let y_labels: Vec<Rect> = chrome::painted_texts(&ctx)
+            .iter()
+            .filter(|t| ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"].contains(&t.galley.text()))
+            .map(ink_rect)
+            .filter(|r| r.right() < area.left())
+            .collect();
+        assert_eq!(y_labels.len(), 6, "y labels");
+        for y in y_labels {
+            assert!(l.right() < y.left(), "left extra axis {l:?} over {y:?}");
+        }
     }
 
     #[test]
@@ -3880,6 +3893,64 @@ mod tests {
                 side(titles[0], &|r| r.top() > area.bottom());
                 side(titles[1], &|r| r.right() < area.left());
                 side(titles[2], &|r| r.left() > area.right());
+            }
+        }
+    }
+
+    /// Extra axes stack outward past the text of the axis before them: on the
+    /// left past the y axis, on the right past the y2 axis or from the frame
+    /// without one. Whatever their labels, titles and offset texts, nothing
+    /// beside the data area runs into anything else, and the gutters grow to
+    /// hold it all on screen.
+    #[test]
+    fn extra_axes_stack_past_the_text_of_the_axes_before_them() {
+        use crate::core::transform::AxisSide;
+        let extras = [
+            (AxisSide::Left, (0.0, 1e12), Some("Flux")),
+            (AxisSide::Right, (-0.00025, 0.0001), Some("Drift")),
+            (AxisSide::Left, (1e6, 1e6 + 10.0), None),
+            (AxisSide::Right, (0.0, 1000.0), Some("Pressure (mbar)")),
+        ];
+        for (screen, y2) in [
+            (egui::vec2(900.0, 500.0), true),
+            (egui::vec2(900.0, 500.0), false),
+            (egui::vec2(700.0, 400.0), true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, -1e9, 1e9);
+            plot.y2 = (1e6, 1e6 + 10.0);
+            plot.set_right_axis(y2);
+            plot.y_label = Some("Counts".into());
+            plot.y2_label = Some("Derivative".into());
+            for (side, range, label) in extras {
+                let i = plot.add_extra_axis(side);
+                let ax = plot.extra_axis_mut(i).expect("added");
+                ax.range = Some(range);
+                ax.label = label.map(Into::into);
+            }
+            run_frame(&ctx, &mut plot, screen_input(screen));
+            let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+            let case = format!("{screen:?} y2 {y2}");
+            let texts = chrome::painted_texts(&ctx);
+            for title in ["Counts", "Flux", "Drift", "Pressure (mbar)"] {
+                assert!(
+                    texts.iter().any(|t| t.galley.text() == title),
+                    "{case}: {title} drawn"
+                );
+            }
+            let mut beside: Vec<(String, Rect)> = texts
+                .iter()
+                .map(|t| (t.galley.text().to_owned(), ink_rect(t)))
+                .filter(|(_, r)| r.right() < area.left() || r.left() > area.right())
+                .collect();
+            beside.extend(chrome::painted_offsets(&ctx));
+            let screen_rect = Rect::from_min_size(Pos2::ZERO, screen);
+            for (i, (a, at)) in beside.iter().enumerate() {
+                assert!(screen_rect.contains_rect(*at), "{case}: {a} {at:?} outside");
+                for (b, bt) in &beside[i + 1..] {
+                    assert!(!at.intersects(*bt), "{case}: {a} {at:?} over {b} {bt:?}");
+                }
             }
         }
     }

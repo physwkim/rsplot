@@ -66,8 +66,9 @@ pub struct ChromeLayout {
     /// Colorbar strip rect, or `None` when the plot has no colormap.
     pub colorbar: Option<Rect>,
     /// Tick/label placement for each extra Y axis, aligned by index to the
-    /// requested [`ChromeRequest::extra`] (and thus to `Plot::extra`). Empty when
-    /// no extra axes are requested or the axes are hidden.
+    /// requested [`ChromeRequest::extra`] (and thus to `Plot::extra`), from
+    /// the text the layout measured ([`extra_slots`]). Empty when no extra
+    /// axes are requested or the axes are hidden.
     pub extra: Vec<ExtraAxisSlot>,
 }
 
@@ -76,13 +77,14 @@ pub struct ChromeLayout {
 pub struct ExtraAxisChrome {
     /// Which gutter the axis stacks into.
     pub side: AxisSide,
-    /// Whether the axis has a label (reserves extra outer space for it).
+    /// Whether the axis has a label. Unused by the layout, which sizes the
+    /// title from the measured [`AxisText::extra`].
     pub label: bool,
 }
 
 /// Where an extra Y axis' spine, ticks, and label are drawn, computed by
-/// [`layout`]. `baseline_x` is the x of the vertical spine (ticks extend outward
-/// from it); `label_x` is the x of the rotated axis-label center.
+/// [`extra_slots`]. `baseline_x` is the x of the vertical spine (ticks extend
+/// outward from it); `label_x` is the x of the rotated axis-label center.
 #[derive(Clone, Copy, Debug)]
 pub struct ExtraAxisSlot {
     /// Which gutter the axis is drawn in.
@@ -97,13 +99,9 @@ pub struct ExtraAxisSlot {
 /// (GLPlotFrame.py:70, _PlotAxis.py:224).
 const TICK_LENGTH: f32 = 5.0;
 
-// Width of one extra (or y2) axis slot: its tick labels.
-const EXTRA_AXIS_W: f32 = 52.0;
 // The interactive (histogram) colorbar takes a column for the whole
 // HistogramColorBar (value histogram + gradient strip + level labels). Matches `INTERACTIVE_COLORBAR_WIDTH` in `high_level.rs`.
 const CBAR_INTERACTIVE_WIDTH: f32 = 175.0;
-// Width of a rotated axis label beside an extra axis.
-const LABEL_H: f32 = 16.0;
 
 /// What the chrome lays out around the data area: the plot's margins, plus the
 /// interactive colorbar column and the extra axes.
@@ -116,8 +114,7 @@ pub struct ChromeRequest {
     /// right edge outside the margins. The static `ColorBarWidget` is not
     /// chrome: the plot allocates it as a column beside the chrome rect.
     pub colorbar: bool,
-    /// A secondary right (y2) axis; its ticks take the first slot beside the
-    /// data area that extra right axes stack after.
+    /// A secondary right (y2) axis; extra right axes stack past its text.
     pub y2: bool,
     /// Whether the axes (frame/ticks/labels) are *hidden* (the inverse of silx
     /// `isAxesDisplayed`). The margins are then zero so the data area fills the
@@ -126,22 +123,29 @@ pub struct ChromeRequest {
     /// `!Plot::axes_displayed()`.
     pub axes_hidden: bool,
     /// Extra Y axes to stack beside the data area, in `Plot::extra` order. An
-    /// rsplot extension (silx has no extra axes): they are drawn inside the
-    /// margins like y2. Honored only when the axes are shown.
+    /// rsplot extension (silx has no extra axes): they stack past the y and
+    /// y2 axes' text, and [`layout_clearing`] grows the gutters to hold them.
+    /// Honored only when the axes are shown.
     pub extra: Vec<ExtraAxisChrome>,
 }
 
 /// Clear room between an axis' tick labels and its title, logical px.
 const TITLE_GAP: f32 = 4.0;
 
-/// How far one axis' text reaches out from the data area, logical px: its
-/// tick labels as drawn (with the x axis' offset text, which sits in the
-/// title's band), from the data area's edge to their far edge, and its
-/// title's thickness across the axis (`0` without one).
+/// Clear room between an axis' text and the spine of the axis stacked past
+/// it, whose tick marks point back across it.
+const STACK_GAP: f32 = TICK_LENGTH + TITLE_GAP;
+
+/// How far one axis' text reaches out from its spine, logical px: its tick
+/// labels as drawn (with the x axis' offset text, which sits in the title's
+/// band), from the spine to their far edge, its title's thickness across the
+/// axis (`0` without one), and how far a y axis' offset text, set above the
+/// data area, reaches out past the spine.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AxisReach {
     pub ticks: f32,
     pub title: f32,
+    pub offset: f32,
 }
 
 impl AxisReach {
@@ -154,30 +158,119 @@ impl AxisReach {
             0.0
         }
     }
+
+    /// How far the text reaches out from the spine, the labels and the
+    /// title side by side or the offset text above them: an axis stacked
+    /// past this one starts there.
+    pub fn width(self) -> f32 {
+        let side = if self.title > 0.0 {
+            self.ticks + TITLE_GAP + self.title
+        } else {
+            self.ticks
+        };
+        side.max(self.offset)
+    }
 }
 
-/// The [`AxisReach`] of the x axis below the data area, the y axis left of it
-/// and the y2 axis right of it (zero when not drawn).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The [`AxisReach`] of the x axis below the data area, the y axis left of it,
+/// the y2 axis right of it and each extra axis (zero when not drawn).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AxisText {
     pub bottom: AxisReach,
     pub left: AxisReach,
     pub right: AxisReach,
+    /// In [`ChromeRequest::extra`] order; a missing entry has no text.
+    pub extra: Vec<AxisReach>,
 }
 
 impl AxisText {
+    /// The gutters below, left and right of the data area this text takes,
+    /// with the extra axes `req` asks for stacked past the y and y2 axes.
+    pub fn gutters(&self, req: &ChromeRequest) -> [f32; 3] {
+        let [left, right] = stack(req, self).ends;
+        [
+            self.bottom.room(),
+            left.unwrap_or(self.left.room()),
+            right.unwrap_or(self.right.room()),
+        ]
+    }
+
     /// Whether the gutters around `area` in `plot` hold this text.
-    pub fn fits(&self, plot: Rect, area: Rect) -> bool {
-        self.bottom.room().ceil() <= plot.bottom() - area.bottom()
-            && self.left.room().ceil() <= area.left() - plot.left()
-            && self.right.room().ceil() <= plot.right() - area.right()
+    pub fn fits(&self, plot: Rect, area: Rect, req: &ChromeRequest) -> bool {
+        let [bottom, left, right] = self.gutters(req).map(f32::ceil);
+        bottom <= plot.bottom() - area.bottom()
+            && left <= area.left() - plot.left()
+            && right <= plot.right() - area.right()
     }
 }
 
+/// The extra axes stacked out from the data area, each [`STACK_GAP`] past
+/// the text of the axis before it on its side: the y axis on the left, the y2
+/// axis on the right, or the frame itself without one.
+struct Stack {
+    /// Each extra axis' side, and its spine's and title centre's distances
+    /// out from the data area's edge.
+    slots: Vec<(AxisSide, f32, f32)>,
+    /// How far the left and the right stacks reach, `None` without extra
+    /// axes on that side.
+    ends: [Option<f32>; 2],
+}
+
+fn stack(req: &ChromeRequest, text: &AxisText) -> Stack {
+    let mut reach = [Some(text.left.width()), req.y2.then(|| text.right.width())];
+    let mut ends = [None; 2];
+    let slots = req
+        .extra
+        .iter()
+        .enumerate()
+        .map(|(i, ax)| {
+            let k = match ax.side {
+                AxisSide::Left => 0,
+                AxisSide::Right => 1,
+            };
+            let own = text.extra.get(i).copied().unwrap_or_default();
+            let spine = reach[k].map_or(0.0, |r| r + STACK_GAP);
+            reach[k] = Some(spine + own.width());
+            ends[k] = reach[k];
+            (
+                ax.side,
+                spine,
+                spine + own.ticks + TITLE_GAP + 0.5 * own.title,
+            )
+        })
+        .collect();
+    Stack { slots, ends }
+}
+
+/// Where the extra axes `req` asks for sit beside `area`, each stacked past
+/// the `text` of the axis before it on its side.
+pub fn extra_slots(area: Rect, req: &ChromeRequest, text: &AxisText) -> Vec<ExtraAxisSlot> {
+    if req.axes_hidden {
+        return Vec::new();
+    }
+    stack(req, text)
+        .slots
+        .into_iter()
+        .map(|(side, spine, label)| match side {
+            AxisSide::Left => ExtraAxisSlot {
+                side,
+                baseline_x: area.left() - spine,
+                label_x: area.left() - label,
+            },
+            AxisSide::Right => ExtraAxisSlot {
+                side,
+                baseline_x: area.right() + spine,
+                label_x: area.right() + label,
+            },
+        })
+        .collect()
+}
+
 /// Size the data area by the margins (silx `GLPlotFrame.margins`) and place the
-/// interactive colorbar column and the extra axes. The colorbar column is taken
-/// from the right of `full` before the margins apply, as silx's `ColorBarWidget`
-/// sits outside the plot widget.
+/// interactive colorbar column and the extra axes, stacked as if no axis had
+/// text ([`layout_clearing`] stacks them past the text it measures). The
+/// colorbar column is taken from the right of `full` before the margins apply,
+/// as silx's `ColorBarWidget` sits outside the plot widget.
 pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
     let plot = plot_rect(full, req);
     let margins = if req.axes_hidden {
@@ -185,13 +278,20 @@ pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
     } else {
         req.margins
     };
-    place(full, plot, margins.data_area(plot), req)
+    place(
+        full,
+        plot,
+        margins.data_area(plot),
+        req,
+        &AxisText::default(),
+    )
 }
 
 /// [`layout`] with each gutter grown past silx's margin where the axis' tick
 /// labels and title, as `measure` finds them for a data area, do not fit side
-/// by side (silx keeps its margins and draws the title over wide labels).
-/// Returns the text `measure` finds for the returned data area.
+/// by side (silx keeps its margins and draws the title over wide labels), or
+/// where the extra axes stacked past them do not fit. Returns the text
+/// `measure` finds for the returned data area.
 pub fn layout_clearing(
     full: Rect,
     req: &ChromeRequest,
@@ -222,13 +322,12 @@ pub fn layout_clearing(
     let mut area = silx_area;
     loop {
         let text = measure(area);
-        let rooms = [text.bottom, text.left, text.right].map(|r| r.room().ceil());
-        for (gutter, room) in gutters.iter_mut().zip(rooms) {
-            *gutter = gutter.max(room);
+        for (gutter, room) in gutters.iter_mut().zip(text.gutters(req)) {
+            *gutter = gutter.max(room.ceil());
         }
         let next = area_for(gutters);
         if next == area {
-            return (place(full, plot, area, req), text);
+            return (place(full, plot, area, req, &text), text);
         }
         area = next;
     }
@@ -250,56 +349,24 @@ fn plot_rect(full: Rect, req: &ChromeRequest) -> Rect {
 }
 
 /// The colorbar column and the extra axes around `data_area`.
-fn place(full: Rect, plot: Rect, data_area: Rect, req: &ChromeRequest) -> ChromeLayout {
+fn place(
+    full: Rect,
+    plot: Rect,
+    data_area: Rect,
+    req: &ChromeRequest,
+    text: &AxisText,
+) -> ChromeLayout {
     let colorbar = req.colorbar.then(|| {
         Rect::from_min_max(
             pos2(plot.right(), data_area.top()),
             pos2(full.right(), data_area.bottom()),
         )
     });
-    if req.axes_hidden {
-        return ChromeLayout {
-            plot,
-            data_area,
-            colorbar,
-            extra: Vec::new(),
-        };
-    }
-
-    // Extra axes stack outward from the data area; y2 owns the first right slot.
-    let mut right_cursor = data_area.right() + if req.y2 { EXTRA_AXIS_W } else { 0.0 };
-    let mut left_cursor = data_area.left();
-    let mut extra = Vec::with_capacity(req.extra.len());
-    for ax in &req.extra {
-        let slot = EXTRA_AXIS_W + if ax.label { LABEL_H } else { 0.0 };
-        let entry = match ax.side {
-            AxisSide::Right => {
-                let baseline_x = right_cursor;
-                right_cursor += slot;
-                ExtraAxisSlot {
-                    side: ax.side,
-                    baseline_x,
-                    label_x: baseline_x + EXTRA_AXIS_W + LABEL_H * 0.5,
-                }
-            }
-            AxisSide::Left => {
-                let baseline_x = left_cursor;
-                left_cursor -= slot;
-                ExtraAxisSlot {
-                    side: ax.side,
-                    baseline_x,
-                    label_x: baseline_x - EXTRA_AXIS_W - LABEL_H * 0.5,
-                }
-            }
-        };
-        extra.push(entry);
-    }
-
     ChromeLayout {
         plot,
         data_area,
         colorbar,
-        extra,
+        extra: extra_slots(data_area, req, text),
     }
 }
 
@@ -675,10 +742,15 @@ fn image_size(painter: &Painter, galley: &egui::Galley, raster: Raster) -> Optio
 }
 
 /// The [`AxisText`] of `plot` drawn with the data area `area`: the tick
-/// labels [`draw_axes_with_x_tick_mode`] and [`draw_y2_ticks`] keep there, as
-/// far as their [`TextImage`] quads reach, and the thickness of the x, y and
-/// y2 titles [`draw_labels_clearing`] draws.
+/// labels [`draw_axes_with_x_tick_mode`], [`draw_y2_ticks`] and
+/// [`draw_extra_y_ticks`] keep there, as far as their [`TextImage`] quads
+/// reach, their offset texts, and the thickness of the x, y and y2 titles
+/// [`draw_labels_clearing`] draws and of the extra axes' titles. None while
+/// the axes are hidden.
 pub fn axis_text(painter: &Painter, plot: &Plot, area: Rect) -> AxisText {
+    if !plot.axes_displayed() {
+        return AxisText::default();
+    }
     let ctx = painter.ctx();
     let (ppp, dpi) = (ctx.pixels_per_point(), dots_per_inch(ctx));
     let font = plot_font::text_font(ctx);
@@ -719,33 +791,59 @@ pub fn axis_text(painter: &Painter, plot: &Plot, area: Rect) -> AxisText {
             0.0
         }
     };
+    let ends = AxisEnds::of(ctx, area);
     // silx sets the x offset text in the title's band: the title clears it.
-    let x_offset = offset_quad(ctx, &xticks.offset, AxisEnds::of(ctx, area).x_offset())
+    let x_offset = offset_quad(ctx, &xticks.offset, ends.x_offset())
         .map_or(0.0, |(_, rect)| rect.bottom() - area.bottom());
-    let mut text = AxisText {
+    // A y offset text reaches out from its spine as far as from the frame.
+    let offset_reach = |offset: &TickOffset, side: AxisSide| match side {
+        AxisSide::Left => offset_quad(ctx, offset, ends.y_offset())
+            .map_or(0.0, |(_, rect)| area.left() - rect.left()),
+        AxisSide::Right => offset_quad(ctx, offset, ends.y2_offset())
+            .map_or(0.0, |(_, rect)| rect.right() - area.right()),
+    };
+    let side_reach = |t: &Transform, side: AxisSide, label: Option<String>| {
+        let ticks = axis_ticks(
+            &t.y,
+            y_tick_count(plot.y_max_ticks, area.height(), ppp, dpi),
+            axis_length_in(area.height(), ppp, dpi),
+        );
+        AxisReach {
+            ticks: match side {
+                AxisSide::Left => reach(widest(&ticks.ticks, t), 2.0),
+                AxisSide::Right => reach(widest(&ticks.ticks, t), 0.0),
+            },
+            title: title(label),
+            offset: offset_reach(&ticks.offset, side),
+        }
+    };
+    AxisText {
         bottom: AxisReach {
             ticks: reach(tallest, 0.0).max(x_offset),
             title: title(plot.displayed_x_label()),
+            offset: 0.0,
         },
         left: AxisReach {
             ticks: reach(widest(&yticks.ticks, &t), 2.0),
             title: title(plot.displayed_y_label()),
+            offset: offset_reach(&yticks.offset, AxisSide::Left),
         },
-        right: AxisReach::default(),
-    };
-    if plot.has_right_axis() {
-        let t2 = plot.transform_y2_fitted(area);
-        let y2ticks = axis_ticks(
-            &t2.y,
-            y_tick_count(plot.y_max_ticks, area.height(), ppp, dpi),
-            axis_length_in(area.height(), ppp, dpi),
-        );
-        text.right = AxisReach {
-            ticks: reach(widest(&y2ticks.ticks, &t2), 0.0),
-            title: title(plot.displayed_y2_label()),
-        };
+        right: if plot.has_right_axis() {
+            let t2 = plot.transform_y2_fitted(area);
+            side_reach(&t2, AxisSide::Right, plot.displayed_y2_label())
+        } else {
+            AxisReach::default()
+        },
+        extra: (0..plot.extra.len())
+            .map(|i| {
+                let ax = &plot.extra[i];
+                plot.transform_extra_fitted(i, area)
+                    .map_or_else(AxisReach::default, |te| {
+                        side_reach(&te, ax.side, ax.label.clone())
+                    })
+            })
+            .collect(),
     }
-    text
 }
 
 /// Draw the frame, ticks, and tick labels around the data area. The grid is
@@ -1400,15 +1498,17 @@ pub fn draw_labels(
     draw_titles(painter, full, area, labels, with_y2, style, silx);
 }
 
-/// [`draw_labels`] with each axis title clear of the tick labels `text`
-/// measured: at silx's place unless that comes within [`TITLE_GAP`] of them,
-/// else just past them, and inside `full` when the gutter holds both.
+/// [`draw_labels`] for the layout `req` asks for, with each axis title clear
+/// of the tick labels `text` measured: at silx's place unless that comes
+/// within [`TITLE_GAP`] of them, else just past them, and inside `full` when
+/// the gutter holds both. A y or y2 title with extra axes stacked past it
+/// sits just past its labels, where the stack counts it.
 pub fn draw_labels_clearing(
     painter: &Painter,
     full: Rect,
     area: Rect,
     labels: &Labels,
-    with_y2: bool,
+    req: &ChromeRequest,
     style: &Style,
     text: &AxisText,
 ) {
@@ -1418,18 +1518,25 @@ pub fn draw_labels_clearing(
         y: area.left() - text.left.ticks - TITLE_GAP,
         y2: area.right() + text.right.ticks + TITLE_GAP,
     };
+    let stacked = |side| req.extra.iter().any(|ax| ax.side == side);
     let anchors = TitleAnchors {
         x: silx
             .x
             .clamp(clear.x, (full.bottom() - text.bottom.title).max(clear.x)),
-        y: silx
-            .y
-            .clamp((full.left() + text.left.title).min(clear.y), clear.y),
-        y2: silx
-            .y2
-            .clamp(clear.y2, (full.right() - text.right.title).max(clear.y2)),
+        y: if stacked(AxisSide::Left) {
+            clear.y
+        } else {
+            silx.y
+                .clamp((full.left() + text.left.title).min(clear.y), clear.y)
+        },
+        y2: if stacked(AxisSide::Right) {
+            clear.y2
+        } else {
+            silx.y2
+                .clamp(clear.y2, (full.right() - text.right.title).max(clear.y2))
+        },
     };
-    draw_titles(painter, full, area, labels, with_y2, style, anchors);
+    draw_titles(painter, full, area, labels, req.y2, style, anchors);
 }
 
 /// Where the axis titles go: the x title's top, the y title's right edge and
@@ -6349,6 +6456,7 @@ mod tests {
                 bottom: AxisReach {
                     ticks: 20.0,
                     title: 15.0,
+                    ..Default::default()
                 },
                 left: AxisReach {
                     ticks: if area.width() < silx.width() - 2.0 {
@@ -6357,12 +6465,81 @@ mod tests {
                         80.0
                     },
                     title: 15.0,
+                    ..Default::default()
                 },
-                right: AxisReach::default(),
+                ..Default::default()
             };
             let (l, text) = layout_clearing(full, &req, measure);
             assert_eq!(text, measure(l.data_area), "{narrower}");
-            assert!(text.fits(l.plot, l.data_area), "{narrower}");
+            assert!(text.fits(l.plot, l.data_area, &req), "{narrower}");
+        }
+    }
+
+    /// Each extra axis' spine sits [`STACK_GAP`] past the text of the axis
+    /// before it on its side, its labels and title or its offset text when
+    /// that reaches further: the y axis on the left, the y2 axis on the right
+    /// or the frame without one. The gutters grow to hold the stacks.
+    #[test]
+    fn layout_clearing_stacks_extra_axes_past_the_text_before_them() {
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 500.0));
+        let reach = |ticks, title, offset| AxisReach {
+            ticks,
+            title,
+            offset,
+        };
+        for y2 in [true, false] {
+            let req = ChromeRequest {
+                y2,
+                extra: [
+                    AxisSide::Left,
+                    AxisSide::Right,
+                    AxisSide::Left,
+                    AxisSide::Right,
+                ]
+                .map(|side| ExtraAxisChrome { side, label: true })
+                .to_vec(),
+                ..Default::default()
+            };
+            let text = AxisText {
+                bottom: reach(20.0, 15.0, 0.0),
+                // The offset text reaches past the labels and title (59).
+                left: reach(40.0, 15.0, 70.0),
+                right: if y2 {
+                    reach(30.0, 0.0, 10.0)
+                } else {
+                    AxisReach::default()
+                },
+                extra: vec![
+                    reach(50.0, 15.0, 30.0),
+                    reach(35.0, 15.0, 80.0),
+                    reach(30.0, 0.0, 0.0),
+                    reach(60.0, 15.0, 0.0),
+                ],
+            };
+            let (l, laid) = layout_clearing(full, &req, |_| text.clone());
+            let (area, slots) = (l.data_area, &l.extra);
+            assert!(laid.fits(l.plot, area, &req), "y2 {y2}");
+            assert_eq!(area.left() - slots[0].baseline_x, 70.0 + STACK_GAP);
+            assert_eq!(
+                area.left() - slots[2].baseline_x,
+                70.0 + STACK_GAP + 69.0 + STACK_GAP
+            );
+            let first_right = if y2 { 30.0 + STACK_GAP } else { 0.0 };
+            assert_eq!(slots[1].baseline_x - area.right(), first_right, "y2 {y2}");
+            assert_eq!(
+                slots[3].baseline_x - area.right(),
+                first_right + 80.0 + STACK_GAP,
+                "y2 {y2}"
+            );
+            assert_eq!(
+                slots[0].baseline_x - slots[0].label_x,
+                50.0 + TITLE_GAP + 7.5
+            );
+            assert!(slots[2].baseline_x - 30.0 >= l.plot.left(), "y2 {y2}");
+            assert!(
+                slots[3].baseline_x + 60.0 + TITLE_GAP + 15.0 <= l.plot.right(),
+                "y2 {y2}"
+            );
         }
     }
 
