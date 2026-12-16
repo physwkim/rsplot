@@ -601,6 +601,8 @@ pub struct Plot {
     /// The data area the aspect fit last used; lets limit writers inside
     /// `Plot` refit without being handed the area.
     aspect_area: Option<Rect>,
+    /// The area whose change is a resize; see [`Plot::fit_aspect_in`].
+    aspect_frame: Option<Rect>,
     /// The dimension the last limits write kept; see [`Plot::fit_aspect`].
     aspect_keep: Option<KeepDim>,
     /// The signalling state of X, Y and y2.
@@ -929,6 +931,7 @@ impl Plot {
             y_inverted: false,
             keep_aspect: false,
             aspect_area: None,
+            aspect_frame: None,
             aspect_keep: None,
             signals: Default::default(),
             y2: (0.0, 100.0),
@@ -1799,17 +1802,25 @@ impl Plot {
     /// plot whose data area is `area` (silx `_ensureAspectRatio`, called from
     /// `resizeGL`). This and [`Self::refit_aspect`] are the only writers of the
     /// aspect adjustment, so "while [`Self::keeps_data_aspect`] and the plot
-    /// has a size, `limits` is what is displayed" holds: the widget calls this
-    /// every frame, and every limits write inside the crate ends in
-    /// `refit_aspect`.
+    /// has a size, `limits` is what is displayed" holds: the widget calls
+    /// [`Self::fit_aspect_in`] every frame, and every limits write inside the
+    /// crate ends in `refit_aspect`.
     ///
     /// A resize re-derives the dimension from the data range (silx `resizeGL`
     /// → `_ensureAspectRatio(None)`); an unchanged area reuses the one the
     /// last write kept.
     pub fn fit_aspect(&mut self, area: Rect) {
-        if self.aspect_area != Some(area) {
+        self.fit_aspect_in(area, area);
+    }
+
+    /// [`Self::fit_aspect`] for a data area set inside `frame`, the area silx's
+    /// margins give: only a change of `frame` is a resize, so the gutters
+    /// growing for their labels keep the dimension the last write kept.
+    pub fn fit_aspect_in(&mut self, frame: Rect, area: Rect) {
+        if self.aspect_frame != Some(frame) {
             self.aspect_keep = None;
         }
+        self.aspect_frame = Some(frame);
         self.aspect_area = Some(area);
         let keep = self.aspect_keep;
         let ((limits, y2), keep) = self.aspect_fitted_with(area, keep);
@@ -1826,8 +1837,8 @@ impl Plot {
     /// has a size.
     pub fn refit_aspect_keeping(&mut self, keep: Option<KeepDim>) {
         self.aspect_keep = keep;
-        if let Some(area) = self.aspect_area {
-            self.fit_aspect(area);
+        if let (Some(frame), Some(area)) = (self.aspect_frame, self.aspect_area) {
+            self.fit_aspect_in(frame, area);
         }
     }
 

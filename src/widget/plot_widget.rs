@@ -715,7 +715,7 @@ impl<'a> PlotView<'a> {
 
         // A resize (or any write that bypassed the setters) re-fits the stored
         // limits to the new area, as silx `resizeGL` does through `setLimits`.
-        plot.fit_aspect(area);
+        plot.fit_aspect_in(chrome::layout(rect, &chrome_request).data_area, area);
         // Map input through the transform the user currently sees, then update
         // limits; this frame re-renders with the new limits below.
         let view = plot.transform(area);
@@ -6601,6 +6601,30 @@ mod tests {
             "{:?}",
             plot.limits
         );
+    }
+
+    #[test]
+    fn keep_aspect_keeps_the_pinned_axis_while_the_gutters_grow() {
+        // Wider y labels grow the titled left gutter: the data area changes
+        // with no resize, and the axis the caller set stays as set.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.keep_aspect = true;
+        plot.y_label = Some("Counts".into());
+        let screen = egui::vec2(400.0, 300.0);
+        let (_, before) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let (x0, x1, ..) = plot.limits;
+        plot.set_axis_limits(
+            (x0, x1, -1e5, 1e5),
+            plot.y2,
+            crate::core::transform::KeepDim::Y,
+        );
+        for _ in 0..3 {
+            let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+            assert_ne!(area, before, "the gutter grows");
+        }
+        assert_eq!((plot.limits.2, plot.limits.3), (-1e5, 1e5));
     }
 
     #[test]
