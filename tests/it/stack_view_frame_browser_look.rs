@@ -110,7 +110,7 @@ fn the_index_box_is_a_bordered_edit_field() {
         .find(|p| *p != panel)
         .expect("a drawn edge");
     let fill = pixel!(img, x, r.min.y + 6.0);
-    let base = egui::Visuals::dark().extreme_bg_color;
+    let base = rsplot::widget::palette::fusion_visuals().extreme_bg_color;
     assert_ne!(first, fill, "no outline: {first:?} == fill");
     assert_eq!(fill, [base.r(), base.g(), base.b()], "fill is not Base");
 }
@@ -124,18 +124,22 @@ fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
     let img = h.render().unwrap();
     let r = h.get_by_role(egui::accesskit::Role::Slider).rect();
     assert_eq!(r.height(), 15.0, "QSlider::sizeHint height: {r:?}");
-    let bg = egui::Visuals::dark().panel_fill;
+    let bg = rsplot::widget::palette::fusion_visuals().panel_fill;
     let darker = |v: u32| {
         let f = |c: u8| ((u32::from(c) * v + 119) / 239) as u8;
         [f(bg.r()), f(bg.g()), f(bg.b())]
     };
     // Frame 0: the handle is at the left end; its interior is the Button
     // gradient (Fusion over Button 50: 68 on row 7; 251 over Button 239).
-    assert_eq!(pixel!(img, r.min.x + 7.0, r.min.y + 7.0), [68; 3], "handle");
+    assert_eq!(
+        pixel!(img, r.min.x + 7.0, r.min.y + 7.0),
+        [251; 3],
+        "handle"
+    );
     let x = r.max.x - 20.0;
     assert_eq!(pixel!(img, x, r.min.y + 5.0), darker(171), "groove outline");
-    // The fill follows Button (egui dark: 50), not the panel: Fusion's 54 for it.
-    assert_eq!(pixel!(img, x, r.min.y + 7.0), [54; 3], "groove fill");
+    // The fill follows Button (the plot palette's 239): Fusion's 217 for it.
+    assert_eq!(pixel!(img, x, r.min.y + 7.0), [217; 3], "groove fill");
     assert_eq!(
         pixel!(img, x, r.min.y + 4.0),
         darker(239),

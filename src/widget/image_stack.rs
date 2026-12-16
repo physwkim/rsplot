@@ -821,8 +821,10 @@ fn navigation_toolbar_ui(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    ui.horizontal(|ui| navigation_controls(ui, current, len, play))
-        .inner
+    crate::widget::palette::with_plot_palette(ui, |ui| {
+        ui.horizontal(|ui| navigation_controls(ui, current, len, play))
+            .inner
+    })
 }
 
 /// The slider and `FrameBrowser` controls of [`navigation_toolbar_ui`] inside
@@ -860,76 +862,80 @@ fn browser_row(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    let mut action = None;
-    let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
-    // Qt draws Body and Button text at the whole ppem it measures them at.
-    let caller_styles = ui.style().text_styles.clone();
-    for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
-        let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &style.resolve(ui.style()));
-        ui.style_mut().text_styles.insert(style, font);
-    }
-    // `None` for an empty stack, whose browser silx `reset` leaves at -1..-1.
-    let last = len.checked_sub(1);
-    let width = (ui.available_width() - browser_width(ui, last)).max(fusion_slider::HANDLE);
-    let mut idx = current;
-    if qt_centred(ui, row, fusion_slider::cross(false).thickness, |ui| {
-        frame_slider(ui, &mut idx, last.unwrap_or(0), width)
-    }) {
-        action = Some(NavAction::Goto(idx));
-    }
-    let nav = nav_button_size(ui).y;
-    // silx `FrameBrowser`: a layout of spacing 0.
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (name, nav_action) in [
-            ("first", NavAction::First),
-            ("previous", NavAction::Previous),
-        ] {
-            if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
-                action = Some(nav_action);
+    crate::widget::palette::with_plot_palette(ui, |ui| {
+        let mut action = None;
+        let caller_spacing =
+            std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
+        // Qt draws Body and Button text at the whole ppem it measures them at.
+        let caller_styles = ui.style().text_styles.clone();
+        for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            let font =
+                crate::widget::qt_font_metrics::text_font(ui.ctx(), &style.resolve(ui.style()));
+            ui.style_mut().text_styles.insert(style, font);
+        }
+        // `None` for an empty stack, whose browser silx `reset` leaves at -1..-1.
+        let last = len.checked_sub(1);
+        let width = (ui.available_width() - browser_width(ui, last)).max(fusion_slider::HANDLE);
+        let mut idx = current;
+        if qt_centred(ui, row, fusion_slider::cross(false).thickness, |ui| {
+            frame_slider(ui, &mut idx, last.unwrap_or(0), width)
+        }) {
+            action = Some(NavAction::Goto(idx));
+        }
+        let nav = nav_button_size(ui).y;
+        // silx `FrameBrowser`: a layout of spacing 0.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (name, nav_action) in [
+                ("first", NavAction::First),
+                ("previous", NavAction::Previous),
+            ] {
+                if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
+                    action = Some(nav_action);
+                }
             }
-        }
-        let shown = last.map(|last| (current, last));
-        if let Some(index) = qt_centred(ui, row, row, |ui| index_edit(ui, shown)) {
-            action = Some(NavAction::Goto(index));
-        }
-        row_caption(ui, row, &limits_text(last));
-        for (name, nav_action) in [("next", NavAction::Next), ("last", NavAction::Last)] {
-            if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
-                action = Some(nav_action);
+            let shown = last.map(|last| (current, last));
+            if let Some(index) = qt_centred(ui, row, row, |ui| index_edit(ui, shown)) {
+                action = Some(NavAction::Goto(index));
             }
+            row_caption(ui, row, &limits_text(last));
+            for (name, nav_action) in [("next", NavAction::Next), ("last", NavAction::Last)] {
+                if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
+                    action = Some(nav_action);
+                }
+            }
+        });
+        // silx `_playButton`: a checkable camera button with a popup menu.
+        let (button, arrow) = qt_centred(ui, row, play_button_size(ui).y, |ui| {
+            ui.horizontal(|ui| play_split_button(ui, play.playing))
+                .inner
+        });
+        if button.clicked() {
+            play.set_playing(!play.playing);
         }
-    });
-    // silx `_playButton`: a checkable camera button with a popup menu.
-    let (button, arrow) = qt_centred(ui, row, play_button_size(ui).y, |ui| {
-        ui.horizontal(|ui| play_split_button(ui, play.playing))
-            .inner
-    });
-    if button.clicked() {
-        play.set_playing(!play.playing);
-    }
-    // A `QMenu` keeps its widget actions open while they are used.
-    let menu =
-        egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    menu.show(|ui| {
-        let mut fps = play.fps;
-        play_option(
-            ui,
-            &mut fps,
-            ("FPS:", "Display speed in frames per second"),
-            ("Increase FPS", "Decrease FPS"),
-        );
-        play.set_fps(fps);
-        play_option(
-            ui,
-            &mut play.step,
-            ("Step:", "Step between displayed frames"),
-            ("Increase step", "Decrease step"),
-        );
-    });
-    ui.spacing_mut().item_spacing.x = caller_spacing;
-    ui.style_mut().text_styles = caller_styles;
-    action
+        // A `QMenu` keeps its widget actions open while they are used.
+        let menu =
+            egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        menu.show(|ui| {
+            let mut fps = play.fps;
+            play_option(
+                ui,
+                &mut fps,
+                ("FPS:", "Display speed in frames per second"),
+                ("Increase FPS", "Decrease FPS"),
+            );
+            play.set_fps(fps);
+            play_option(
+                ui,
+                &mut play.step,
+                ("Step:", "Step between displayed frames"),
+                ("Increase step", "Decrease step"),
+            );
+        });
+        ui.spacing_mut().item_spacing.x = caller_spacing;
+        ui.style_mut().text_styles = caller_styles;
+        action
+    })
 }
 
 /// silx `_SliderPlayWidgetAction`: a caption and a `QSpinBox` over

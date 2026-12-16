@@ -6,7 +6,7 @@ use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
 use rsplot::{Colormap, ScatterView};
 
-fn pixels(panel_fill: u8) -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
+fn pixels(host: egui::Visuals) -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
     let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut sv = ScatterView::new(&rs, 0);
@@ -29,9 +29,7 @@ fn pixels(panel_fill: u8) -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
             sv.show_toolbar(ui);
             sv.show(ui);
         });
-    let mut visuals = rsplot::widget::palette::fusion_visuals();
-    visuals.panel_fill = egui::Color32::from_gray(panel_fill);
-    h.ctx.set_visuals(visuals);
+    h.ctx.set_visuals(host);
     h.run();
     let img = h.render().unwrap();
     let (w, hh) = img.dimensions();
@@ -43,7 +41,7 @@ fn pixels(panel_fill: u8) -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
 
 #[test]
 fn the_position_row_is_window_grey_with_nothing_at_its_right_end() {
-    let (w, h, at) = pixels(239);
+    let (w, h, at) = pixels(rsplot::widget::palette::fusion_visuals());
     // Right end of the row, inside the harness margin; the row is 14 px high,
     // sampled on its top pixel row above the glyphs
     // (Ubuntu-Light at 13 ppem).
@@ -52,7 +50,7 @@ fn the_position_row_is_window_grey_with_nothing_at_its_right_end() {
 }
 
 #[test]
-fn the_position_row_fill_is_the_visuals_panel_fill() {
-    let (w, h, at) = pixels(100);
-    assert_eq!(at(w - 8 - 200, h - 8 - 13), [100; 3]);
+fn the_position_row_keeps_the_plot_palette_on_a_dark_host() {
+    let (w, h, at) = pixels(egui::Visuals::dark());
+    assert_eq!(at(w - 8 - 200, h - 8 - 13), [239; 3]);
 }

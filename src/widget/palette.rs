@@ -38,6 +38,22 @@ pub fn fusion_visuals() -> Visuals {
     v
 }
 
+/// Run `add` on the palette the plot's own rows are drawn in (toolbars, the
+/// readout bar, control and status rows, docked panels): the Fusion light
+/// palette the plot's white background belongs to, whatever the host's
+/// theme. Windows opened from `add` keep the host's.
+pub(crate) fn with_plot_palette<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let plot = if ui.is_enabled() {
+        fusion_visuals()
+    } else {
+        fusion_disabled_visuals(&fusion_visuals())
+    };
+    let host = std::mem::replace(ui.visuals_mut(), plot);
+    let out = add(ui);
+    *ui.visuals_mut() = host;
+    out
+}
+
 /// The `QPalette` roles a Fusion drawing routine reads, taken from `visuals`
 /// the one way everywhere: Window is `panel_fill`, Button the inactive
 /// widget's `weak_bg_fill` (what [`fusion_visuals`] sets for the push-button

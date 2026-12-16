@@ -689,8 +689,8 @@ impl<'a> PlotView<'a> {
             ui.ctx().set_cursor_icon(shape.to_egui());
         }
 
-        // Chrome gutters depend only on which axes/colorbar/labels show, not on
-        // limits.
+        // Chrome gutters are silx's margins, grown where an axis' tick labels
+        // and title at the current limits would not fit side by side.
         let with_y2 = plot.has_right_axis();
         let axes_displayed = plot.axes_displayed();
         let chrome_request = chrome::ChromeRequest {
@@ -708,12 +708,14 @@ impl<'a> PlotView<'a> {
                 })
                 .collect(),
         };
-        let chrome_layout = chrome::layout(rect, &chrome_request);
+        let (chrome_layout, laid_text) = chrome::layout_clearing(rect, &chrome_request, |area| {
+            chrome::axis_text(ui.painter(), plot, area)
+        });
         let area = chrome_layout.data_area;
 
         // A resize (or any write that bypassed the setters) re-fits the stored
         // limits to the new area, as silx `resizeGL` does through `setLimits`.
-        plot.fit_aspect(area);
+        plot.fit_aspect_in(chrome::layout(rect, &chrome_request).data_area, area);
         // Map input through the transform the user currently sees, then update
         // limits; this frame re-renders with the new limits below.
         let view = plot.transform(area);
@@ -894,6 +896,16 @@ impl<'a> PlotView<'a> {
             painter.add(data_callback(run));
         }
 
+        // The limits may have moved since the layout measured the labels: the
+        // extra axes and the titles clear the labels as drawn, and the gutters
+        // catch up on the next frame.
+        let text = chrome::axis_text(painter, plot, area);
+        if laid_text.fits(chrome_layout.plot, area, &chrome_request)
+            && !text.fits(chrome_layout.plot, area, &chrome_request)
+        {
+            ui.ctx().request_repaint();
+        }
+
         // Chrome (egui), drawn on top of / in the gutters around the data layer.
         // Per-axis tick mode routes date-time axes through dtime_ticks. When the
         // axes are hidden the frame/ticks/labels are not drawn (silx
@@ -912,10 +924,11 @@ impl<'a> PlotView<'a> {
             if plot.has_right_axis() {
                 chrome::draw_y2_ticks(painter, &transform_right, &style, plot.y_max_ticks);
             }
-            // Extra stacked axes: each draws against its own transform at the
-            // slot the layout reserved. An axis with no range (no transform) is
-            // skipped (nothing to scale).
-            for (i, slot) in chrome_layout.extra.iter().enumerate() {
+            // Extra stacked axes: each draws against its own transform, past
+            // the text of the axis before it. An axis with no range (no
+            // transform) is skipped (nothing to scale).
+            let slots = chrome::extra_slots(area, &chrome_request, &text);
+            for (i, slot) in slots.iter().enumerate() {
                 if let Some(Some(t)) = extra_transforms.get(i) {
                     chrome::draw_extra_y_ticks(
                         painter,
@@ -956,7 +969,7 @@ impl<'a> PlotView<'a> {
             let x_label = plot.displayed_x_label();
             let y_label = plot.displayed_y_label();
             let y2_label = plot.displayed_y2_label();
-            chrome::draw_labels(
+            chrome::draw_labels_clearing(
                 painter,
                 chrome_layout.plot,
                 area,
@@ -966,8 +979,9 @@ impl<'a> PlotView<'a> {
                     y: y_label.as_deref(),
                     y2: y2_label.as_deref(),
                 },
-                with_y2,
+                &chrome_request,
                 &style,
+                &text,
             );
         }
 
@@ -3660,6 +3674,300 @@ mod tests {
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
             ..Default::default()
+        }
+    }
+
+    /// The ink of a painted text, rotated as it was painted.
+    fn ink_rect(t: &egui::epaint::TextShape) -> Rect {
+        let rot = egui::emath::Rot2::from_angle(t.angle);
+        let mut ink = Rect::NOTHING;
+        for row in &t.galley.rows {
+            for g in row.row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing()) {
+                let glyph = Rect::from_min_size(
+                    row.pos + g.pos.to_vec2() + g.uv_rect.offset,
+                    g.uv_rect.size,
+                );
+                for corner in [
+                    glyph.left_top(),
+                    glyph.right_top(),
+                    glyph.left_bottom(),
+                    glyph.right_bottom(),
+                ] {
+                    ink.extend_with(t.pos + rot * corner.to_vec2());
+                }
+            }
+        }
+        ink
+    }
+
+    /// Each axis title clears its tick labels and stays inside the plot,
+    /// linear or log, from 1 to 1e12 and negative, wherever silx's margin is
+    /// too narrow for both: the left and the right y axes and the x axis.
+    /// What the tick labels leave out (silx's order&offset text) sits where
+    /// silx draws it: right-aligned below the x axis' right end, above the
+    /// y axis' top-left and the y2 axis' top-right, and above each extra
+    /// axis' spine, outward. Log axes keep their `1e+NN` labels and draw none.
+    #[test]
+    fn each_axis_draws_its_multiplier_and_offset_where_silx_does() {
+        use crate::core::transform::{AxisSide, Scale};
+        type Case = (
+            (f64, f64),
+            (f64, f64),
+            Option<&'static str>,
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let x9 = Some("×109");
+        let x12 = Some("×1012");
+        let x6 = Some("×106");
+        let cases: [Case; 6] = [
+            ((0.0, 10.0), (0.0, 1.0), None, None, None),
+            ((0.0, 10.0), (0.0, 1.2e6), None, x6, x6),
+            ((0.0, 1e9), (0.0, 1e12), x9, x12, x12),
+            ((0.0, 10.0), (-1e12, -1e9), None, x12, x12),
+            (
+                (0.0, 10.0),
+                (0.0, 3e-9),
+                None,
+                Some("×10\u{2212}9"),
+                Some("×10\u{2212}9"),
+            ),
+            ((0.0, 10.0), (1e6, 1e6 + 10.0), None, Some("+106"), x6),
+        ];
+        let screen = egui::vec2(615.0, 470.0);
+        let font_px = 10.0 * 96.0 / 72.0;
+        for ((xlo, xhi), (lo, hi), want_x, want_y, want_y2) in cases {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (xlo, xhi, lo, hi);
+            plot.y2 = (lo, 3.0 * hi);
+            plot.set_right_axis(true);
+            run_frame(&ctx, &mut plot, screen_input(screen));
+            let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+            let offsets = chrome::painted_offsets(&ctx);
+            let case = format!("x {xlo}..{xhi}, y {lo}..{hi}: {offsets:?}");
+            let above = (area.top() - 4.5 - font_px / 2.0).trunc();
+            let wanted = [
+                (
+                    want_x,
+                    egui::pos2(
+                        (area.right() + 0.5).trunc(),
+                        (area.bottom() + 0.5 + 1.2 * font_px).trunc(),
+                    ),
+                ),
+                (want_y, egui::pos2((area.left() - 0.5).trunc(), above)),
+                (want_y2, egui::pos2((area.right() + 0.5).trunc(), above)),
+            ];
+            let corners = [
+                |r: &Rect| r.right_top(),
+                |r: &Rect| r.right_bottom(),
+                |r: &Rect| r.left_bottom(),
+            ];
+            for ((want, at), corner) in wanted.iter().zip(corners) {
+                if let Some(text) = want {
+                    assert!(
+                        offsets.iter().any(|(t, r)| t == text && corner(r) == *at),
+                        "{case}: {text} at {at:?}"
+                    );
+                }
+            }
+            let count = wanted.iter().filter(|(w, _)| w.is_some()).count();
+            assert_eq!(offsets.len(), count, "{case}");
+        }
+
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (1.0, 1e9, 1.0, 1e12);
+        plot.y2 = (1.0, 1e12);
+        plot.set_right_axis(true);
+        plot.set_x_scale(Scale::Log10);
+        plot.set_y_scale(Scale::Log10);
+        run_frame(&ctx, &mut plot, screen_input(screen));
+        run_frame(&ctx, &mut plot, screen_input(screen));
+        assert!(chrome::painted_offsets(&ctx).is_empty(), "log axes");
+        let texts = chrome::painted_texts(&ctx);
+        assert!(
+            texts.iter().any(|t| t.galley.text() == "1e+12"),
+            "log labels"
+        );
+
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 1.0);
+        let right = plot.add_extra_axis(AxisSide::Right);
+        let left = plot.add_extra_axis(AxisSide::Left);
+        plot.extra_axis_mut(right).unwrap().range = Some((0.0, 1e9));
+        plot.extra_axis_mut(left).unwrap().range = Some((-5e-10, -1e-10));
+        run_frame(&ctx, &mut plot, screen_input(screen));
+        let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let offsets = chrome::painted_offsets(&ctx);
+        let above = (area.top() - 4.5 - font_px / 2.0).trunc();
+        let found = |text: &str| {
+            offsets
+                .iter()
+                .find(|(t, _)| t == text)
+                .unwrap_or_else(|| panic!("{text} in {offsets:?}"))
+                .1
+        };
+        let (r, l) = (found("×109"), found("×10\u{2212}10"));
+        assert_eq!(r.bottom(), above, "right extra axis");
+        assert_eq!(l.bottom(), above, "left extra axis");
+        // The first right extra axis has its spine on the frame line, the
+        // first left one stacks past the y axis' labels.
+        assert_eq!(r.left(), (area.right() + 0.5).trunc(), "right extra axis");
+        let y_labels: Vec<Rect> = chrome::painted_texts(&ctx)
+            .iter()
+            .filter(|t| ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"].contains(&t.galley.text()))
+            .map(ink_rect)
+            .filter(|r| r.right() < area.left())
+            .collect();
+        assert_eq!(y_labels.len(), 6, "y labels");
+        for y in y_labels {
+            assert!(l.right() < y.left(), "left extra axis {l:?} over {y:?}");
+        }
+    }
+
+    #[test]
+    fn axis_titles_clear_their_tick_labels_at_any_magnitude() {
+        use crate::core::transform::Scale;
+        let linear = [
+            (0.0, 1.0),
+            (0.0, 1e3),
+            (0.0, 1.2e6),
+            (0.0, 1e9),
+            (0.0, 1e12),
+            (-1e6, 1e6),
+            (-1e12, -1e9),
+            (-0.0002, 0.0001),
+            (1e6, 1e6 + 10.0),
+        ];
+        let log = [(1.0, 1e12), (1e-6, 1.0)];
+        let cases = linear
+            .iter()
+            .map(|&r| (r, Scale::Linear))
+            .chain(log.iter().map(|&r| (r, Scale::Log10)));
+        let titles = ["Photon energy at the sample (eV)", "Counts", "Derivative"];
+        for screen in [
+            egui::vec2(615.0, 470.0),
+            egui::vec2(400.0, 300.0),
+            egui::vec2(615.0, 200.0),
+        ] {
+            for ((lo, hi), scale) in cases.clone() {
+                let ctx = egui::Context::default();
+                let mut plot = Plot::new(0);
+                plot.limits = (lo, hi, lo, hi);
+                plot.y2 = (lo, 3.0 * hi);
+                plot.set_right_axis(true);
+                plot.set_x_scale(scale);
+                plot.set_y_scale(scale);
+                plot.x_label = Some(titles[0].into());
+                plot.y_label = Some(titles[1].into());
+                plot.y2_label = Some(titles[2].into());
+                // The bundled font registers on the first pass.
+                run_frame(&ctx, &mut plot, screen_input(screen));
+                let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+                let texts = chrome::painted_texts(&ctx);
+                let screen_rect = Rect::from_min_size(Pos2::ZERO, screen);
+                let ink = |text: &str| {
+                    let t = texts.iter().find(|t| t.galley.text() == text);
+                    ink_rect(t.unwrap_or_else(|| panic!("{text} drawn")))
+                };
+                let labels: Vec<Rect> = texts
+                    .iter()
+                    .filter(|t| !titles.contains(&t.galley.text()))
+                    .map(ink_rect)
+                    .collect();
+                let side = |title: &str, beside: &dyn Fn(&Rect) -> bool| {
+                    let at = ink(title);
+                    let case = format!("{title} at {screen:?}, {lo}..{hi} {scale:?}");
+                    assert!(screen_rect.contains_rect(at), "{case}: {at:?} outside");
+                    let mine: Vec<&Rect> = labels.iter().filter(|r| beside(r)).collect();
+                    assert!(!mine.is_empty(), "{case}: no tick labels");
+                    for l in mine {
+                        assert!(!at.intersects(*l), "{case}: {at:?} over {l:?}");
+                    }
+                    for (text, o) in chrome::painted_offsets(&ctx) {
+                        assert!(!at.intersects(o), "{case}: {at:?} over {text} {o:?}");
+                    }
+                };
+                side(titles[0], &|r| r.top() > area.bottom());
+                side(titles[1], &|r| r.right() < area.left());
+                side(titles[2], &|r| r.left() > area.right());
+            }
+        }
+    }
+
+    /// Extra axes stack outward past the text of the axis before them: on the
+    /// left past the y axis, on the right past the y2 axis or from the frame
+    /// without one. Whatever their labels, titles and offset texts, nothing
+    /// beside the data area runs into anything else, and the gutters grow to
+    /// hold it all on screen. A y title longer than the data area is high
+    /// stays clear of the offset text above its labels.
+    #[test]
+    fn extra_axes_stack_past_the_text_of_the_axes_before_them() {
+        use crate::core::transform::AxisSide;
+        let extras = [
+            (AxisSide::Left, (0.0, 1e12), Some("Flux")),
+            (AxisSide::Right, (-0.00025, 0.0001), Some("Drift")),
+            (AxisSide::Left, (1e6, 1e6 + 10.0), None),
+            (AxisSide::Right, (0.0, 1000.0), Some("Pressure (mbar)")),
+        ];
+        // Taller than the data area, shorter than the titles' elision.
+        let (y_long, y2_long) = (
+            "Counts per second at the detector behind the sample",
+            "Derivative per second at the detector, behind it",
+        );
+        for (screen, y2, wide) in [
+            (egui::vec2(900.0, 500.0), true, false),
+            (egui::vec2(900.0, 500.0), false, false),
+            (egui::vec2(700.0, 400.0), true, false),
+            (egui::vec2(700.0, 400.0), true, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            // Wide: an offset text wider than the labels under a long title.
+            plot.limits = if wide {
+                (0.0, 10.0, 1e9, 1e9 + 10.0)
+            } else {
+                (0.0, 10.0, -1e9, 1e9)
+            };
+            plot.y2 = (1e6, 1e6 + 10.0);
+            plot.set_right_axis(y2);
+            plot.y_label = Some(if wide { y_long.into() } else { "Counts".into() });
+            plot.y2_label = Some(if wide {
+                y2_long.into()
+            } else {
+                "Derivative".into()
+            });
+            for (side, range, label) in extras {
+                let i = plot.add_extra_axis(side);
+                let ax = plot.extra_axis_mut(i).expect("added");
+                ax.range = Some(range);
+                ax.label = label.map(Into::into);
+            }
+            run_frame(&ctx, &mut plot, screen_input(screen));
+            let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+            let case = format!("{screen:?} y2 {y2} wide {wide}");
+            let texts = chrome::painted_texts(&ctx);
+            for title in ["Counts", "Flux", "Drift", "Pressure (mbar)"] {
+                assert!(
+                    texts.iter().any(|t| t.galley.text().starts_with(title)),
+                    "{case}: {title} drawn"
+                );
+            }
+            let mut beside: Vec<(String, Rect)> = texts
+                .iter()
+                .map(|t| (t.galley.text().to_owned(), ink_rect(t)))
+                .filter(|(_, r)| r.right() < area.left() || r.left() > area.right())
+                .collect();
+            beside.extend(chrome::painted_offsets(&ctx));
+            let screen_rect = Rect::from_min_size(Pos2::ZERO, screen);
+            for (i, (a, at)) in beside.iter().enumerate() {
+                assert!(screen_rect.contains_rect(*at), "{case}: {a} {at:?} outside");
+                for (b, bt) in &beside[i + 1..] {
+                    assert!(!at.intersects(*bt), "{case}: {a} {at:?} over {b} {bt:?}");
+                }
+            }
         }
     }
 
@@ -6384,6 +6692,30 @@ mod tests {
             "{:?}",
             plot.limits
         );
+    }
+
+    #[test]
+    fn keep_aspect_keeps_the_pinned_axis_while_the_gutters_grow() {
+        // Wider y labels grow the titled left gutter: the data area changes
+        // with no resize, and the axis the caller set stays as set.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.keep_aspect = true;
+        plot.y_label = Some("Counts".into());
+        let screen = egui::vec2(400.0, 300.0);
+        let (_, before) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let (x0, x1, ..) = plot.limits;
+        plot.set_axis_limits(
+            (x0, x1, -1e5, 1e5),
+            plot.y2,
+            crate::core::transform::KeepDim::Y,
+        );
+        for _ in 0..3 {
+            let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+            assert_ne!(area, before, "the gutter grows");
+        }
+        assert_eq!((plot.limits.2, plot.limits.3), (-1e5, 1e5));
     }
 
     #[test]

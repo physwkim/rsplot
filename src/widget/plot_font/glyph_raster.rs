@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use super::ink_edge::{clipped_area, outline};
-use super::{DEJAVU_SANS, Raster, pair_kerning};
+use super::{DEJAVU_SANS, Face, Raster, pair_kerning};
 
 /// An 8 bit coverage image, row 0 on top, the same crop silx makes: one blank
 /// column before the ink (none if it starts in column 0), one after, and one
@@ -45,7 +45,7 @@ pub(crate) fn glyph_image(
     let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::default());
     let charmap = font.charmap();
     let fs = f64::from(em * dpi.floor() / dpi);
-    let ppem = fs.round();
+    let ppem = fs.round() as u32;
     let r26 = |v: f64| (v * 64.0 + 0.5).floor() / 64.0;
     let chars: Vec<char> = text
         .chars()
@@ -57,8 +57,6 @@ pub(crate) fn glyph_image(
             }
         })
         .collect();
-    let baseline = (origin.1 * 64.0).round() / 64.0;
-    let rows = baseline.ceil() as usize + ppem as usize + 2;
     let mut pen = 0.0f64;
     let mut glyphs = Vec::new();
     for (i, &c) in chars.iter().enumerate() {
@@ -66,19 +64,52 @@ pub(crate) fn glyph_image(
         let advance = f64::from(metrics.advance_width(gid)?);
         let kern = chars.get(i + 1).map_or(0.0, |&n| pair_kerning(c, n));
         if c != ' ' {
-            glyphs.push((c, ((origin.0 + pen) * 64.0).round() / 64.0));
+            glyphs.push(PlacedGlyph {
+                face: Face::Regular,
+                c,
+                ppem,
+                x: origin.0 + pen,
+                baseline: origin.1,
+            });
         }
         pen += match raster {
             Raster::Math => advance * (fs * 64.0).round() / 64.0 / 2048.0,
             Raster::Plain => {
-                (r26(advance * ppem / 2048.0) + 0.5).floor() + r26(kern * ppem / 2048.0)
+                (r26(advance * fs.round() / 2048.0) + 0.5).floor() + r26(kern * fs.round() / 2048.0)
             }
         };
     }
-    let cols = (origin.0 + pen).ceil() as usize + ppem as usize;
+    rasterise(&glyphs)
+}
+
+/// A glyph of a text image: `c` in `face`, hinted at `ppem`, its origin `x`
+/// right of the canvas' left edge and its baseline `baseline` below the top.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlacedGlyph {
+    pub(crate) face: Face,
+    pub(crate) c: char,
+    pub(crate) ppem: u32,
+    pub(crate) x: f64,
+    pub(crate) baseline: f64,
+}
+
+/// The [`GlyphImage`] of `glyphs`, each set on the 26.6 grid and given the
+/// area coverage FreeType's smooth rasteriser accumulates, cropped as silx
+/// crops. `None` for a glyph its face lacks or a text without ink.
+pub(crate) fn rasterise(glyphs: &[PlacedGlyph]) -> Option<Arc<GlyphImage>> {
+    let rows = glyphs
+        .iter()
+        .map(|g| g.baseline.ceil().max(0.0) as usize + g.ppem as usize + 2)
+        .max()?;
+    let cols = glyphs
+        .iter()
+        .map(|g| g.x.ceil().max(0.0) as usize + 2 * g.ppem as usize)
+        .max()?;
     let mut sums = vec![0.0f64; rows * cols];
-    for (c, dx) in glyphs {
-        for contour in outline(c, ppem as u32)?.iter() {
+    for g in glyphs {
+        let dx = (g.x * 64.0).round() / 64.0;
+        let baseline = (g.baseline * 64.0).round() / 64.0;
+        for contour in outline(g.face, g.c, g.ppem)?.iter() {
             let moved: Vec<(f64, f64)> = contour
                 .iter()
                 .map(|&(x, y)| (x + dx, y - baseline))

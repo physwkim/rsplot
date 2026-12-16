@@ -11,6 +11,38 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-17
+
+### Added
+
+- **rsplot**: linear axes label their ticks as silx does, with short
+  mantissas and the axis' multiplier (`×10⁹`) or offset (`+10⁶`) drawn at
+  its end in silx's bold font and place, from 1e-12 to 1e12 and for negative
+  ranges, on the y2 and extra axes as well. Log axes keep their `1e+NN`
+  labels.
+
+### Changed
+
+- **rsplot**: a plot's toolbars, readout bar, control and status rows and
+  docked panels draw on the plot's own light palette whatever the host
+  theme, so on a dark theme they are no longer black around the white plot.
+  Dialogs keep the host's theme. On a host whose panels are white, these
+  rows are now Fusion grey (239).
+- **rsplot**: `chrome::layout`, which has no text to measure, places extra
+  axes 9 px apart instead of in 52 px slots, and no layout reads
+  `ExtraAxisChrome::label` any more.
+
+### Fixed
+
+- **rsplot**: an axis title no longer runs over its tick labels or the x
+  offset text: where silx's margin is too narrow for both, the gutter grows
+  past it. Under the aspect lock the growing gutter no longer counts as a
+  resize, so the kept axis stays as set.
+- **rsplot**: extra y axes stack past the labels, title and offset text of
+  the axis before them, and the gutters grow to hold them. They sat in fixed
+  52 px slots, the first left one on the y axis' spine, so their labels ran
+  into the y axis' and each other's.
+
 ## [0.8.2] - 2026-12-14
 
 ### Fixed
@@ -703,7 +735,8 @@ instead of Qt `.ui` XML.
 - rsplot is now the root of a three-crate workspace; `rsdm` reaches egui/wgpu
   through `rsplot::egui` to keep a single egui/wgpu in the tree.
 
-[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/physwkim/rsplot/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/physwkim/rsplot/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/physwkim/rsplot/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/physwkim/rsplot/compare/v0.7.1...v0.8.0

@@ -12,13 +12,14 @@ use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, dots_per_inch, points_to_px};
 use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
-use crate::core::plot::{BackendLook, GraphCursor};
+use crate::core::plot::{BackendLook, GraphCursor, Plot};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
     ArcGeometry, HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius,
     arc_outer_radius,
 };
 use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
+use crate::core::tick_format::{self, TickOffset};
 use crate::core::ticklayout::{
     TICK_LABELS_PER_INCH_MICROSECONDS, adaptive_n_ticks, adaptive_n_ticks_density, nice_num,
 };
@@ -65,8 +66,9 @@ pub struct ChromeLayout {
     /// Colorbar strip rect, or `None` when the plot has no colormap.
     pub colorbar: Option<Rect>,
     /// Tick/label placement for each extra Y axis, aligned by index to the
-    /// requested [`ChromeRequest::extra`] (and thus to `Plot::extra`). Empty when
-    /// no extra axes are requested or the axes are hidden.
+    /// requested [`ChromeRequest::extra`] (and thus to `Plot::extra`), from
+    /// the text the layout measured ([`extra_slots`]). Empty when no extra
+    /// axes are requested or the axes are hidden.
     pub extra: Vec<ExtraAxisSlot>,
 }
 
@@ -75,13 +77,14 @@ pub struct ChromeLayout {
 pub struct ExtraAxisChrome {
     /// Which gutter the axis stacks into.
     pub side: AxisSide,
-    /// Whether the axis has a label (reserves extra outer space for it).
+    /// Whether the axis has a label. Unused by the layout, which sizes the
+    /// title from the measured [`AxisText::extra`].
     pub label: bool,
 }
 
 /// Where an extra Y axis' spine, ticks, and label are drawn, computed by
-/// [`layout`]. `baseline_x` is the x of the vertical spine (ticks extend outward
-/// from it); `label_x` is the x of the rotated axis-label center.
+/// [`extra_slots`]. `baseline_x` is the x of the vertical spine (ticks extend
+/// outward from it); `label_x` is the x of the rotated axis-label center.
 #[derive(Clone, Copy, Debug)]
 pub struct ExtraAxisSlot {
     /// Which gutter the axis is drawn in.
@@ -96,13 +99,9 @@ pub struct ExtraAxisSlot {
 /// (GLPlotFrame.py:70, _PlotAxis.py:224).
 const TICK_LENGTH: f32 = 5.0;
 
-// Width of one extra (or y2) axis slot: its tick labels.
-const EXTRA_AXIS_W: f32 = 52.0;
 // The interactive (histogram) colorbar takes a column for the whole
 // HistogramColorBar (value histogram + gradient strip + level labels). Matches `INTERACTIVE_COLORBAR_WIDTH` in `high_level.rs`.
 const CBAR_INTERACTIVE_WIDTH: f32 = 175.0;
-// Width of a rotated axis label beside an extra axis.
-const LABEL_H: f32 = 16.0;
 
 /// What the chrome lays out around the data area: the plot's margins, plus the
 /// interactive colorbar column and the extra axes.
@@ -115,8 +114,7 @@ pub struct ChromeRequest {
     /// right edge outside the margins. The static `ColorBarWidget` is not
     /// chrome: the plot allocates it as a column beside the chrome rect.
     pub colorbar: bool,
-    /// A secondary right (y2) axis; its ticks take the first slot beside the
-    /// data area that extra right axes stack after.
+    /// A secondary right (y2) axis; extra right axes stack past its text.
     pub y2: bool,
     /// Whether the axes (frame/ticks/labels) are *hidden* (the inverse of silx
     /// `isAxesDisplayed`). The margins are then zero so the data area fills the
@@ -125,17 +123,225 @@ pub struct ChromeRequest {
     /// `!Plot::axes_displayed()`.
     pub axes_hidden: bool,
     /// Extra Y axes to stack beside the data area, in `Plot::extra` order. An
-    /// rsplot extension (silx has no extra axes): they are drawn inside the
-    /// margins like y2. Honored only when the axes are shown.
+    /// rsplot extension (silx has no extra axes): they stack past the y and
+    /// y2 axes' text, and [`layout_clearing`] grows the gutters to hold them.
+    /// Honored only when the axes are shown.
     pub extra: Vec<ExtraAxisChrome>,
 }
 
+/// Clear room between an axis' tick labels and its title, logical px.
+const TITLE_GAP: f32 = 4.0;
+
+/// Clear room between an axis' text and the spine of the axis stacked past
+/// it, whose tick marks point back across it.
+const STACK_GAP: f32 = TICK_LENGTH + TITLE_GAP;
+
+/// How far one axis' text reaches out from its spine, logical px: its tick
+/// labels as drawn (with the x axis' offset text, which sits in the title's
+/// band), from the spine to their far edge, its title's thickness across the
+/// axis (`0` without one), and how far a y axis' offset text, set above the
+/// data area, reaches out past the spine.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AxisReach {
+    pub ticks: f32,
+    pub title: f32,
+    pub offset: f32,
+}
+
+impl AxisReach {
+    /// The gutter the labels and the title take side by side; without a
+    /// title the gutter is silx's, the labels running out of it as in silx.
+    pub fn room(self) -> f32 {
+        if self.title > 0.0 {
+            self.ticks + TITLE_GAP + self.title
+        } else {
+            0.0
+        }
+    }
+
+    /// How far the labels, or the offset text above them, reach out from
+    /// the spine: in a stack the title sits past both, as it may run above
+    /// the data area.
+    pub fn band(self) -> f32 {
+        self.ticks.max(self.offset)
+    }
+
+    /// How far the text reaches out from the spine in a stack, the title
+    /// past the [`band`](Self::band): an axis stacked past this one starts
+    /// there.
+    pub fn width(self) -> f32 {
+        if self.title > 0.0 {
+            self.band() + TITLE_GAP + self.title
+        } else {
+            self.band()
+        }
+    }
+}
+
+/// The [`AxisReach`] of the x axis below the data area, the y axis left of it,
+/// the y2 axis right of it and each extra axis (zero when not drawn).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AxisText {
+    pub bottom: AxisReach,
+    pub left: AxisReach,
+    pub right: AxisReach,
+    /// In [`ChromeRequest::extra`] order; a missing entry has no text.
+    pub extra: Vec<AxisReach>,
+}
+
+impl AxisText {
+    /// The gutters below, left and right of the data area this text takes,
+    /// with the extra axes `req` asks for stacked past the y and y2 axes.
+    pub fn gutters(&self, req: &ChromeRequest) -> [f32; 3] {
+        let [left, right] = stack(req, self).ends;
+        [
+            self.bottom.room(),
+            left.unwrap_or(self.left.room()),
+            right.unwrap_or(self.right.room()),
+        ]
+    }
+
+    /// Whether the gutters around `area` in `plot` hold this text.
+    pub fn fits(&self, plot: Rect, area: Rect, req: &ChromeRequest) -> bool {
+        let [bottom, left, right] = self.gutters(req).map(f32::ceil);
+        bottom <= plot.bottom() - area.bottom()
+            && left <= area.left() - plot.left()
+            && right <= plot.right() - area.right()
+    }
+}
+
+/// The extra axes stacked out from the data area, each [`STACK_GAP`] past
+/// the text of the axis before it on its side: the y axis on the left, the y2
+/// axis on the right, or the frame itself without one.
+struct Stack {
+    /// Each extra axis' side, and its spine's and title centre's distances
+    /// out from the data area's edge.
+    slots: Vec<(AxisSide, f32, f32)>,
+    /// How far the left and the right stacks reach, `None` without extra
+    /// axes on that side.
+    ends: [Option<f32>; 2],
+}
+
+fn stack(req: &ChromeRequest, text: &AxisText) -> Stack {
+    let mut reach = [Some(text.left.width()), req.y2.then(|| text.right.width())];
+    let mut ends = [None; 2];
+    let slots = req
+        .extra
+        .iter()
+        .enumerate()
+        .map(|(i, ax)| {
+            let k = match ax.side {
+                AxisSide::Left => 0,
+                AxisSide::Right => 1,
+            };
+            let own = text.extra.get(i).copied().unwrap_or_default();
+            let spine = reach[k].map_or(0.0, |r| r + STACK_GAP);
+            reach[k] = Some(spine + own.width());
+            ends[k] = reach[k];
+            (
+                ax.side,
+                spine,
+                spine + own.band() + TITLE_GAP + 0.5 * own.title,
+            )
+        })
+        .collect();
+    Stack { slots, ends }
+}
+
+/// Where the extra axes `req` asks for sit beside `area`, each stacked past
+/// the `text` of the axis before it on its side.
+pub fn extra_slots(area: Rect, req: &ChromeRequest, text: &AxisText) -> Vec<ExtraAxisSlot> {
+    if req.axes_hidden {
+        return Vec::new();
+    }
+    stack(req, text)
+        .slots
+        .into_iter()
+        .map(|(side, spine, label)| match side {
+            AxisSide::Left => ExtraAxisSlot {
+                side,
+                baseline_x: area.left() - spine,
+                label_x: area.left() - label,
+            },
+            AxisSide::Right => ExtraAxisSlot {
+                side,
+                baseline_x: area.right() + spine,
+                label_x: area.right() + label,
+            },
+        })
+        .collect()
+}
+
 /// Size the data area by the margins (silx `GLPlotFrame.margins`) and place the
-/// interactive colorbar column and the extra axes. The colorbar column is taken
-/// from the right of `full` before the margins apply, as silx's `ColorBarWidget`
-/// sits outside the plot widget.
+/// interactive colorbar column and the extra axes, stacked as if no axis had
+/// text ([`layout_clearing`] stacks them past the text it measures). The
+/// colorbar column is taken from the right of `full` before the margins apply,
+/// as silx's `ColorBarWidget` sits outside the plot widget.
 pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
-    let plot = if req.colorbar {
+    let plot = plot_rect(full, req);
+    let margins = if req.axes_hidden {
+        Margins::ZERO
+    } else {
+        req.margins
+    };
+    place(
+        full,
+        plot,
+        margins.data_area(plot),
+        req,
+        &AxisText::default(),
+    )
+}
+
+/// [`layout`] with each gutter grown past silx's margin where the axis' tick
+/// labels and title, as `measure` finds them for a data area, do not fit side
+/// by side (silx keeps its margins and draws the title over wide labels), or
+/// where the extra axes stacked past them do not fit. Returns the text
+/// `measure` finds for the returned data area.
+pub fn layout_clearing(
+    full: Rect,
+    req: &ChromeRequest,
+    measure: impl Fn(Rect) -> AxisText,
+) -> (ChromeLayout, AxisText) {
+    let silx = layout(full, req);
+    if req.axes_hidden {
+        return (silx, AxisText::default());
+    }
+    let (plot, silx_area) = (silx.plot, silx.data_area);
+    let area_for = |[bottom, left, right]: [f32; 3]| {
+        let mut area = silx_area;
+        area.max.y = area.max.y.min(plot.bottom() - bottom);
+        if area.height() < 1.0 {
+            area.max.y = silx_area.max.y;
+        }
+        area.min.x = area.min.x.max(plot.left() + left);
+        area.max.x = area.max.x.min(plot.right() - right);
+        if area.width() < 1.0 {
+            (area.min.x, area.max.x) = (silx_area.min.x, silx_area.max.x);
+        }
+        area
+    };
+    // The labels follow the area (tick count, and the range under the aspect
+    // lock), so measure again until the area holds what it shows. The gutters
+    // only grow, which ends the search.
+    let mut gutters = [0.0f32; 3];
+    let mut area = silx_area;
+    loop {
+        let text = measure(area);
+        for (gutter, room) in gutters.iter_mut().zip(text.gutters(req)) {
+            *gutter = gutter.max(room.ceil());
+        }
+        let next = area_for(gutters);
+        if next == area {
+            return (place(full, plot, area, req, &text), text);
+        }
+        area = next;
+    }
+}
+
+/// The rect the margins apply to: `full` less the interactive colorbar column.
+fn plot_rect(full: Rect, req: &ChromeRequest) -> Rect {
+    if req.colorbar {
         Rect::from_min_max(
             full.min,
             pos2(
@@ -145,62 +351,28 @@ pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
         )
     } else {
         full
-    };
-    let margins = if req.axes_hidden {
-        Margins::ZERO
-    } else {
-        req.margins
-    };
-    let data_area = margins.data_area(plot);
+    }
+}
+
+/// The colorbar column and the extra axes around `data_area`.
+fn place(
+    full: Rect,
+    plot: Rect,
+    data_area: Rect,
+    req: &ChromeRequest,
+    text: &AxisText,
+) -> ChromeLayout {
     let colorbar = req.colorbar.then(|| {
         Rect::from_min_max(
             pos2(plot.right(), data_area.top()),
             pos2(full.right(), data_area.bottom()),
         )
     });
-    if req.axes_hidden {
-        return ChromeLayout {
-            plot,
-            data_area,
-            colorbar,
-            extra: Vec::new(),
-        };
-    }
-
-    // Extra axes stack outward from the data area; y2 owns the first right slot.
-    let mut right_cursor = data_area.right() + if req.y2 { EXTRA_AXIS_W } else { 0.0 };
-    let mut left_cursor = data_area.left();
-    let mut extra = Vec::with_capacity(req.extra.len());
-    for ax in &req.extra {
-        let slot = EXTRA_AXIS_W + if ax.label { LABEL_H } else { 0.0 };
-        let entry = match ax.side {
-            AxisSide::Right => {
-                let baseline_x = right_cursor;
-                right_cursor += slot;
-                ExtraAxisSlot {
-                    side: ax.side,
-                    baseline_x,
-                    label_x: baseline_x + EXTRA_AXIS_W + LABEL_H * 0.5,
-                }
-            }
-            AxisSide::Left => {
-                let baseline_x = left_cursor;
-                left_cursor -= slot;
-                ExtraAxisSlot {
-                    side: ax.side,
-                    baseline_x,
-                    label_x: baseline_x - EXTRA_AXIS_W - LABEL_H * 0.5,
-                }
-            }
-        };
-        extra.push(entry);
-    }
-
     ChromeLayout {
         plot,
         data_area,
         colorbar,
-        extra,
+        extra: extra_slots(data_area, req, text),
     }
 }
 
@@ -228,12 +400,6 @@ pub fn nice_ticks(min: f64, max: f64, n_ticks: usize) -> (Vec<f64>, f64) {
         }
     }
     (ticks, step)
-}
-
-/// Format a tick value with enough decimals for the step size.
-fn format_tick(v: f64, step: f64) -> String {
-    let decimals = (-step.log10().floor()).clamp(0.0, 6.0) as usize;
-    format!("{v:.decimals$}")
 }
 
 /// silx `niceNumbersForLog10`'s default tick count (`ticklayout.py:205`).
@@ -317,10 +483,35 @@ fn format_axis_log_tick(v: f64) -> String {
     format!("1e{logpos:+03}")
 }
 
+/// An axis' labelled ticks and what their labels leave out, drawn at the
+/// axis end by [`draw_offset_text`].
+struct AxisTicks {
+    ticks: TickList,
+    offset: TickOffset,
+}
+
+impl AxisTicks {
+    fn labels_only(ticks: TickList) -> Self {
+        Self {
+            ticks,
+            offset: TickOffset::default(),
+        }
+    }
+
+    /// silx's labels for `locs` on a linear axis over `[min, max]`.
+    fn scalar(locs: Vec<f64>, min: f64, max: f64) -> Self {
+        let (labels, offset) = tick_format::format_ticks(&locs, min, max);
+        Self {
+            ticks: locs.into_iter().zip(labels).collect(),
+            offset,
+        }
+    }
+}
+
 /// Tick values plus their formatted labels for one axis: "nice" numbers on a
 /// linear axis, one-per-decade on a log axis. The default [`TickMode::Numeric`]
 /// path is unchanged.
-fn axis_ticks(axis: &Axis, max_ticks: usize, length_in: f64) -> Vec<(f64, String)> {
+fn axis_ticks(axis: &Axis, max_ticks: usize, length_in: f64) -> AxisTicks {
     axis_ticks_with_mode(
         axis,
         max_ticks,
@@ -356,7 +547,7 @@ fn axis_ticks_with_mode(
     tick_mode: TickMode,
     tz: TimeZone,
     time_offset: f64,
-) -> Vec<(f64, String)> {
+) -> AxisTicks {
     if tick_mode == TickMode::TimeSeries && axis.scale == Scale::Linear {
         let (lo, hi) = if axis.max >= axis.min {
             (axis.min, axis.max)
@@ -381,36 +572,38 @@ fn axis_ticks_with_mode(
             .filter(|&epoch| epoch >= lo_epoch && epoch <= hi_epoch)
             .collect();
         let labels = dtime_ticks::format_ticks_tz(&visible, spacing, unit, tz);
-        return visible
-            .into_iter()
-            .map(|epoch| epoch - time_offset)
-            .zip(labels)
-            .collect();
+        return AxisTicks::labels_only(
+            visible
+                .into_iter()
+                .map(|epoch| epoch - time_offset)
+                .zip(labels)
+                .collect(),
+        );
     }
     match axis.scale {
         Scale::Asinh => asinh_ticks(axis, length_in),
-        Scale::Linear => {
-            let (ticks, step) = nice_ticks(axis.min, axis.max, max_ticks);
-            ticks
+        Scale::Linear => AxisTicks::scalar(
+            nice_ticks(axis.min, axis.max, max_ticks).0,
+            axis.min,
+            axis.max,
+        ),
+        Scale::Log10 => AxisTicks::labels_only(
+            log_decade_ticks(axis.min, axis.max)
                 .into_iter()
-                .map(|v| (v, format_tick(v, step)))
-                .collect()
-        }
-        Scale::Log10 => log_decade_ticks(axis.min, axis.max)
-            .into_iter()
-            .map(|v| (v, format_axis_log_tick(v)))
-            .collect(),
+                .map(|v| (v, format_axis_log_tick(v)))
+                .collect(),
+        ),
     }
 }
 
 /// silx asinh axis ticks (`_PlotFrameCore.py:394-457`): linear in asinh space,
 /// reverted and snapped to `sign·10^floor(log10|v|)`, deduplicated, with 0 added
 /// across zero and ticks within 0.5 in of 0 dropped. Fewer than two survivors
-/// fall back to the linear-in-asinh-space ticks (labels use [`format_tick`]).
-fn asinh_ticks(axis: &Axis, length_in: f64) -> Vec<(f64, String)> {
+/// fall back to the linear-in-asinh-space ticks, labelled as a linear axis.
+fn asinh_ticks(axis: &Axis, length_in: f64) -> AxisTicks {
     let (lo, hi) = (axis.min, axis.max);
     if lo == hi || !lo.is_finite() || !hi.is_finite() {
-        return Vec::new();
+        return AxisTicks::labels_only(Vec::new());
     }
     let n_ticks = (2 * ((1.3 * length_in).round_ties_even() as i64) / 2 + 1).max(3) as usize;
     let (smin, smax) = (Scale::Asinh.apply(lo), Scale::Asinh.apply(hi));
@@ -443,27 +636,22 @@ fn asinh_ticks(axis: &Axis, length_in: f64) -> Vec<(f64, String)> {
         });
     }
     if ticks.len() >= 2 {
-        return ticks
-            .into_iter()
-            .map(|v| {
-                let label = if v == 0.0 {
-                    "0".to_string()
-                } else {
-                    let sign = if v < 0.0 { "-" } else { "" };
-                    format!("{sign}1e{}", v.abs().log10().floor() as i32)
-                };
-                (v, label)
-            })
-            .collect();
+        return AxisTicks::labels_only(
+            ticks
+                .into_iter()
+                .map(|v| {
+                    let label = if v == 0.0 {
+                        "0".to_string()
+                    } else {
+                        let sign = if v < 0.0 { "-" } else { "" };
+                        format!("{sign}1e{}", v.abs().log10().floor() as i32)
+                    };
+                    (v, label)
+                })
+                .collect(),
+        );
     }
-    let step = linspace
-        .windows(2)
-        .map(|w| (w[1] - w[0]).abs())
-        .fold(f64::INFINITY, f64::min);
-    linspace
-        .into_iter()
-        .map(|v| (v, format_tick(v, step)))
-        .collect()
+    AxisTicks::scalar(linspace, lo, hi)
 }
 
 fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
@@ -496,6 +684,171 @@ fn minor_ticks(axis: &Axis) -> Vec<f64> {
     match axis.scale {
         Scale::Linear | Scale::Asinh => Vec::new(),
         Scale::Log10 => log_minor_ticks(axis),
+    }
+}
+
+/// The labels of `ticks` an axis draws, each at `at(value)` px along it with
+/// its galley: [`LabelCull`] leaves out one that would crowd the last kept,
+/// by the galley's extent along the axis (`horizontal`: its width).
+fn kept_labels(
+    painter: &Painter,
+    ticks: &[(f64, String)],
+    font: &FontId,
+    color: Color32,
+    horizontal: bool,
+    at: impl Fn(f64) -> f32,
+) -> Vec<(f32, std::sync::Arc<egui::Galley>)> {
+    let mut cull = LabelCull::default();
+    let mut kept = Vec::new();
+    for (v, label) in ticks {
+        let p = at(*v);
+        let galley = painter.layout_no_wrap(label.clone(), font.clone(), color);
+        let size = galley.size();
+        let half = 0.5 * if horizontal { size.x } else { size.y };
+        if cull.admit(p - half, p + half) {
+            kept.push((p, galley));
+        }
+    }
+    kept
+}
+
+/// The width and height in device pixels of the [`TextImage`] of `galley`,
+/// remembered per text in the context: rasterising a label takes a tenth of a
+/// millisecond, and the layout measures the same labels every frame. The
+/// sizes are dropped when they outgrow a few hundred texts.
+fn image_size(painter: &Painter, galley: &egui::Galley, raster: Raster) -> Option<Vec2> {
+    use std::collections::HashMap;
+    type Sizes = HashMap<(String, bool, u32, u32), Option<Vec2>>;
+    let ctx = painter.ctx();
+    let em = galley
+        .job
+        .sections
+        .first()
+        .map_or(0.0, |s| s.format.font_id.size);
+    let key = (
+        galley.text().to_owned(),
+        raster == Raster::Math,
+        (em * ctx.pixels_per_point()).to_bits(),
+        dots_per_inch(ctx).to_bits(),
+    );
+    let id = egui::Id::unique("rsplot-text-image-sizes");
+    let known = ctx.data_mut(|d| d.get_temp_mut_or_default::<Sizes>(id).get(&key).copied());
+    if let Some(size) = known {
+        return size;
+    }
+    let size = TextImage::of(painter, galley, raster).map(|i| vec2(i.width, i.height));
+    ctx.data_mut(|d| {
+        let sizes = d.get_temp_mut_or_default::<Sizes>(id);
+        if sizes.len() >= 512 {
+            sizes.clear();
+        }
+        sizes.insert(key, size);
+    });
+    size
+}
+
+/// The [`AxisText`] of `plot` drawn with the data area `area`: the tick
+/// labels [`draw_axes_with_x_tick_mode`], [`draw_y2_ticks`] and
+/// [`draw_extra_y_ticks`] keep there, as far as their [`TextImage`] quads
+/// reach, their offset texts, and the thickness of the x, y and y2 titles
+/// [`draw_labels_clearing`] draws and of the extra axes' titles. None while
+/// the axes are hidden.
+pub fn axis_text(painter: &Painter, plot: &Plot, area: Rect) -> AxisText {
+    if !plot.axes_displayed() {
+        return AxisText::default();
+    }
+    let ctx = painter.ctx();
+    let (ppp, dpi) = (ctx.pixels_per_point(), dots_per_inch(ctx));
+    let font = plot_font::text_font(ctx);
+    let t = plot.transform_fitted(area);
+    let (xticks, yticks) = axis_tick_lists(
+        &t,
+        plot.x_max_ticks,
+        plot.y_max_ticks,
+        plot.x_tick_mode(),
+        plot.x_time_zone(),
+        plot.x_time_offset(),
+        ctx,
+    );
+    let color = Color32::WHITE;
+    let widest = |ticks: &[(f64, String)], t: &Transform| {
+        kept_labels(painter, ticks, &font, color, false, |v| tick_y(t, v, ppp))
+            .iter()
+            .filter_map(|(_, g)| image_size(painter, g, Raster::Math))
+            .fold(0.0f32, |w, s| w.max(s.x))
+    };
+    let tallest = kept_labels(painter, &xticks.ticks, &font, color, true, |v| {
+        tick_x(&t, v, ppp)
+    })
+    .iter()
+    .filter_map(|(_, g)| image_size(painter, g, Raster::Math))
+    .fold(0.0f32, |h, s| h.max(s.y));
+    let title = |label: Option<String>| {
+        let galley = painter.layout_no_wrap(label.unwrap_or_default(), font.clone(), color);
+        image_size(painter, &galley, Raster::Plain).map_or(0.0, |s| s.y / ppp)
+    };
+    // A quad's extent out from the frame, its tick and its image: gl_text
+    // truncates the anchor to a device pixel, which moves a left label up to
+    // one device pixel further out, past the frame's own pixel.
+    let reach = |device_px: f32, outward: f32| {
+        if device_px > 0.0 {
+            TICK_LENGTH + (device_px + outward) / ppp
+        } else {
+            0.0
+        }
+    };
+    let ends = AxisEnds::of(ctx, area);
+    // silx sets the x offset text in the title's band: the title clears it.
+    let x_offset = offset_quad(ctx, &xticks.offset, ends.x_offset())
+        .map_or(0.0, |(_, rect)| rect.bottom() - area.bottom());
+    // A y offset text reaches out from its spine as far as from the frame.
+    let offset_reach = |offset: &TickOffset, side: AxisSide| match side {
+        AxisSide::Left => offset_quad(ctx, offset, ends.y_offset())
+            .map_or(0.0, |(_, rect)| area.left() - rect.left()),
+        AxisSide::Right => offset_quad(ctx, offset, ends.y2_offset())
+            .map_or(0.0, |(_, rect)| rect.right() - area.right()),
+    };
+    let side_reach = |t: &Transform, side: AxisSide, label: Option<String>| {
+        let ticks = axis_ticks(
+            &t.y,
+            y_tick_count(plot.y_max_ticks, area.height(), ppp, dpi),
+            axis_length_in(area.height(), ppp, dpi),
+        );
+        AxisReach {
+            ticks: match side {
+                AxisSide::Left => reach(widest(&ticks.ticks, t), 2.0),
+                AxisSide::Right => reach(widest(&ticks.ticks, t), 0.0),
+            },
+            title: title(label),
+            offset: offset_reach(&ticks.offset, side),
+        }
+    };
+    AxisText {
+        bottom: AxisReach {
+            ticks: reach(tallest, 0.0).max(x_offset),
+            title: title(plot.displayed_x_label()),
+            offset: 0.0,
+        },
+        left: AxisReach {
+            ticks: reach(widest(&yticks.ticks, &t), 2.0),
+            title: title(plot.displayed_y_label()),
+            offset: offset_reach(&yticks.offset, AxisSide::Left),
+        },
+        right: if plot.has_right_axis() {
+            let t2 = plot.transform_y2_fitted(area);
+            side_reach(&t2, AxisSide::Right, plot.displayed_y2_label())
+        } else {
+            AxisReach::default()
+        },
+        extra: (0..plot.extra.len())
+            .map(|i| {
+                let ax = &plot.extra[i];
+                plot.transform_extra_fitted(i, area)
+                    .map_or_else(AxisReach::default, |te| {
+                        side_reach(&te, ax.side, ax.label.clone())
+                    })
+            })
+            .collect(),
     }
 }
 
@@ -606,7 +959,7 @@ fn axis_tick_lists(
     x_time_zone: TimeZone,
     x_time_offset: f64,
     ctx: &egui::Context,
-) -> (TickList, TickList) {
+) -> (AxisTicks, AxisTicks) {
     let area = t.area;
     let (ppp, dpi) = (ctx.pixels_per_point(), dots_per_inch(ctx));
     // With no explicit cap, the tick count adapts to each axis's logical length
@@ -725,11 +1078,19 @@ pub fn draw_grid_with_x_tick_mode(
         // Grid lines first, so the frame and ticks sit on top of them.
         // A tick on the data-area edge has its grid line on the frame, outside
         // the viewport (silx draws it there, so nothing shows inside).
-        for (xv, _) in xticks.iter().filter(|(v, _)| *v > t.x.min && *v < t.x.max) {
+        for (xv, _) in xticks
+            .ticks
+            .iter()
+            .filter(|(v, _)| *v > t.x.min && *v < t.x.max)
+        {
             let px = tick_x(t, *xv, ppp);
             painter.vline(vline_pos(px, ppp), area.y_range(), grid);
         }
-        for (yv, _) in yticks.iter().filter(|(v, _)| *v > t.y.min && *v < t.y.max) {
+        for (yv, _) in yticks
+            .ticks
+            .iter()
+            .filter(|(v, _)| *v > t.y.min && *v < t.y.max)
+        {
             let py = tick_y(t, *yv, ppp);
             painter.hline(area.x_range(), hline_pos(py, ppp), grid);
         }
@@ -780,10 +1141,8 @@ pub fn draw_axes_with_x_tick_mode(
     );
 
     // X ticks + labels below the bottom edge.
-    let mut x_cull = LabelCull::default();
-    for (xv, label) in &xticks {
-        let px = tick_x(t, *xv, ppp);
-        let mark_x = vline_pos(px, ppp);
+    for (xv, _) in &xticks.ticks {
+        let mark_x = vline_pos(tick_x(t, *xv, ppp), ppp);
         painter.line_segment(
             [
                 pos2(mark_x, area.bottom() + axis.width),
@@ -791,18 +1150,18 @@ pub fn draw_axes_with_x_tick_mode(
             ],
             axis,
         );
-        let galley = painter.layout_no_wrap(label.clone(), font.clone(), style.text);
-        let half_w = galley.size().x * 0.5;
-        if x_cull.admit(px - half_w, px + half_w) {
-            gl_text(
-                painter,
-                galley,
-                pos2(px, area.bottom() + tick_len),
-                (HAlign::Center, VAlign::Top),
-                Raster::Math,
-                style.text,
-            );
-        }
+    }
+    for (px, galley) in kept_labels(painter, &xticks.ticks, &font, style.text, true, |v| {
+        tick_x(t, v, ppp)
+    }) {
+        gl_text(
+            painter,
+            galley,
+            pos2(px, area.bottom() + tick_len),
+            (HAlign::Center, VAlign::Top),
+            Raster::Math,
+            style.text,
+        );
     }
     // Unlabeled (log sub-)ticks are half length.
     for xv in minor_ticks(&t.x) {
@@ -826,10 +1185,8 @@ pub fn draw_axes_with_x_tick_mode(
         );
     }
     // Y ticks + labels left of the left edge.
-    let mut y_cull = LabelCull::default();
-    for (yv, label) in &yticks {
-        let py = tick_y(t, *yv, ppp);
-        let mark_y = hline_pos(py, ppp);
+    for (yv, _) in &yticks.ticks {
+        let mark_y = hline_pos(tick_y(t, *yv, ppp), ppp);
         painter.line_segment(
             [
                 pos2(area.left() - axis.width, mark_y),
@@ -837,19 +1194,111 @@ pub fn draw_axes_with_x_tick_mode(
             ],
             axis,
         );
-        let galley = painter.layout_no_wrap(label.clone(), font.clone(), style.text);
-        let size = galley.size();
-        if y_cull.admit(py - size.y * 0.5, py + size.y * 0.5) {
-            gl_text(
-                painter,
-                galley,
-                pos2(area.left() - axis.width - tick_len, py),
-                (HAlign::Right, VAlign::Center),
-                Raster::Math,
-                style.text,
-            );
+    }
+    for (py, galley) in kept_labels(painter, &yticks.ticks, &font, style.text, false, |v| {
+        tick_y(t, v, ppp)
+    }) {
+        gl_text(
+            painter,
+            galley,
+            pos2(area.left() - axis.width - tick_len, py),
+            (HAlign::Right, VAlign::Center),
+            Raster::Math,
+            style.text,
+        );
+    }
+    let ends = AxisEnds::of(painter.ctx(), area);
+    draw_offset_text(painter, &xticks.offset, ends.x_offset(), style.text);
+    draw_offset_text(painter, &yticks.offset, ends.y_offset(), style.text);
+}
+
+/// silx's axis ends in device pixels (`GLPlotFrame._buildVerticesAndLabels`):
+/// the frame lines' centres, the plot text size, and where the y and y2
+/// offset texts sit, `4 * dpr + font / 2` above the top line.
+struct AxisEnds {
+    left: f32,
+    right: f32,
+    bottom: f32,
+    above_top: f32,
+    font_px: f32,
+}
+
+/// Where an offset text goes: its anchor in device pixels and its alignment.
+type OffsetAnchor = (Pos2, (HAlign, VAlign));
+
+impl AxisEnds {
+    /// The x offset text: under the labels at the right end.
+    fn x_offset(&self) -> OffsetAnchor {
+        (
+            pos2(self.right, self.bottom + 1.2 * self.font_px),
+            (HAlign::Right, VAlign::Top),
+        )
+    }
+
+    /// The y offset text: above the top-left corner.
+    fn y_offset(&self) -> OffsetAnchor {
+        (
+            pos2(self.left, self.above_top),
+            (HAlign::Right, VAlign::Bottom),
+        )
+    }
+
+    /// The y2 offset text: above the top-right corner.
+    fn y2_offset(&self) -> OffsetAnchor {
+        (
+            pos2(self.right, self.above_top),
+            (HAlign::Left, VAlign::Bottom),
+        )
+    }
+
+    fn of(ctx: &egui::Context, area: Rect) -> Self {
+        let ppp = ctx.pixels_per_point();
+        let font_px = plot_font::text_px(dots_per_inch(ctx)) * ppp;
+        Self {
+            left: area.left() * ppp - 0.5,
+            right: area.right() * ppp + 0.5,
+            bottom: area.bottom() * ppp + 0.5,
+            above_top: area.top() * ppp - 0.5 - 4.0 * ppp - font_px / 2.0,
+            font_px,
         }
     }
+}
+
+/// An axis' [`TickOffset`] as silx sets its order&offset text: in a bold
+/// font 1.1 times the labels' (`_PlotAxis._orderAndOffsetFont`), its quad
+/// set by the alignment on `int(anchor)`. The image and its logical rect.
+fn offset_quad(
+    ctx: &egui::Context,
+    offset: &TickOffset,
+    (anchor, align): OffsetAnchor,
+) -> Option<(std::sync::Arc<plot_font::GlyphImage>, Rect)> {
+    let text = offset.text();
+    if text.is_empty() {
+        return None;
+    }
+    let ppp = ctx.pixels_per_point();
+    let em = 1.1 * plot_font::text_px(dots_per_inch(ctx)) * ppp;
+    let image = plot_font::math_image(&text, em, dots_per_inch(ctx))?;
+    let size = vec2(image.width as f32, image.height as f32);
+    let rect = Rect::from_min_size(quad_corner(anchor, align, size) / ppp, size / ppp);
+    Some((image, rect))
+}
+
+fn draw_offset_text(painter: &Painter, offset: &TickOffset, at: OffsetAnchor, color: Color32) {
+    let ctx = painter.ctx();
+    let Some((image, rect)) = offset_quad(ctx, offset, at) else {
+        return;
+    };
+    let plain: String = offset.text().iter().map(|m| m.c).collect();
+    let uv = [
+        pos2(0.0, 0.0),
+        pos2(1.0, 0.0),
+        pos2(1.0, 1.0),
+        pos2(0.0, 1.0),
+    ];
+    paint_coverage(painter, &image, &plain, rect, uv, color);
+    #[cfg(test)]
+    record_offset(ctx, plain, rect);
 }
 
 /// Draw the secondary right (y2) axis: tick marks and value labels just outside
@@ -874,14 +1323,13 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
             axis,
         );
     }
-    let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(
+    let ticks = axis_ticks(
         &t.y,
         y_tick_count(y_max_ticks, area.height(), ppp, dpi),
         axis_length_in(area.height(), ppp, dpi),
-    ) {
-        let py = tick_y(t, yv, ppp);
-        let mark_y = hline_pos(py, ppp);
+    );
+    for (yv, _) in &ticks.ticks {
+        let mark_y = hline_pos(tick_y(t, *yv, ppp), ppp);
         painter.line_segment(
             [
                 pos2(area.right() + axis.width, mark_y),
@@ -889,19 +1337,21 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
             ],
             axis,
         );
-        let galley = painter.layout_no_wrap(label, font.clone(), style.text);
-        let half_h = galley.size().y * 0.5;
-        if cull.admit(py - half_h, py + half_h) {
-            gl_text(
-                painter,
-                galley,
-                pos2(area.right() + tick_len, py),
-                (HAlign::Left, VAlign::Center),
-                Raster::Math,
-                style.text,
-            );
-        }
     }
+    for (py, galley) in kept_labels(painter, &ticks.ticks, &font, style.text, false, |v| {
+        tick_y(t, v, ppp)
+    }) {
+        gl_text(
+            painter,
+            galley,
+            pos2(area.right() + tick_len, py),
+            (HAlign::Left, VAlign::Center),
+            Raster::Math,
+            style.text,
+        );
+    }
+    let ends = AxisEnds::of(painter.ctx(), area);
+    draw_offset_text(painter, &ticks.offset, ends.y2_offset(), style.text);
 }
 
 /// Draw one extra (stacked) Y axis: a vertical spine at `baseline_x`, tick marks
@@ -947,11 +1397,24 @@ pub fn draw_extra_y_ticks(
         );
     }
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(
+    let ticks = axis_ticks(
         &t.y,
         y_tick_count(y_max_ticks, area.height(), ppp, dpi),
         axis_length_in(area.height(), ppp, dpi),
-    ) {
+    );
+    // Outward from the spine, as silx sets the y and y2 offset texts.
+    let ends = AxisEnds::of(painter.ctx(), area);
+    let (spine, outward) = match side {
+        AxisSide::Right => (baseline_x * ppp + 0.5, HAlign::Left),
+        AxisSide::Left => (baseline_x * ppp - 0.5, HAlign::Right),
+    };
+    draw_offset_text(
+        painter,
+        &ticks.offset,
+        (pos2(spine, ends.above_top), (outward, VAlign::Bottom)),
+        style.text,
+    );
+    for (yv, label) in ticks.ticks {
         let py = tick_y(t, yv, ppp);
         let mark_y = hline_pos(py, ppp);
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
@@ -1037,6 +1500,86 @@ pub fn draw_labels(
     with_y2: bool,
     style: &Style,
 ) {
+    let silx = TitleAnchors::silx(painter.ctx().pixels_per_point(), full, area);
+    draw_titles(painter, full, area, labels, with_y2, style, silx);
+}
+
+/// [`draw_labels`] for the layout `req` asks for, with each axis title clear
+/// of the tick labels `text` measured: at silx's place unless that comes
+/// within [`TITLE_GAP`] of them, else just past them, and inside `full` when
+/// the gutter holds both. A y or y2 title with extra axes stacked past it
+/// sits just past its labels and offset text, where the stack counts it.
+pub fn draw_labels_clearing(
+    painter: &Painter,
+    full: Rect,
+    area: Rect,
+    labels: &Labels,
+    req: &ChromeRequest,
+    style: &Style,
+    text: &AxisText,
+) {
+    let silx = TitleAnchors::silx(painter.ctx().pixels_per_point(), full, area);
+    let clear = TitleAnchors {
+        x: area.bottom() + text.bottom.ticks + TITLE_GAP,
+        y: area.left() - text.left.ticks - TITLE_GAP,
+        y2: area.right() + text.right.ticks + TITLE_GAP,
+    };
+    let stacked = |side| req.extra.iter().any(|ax| ax.side == side);
+    let anchors = TitleAnchors {
+        x: silx
+            .x
+            .clamp(clear.x, (full.bottom() - text.bottom.title).max(clear.x)),
+        y: if stacked(AxisSide::Left) {
+            area.left() - text.left.band() - TITLE_GAP
+        } else {
+            silx.y
+                .clamp((full.left() + text.left.title).min(clear.y), clear.y)
+        },
+        y2: if stacked(AxisSide::Right) {
+            area.right() + text.right.band() + TITLE_GAP
+        } else {
+            silx.y2
+                .clamp(clear.y2, (full.right() - text.right.title).max(clear.y2))
+        },
+    };
+    draw_titles(painter, full, area, labels, req.y2, style, anchors);
+}
+
+/// Where the axis titles go: the x title's top, the y title's right edge and
+/// the y2 title's left edge.
+#[derive(Clone, Copy)]
+struct TitleAnchors {
+    x: f32,
+    y: f32,
+    y2: f32,
+}
+
+impl TitleAnchors {
+    /// silx `_updateTitleOffset`: the X label hangs `bottom // 2` below the
+    /// axis, the Y label's edge sits `3 * left // 4` left of it and the y2
+    /// label's `3 * right // 4` right of it.
+    fn silx(ppp: f32, full: Rect, area: Rect) -> Self {
+        let x_label_offset = ((full.bottom() - area.bottom()) as i32).div_euclid(2) as f32;
+        // The left axis runs half a device pixel outside the data area.
+        let y_axis_x = area.left() - 0.5 / ppp;
+        Self {
+            x: area.bottom() + x_label_offset,
+            y: y_axis_x + (-3 * (area.left() - full.left()) as i32).div_euclid(4) as f32,
+            y2: area.right() + (3 * (full.right() - area.right()) as i32).div_euclid(4) as f32,
+        }
+    }
+}
+
+/// The graph title above the data area and the axis titles at `anchors`.
+fn draw_titles(
+    painter: &Painter,
+    full: Rect,
+    area: Rect,
+    labels: &Labels,
+    with_y2: bool,
+    style: &Style,
+    anchors: TitleAnchors,
+) {
     let title_font = plot_font::text_font(painter.ctx());
     let label_font = plot_font::text_font(painter.ctx());
 
@@ -1056,20 +1599,17 @@ pub fn draw_labels(
             style.text,
         );
     }
-    // silx `_updateTitleOffset`: the X label hangs `bottom // 2` below the axis,
-    // the Y label's edge sits `3 * left // 4` left of it and the y2 label's
-    // `3 * right // 4` right of it.
-    let x_label_offset = ((full.bottom() - area.bottom()) as i32).div_euclid(2) as f32;
-    // The left axis runs half a device pixel outside the data area.
-    let y_axis_x = area.left() - 0.5 / painter.ctx().pixels_per_point();
-    let y_label_x = y_axis_x + (-3 * (area.left() - full.left()) as i32).div_euclid(4) as f32;
-    let y2_label_x = area.right() + (3 * (full.right() - area.right()) as i32).div_euclid(4) as f32;
+    let TitleAnchors {
+        x: x_label_y,
+        y: y_label_x,
+        y2: y2_label_x,
+    } = anchors;
     if let Some(t) = labels.x {
         let galley = elided_singleline(painter, t, label_font.clone(), style.text, h_max);
         gl_text(
             painter,
             galley,
-            pos2(area.center().x, area.bottom() + x_label_offset),
+            pos2(area.center().x, x_label_y),
             (HAlign::Center, VAlign::Top),
             Raster::Plain,
             style.text,
@@ -1145,7 +1685,7 @@ fn draw_rotated_label(
             pos2(0.0, 1.0),
             pos2(0.0, 0.0),
         ];
-        paint_coverage(painter, glyphs, &galley, rect, uv, color);
+        paint_coverage(painter, glyphs, galley.text(), rect, uv, color);
         #[cfg(test)]
         record_text(
             painter.ctx(),
@@ -1286,7 +1826,7 @@ impl TextImage {
                     pos2(1.0, 1.0),
                     pos2(0.0, 1.0),
                 ];
-                paint_coverage(painter, image, &galley, rect, uv, color);
+                paint_coverage(painter, image, galley.text(), rect, uv, color);
                 #[cfg(test)]
                 record_text(
                     painter.ctx(),
@@ -1327,22 +1867,25 @@ fn gl_text(
     let Some(image) = TextImage::of(painter, &galley, raster) else {
         return;
     };
-    let (width, height) = (image.width, image.height);
+    let size = vec2(image.width, image.height);
+    let quad_min = quad_corner(anchor * ppp, align, size) / ppp;
+    image.paint(painter, quad_min, 0.0, galley, color);
+}
+
+/// The top-left of a `size` quad silx's `Text2D.getVertices` sets by `align`
+/// on `int(anchor)`, in device pixels.
+fn quad_corner(anchor: Pos2, align: (HAlign, VAlign), size: Vec2) -> Pos2 {
     let left = match align.0 {
         HAlign::Left => 0.0,
-        HAlign::Center => (-width / 2.0).floor(),
-        HAlign::Right => -width,
+        HAlign::Center => (-size.x / 2.0).floor(),
+        HAlign::Right => -size.x,
     };
     let top = match align.1 {
         VAlign::Top => 0.0,
-        VAlign::Center => (-height / 2.0).floor(),
-        VAlign::Bottom => -height,
+        VAlign::Center => (-size.y / 2.0).floor(),
+        VAlign::Bottom => -size.y,
     };
-    let quad_min = pos2(
-        ((anchor.x * ppp).trunc() + left) / ppp,
-        ((anchor.y * ppp).trunc() + top) / ppp,
-    );
-    image.paint(painter, quad_min, 0.0, galley, color);
+    pos2(anchor.x.trunc() + left, anchor.y.trunc() + top)
 }
 
 /// The text a pass painted as textures, as the shape the galley path would
@@ -1358,6 +1901,31 @@ fn record_text(ctx: &egui::Context, shape: TextShape) {
         }
         log.1.push(shape);
     });
+}
+
+/// The offset texts a pass painted, with their quads.
+#[cfg(test)]
+fn record_offset(ctx: &egui::Context, text: String, rect: Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let log = d.get_temp_mut_or_default::<(u64, Vec<(String, Rect)>)>(egui::Id::unique(
+            "painted-offsets",
+        ));
+        if log.0 != pass {
+            *log = (pass, Vec::new());
+        }
+        log.1.push((text, rect));
+    });
+}
+
+/// The offset texts the last pass of `ctx` painted, with their quads.
+#[cfg(test)]
+pub(crate) fn painted_offsets(ctx: &egui::Context) -> Vec<(String, Rect)> {
+    ctx.data(|d| {
+        d.get_temp::<(u64, Vec<(String, Rect)>)>(egui::Id::unique("painted-offsets"))
+            .map(|l| l.1)
+            .unwrap_or_default()
+    })
 }
 
 /// The texts the last pass of `ctx` painted as textures.
@@ -1377,7 +1945,7 @@ pub(crate) fn painted_texts(ctx: &egui::Context) -> Vec<TextShape> {
 fn paint_coverage(
     painter: &Painter,
     image: &plot_font::GlyphImage,
-    galley: &egui::Galley,
+    text: &str,
     rect: Rect,
     uv: [Pos2; 4],
     color: Color32,
@@ -1387,7 +1955,7 @@ fn paint_coverage(
     type Cache = HashMap<u64, egui::TextureHandle>;
     let ctx = painter.ctx();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    galley.text().hash(&mut hasher);
+    text.hash(&mut hasher);
     (image.width, image.height, image.coverage.len()).hash(&mut hasher);
     image.coverage.hash(&mut hasher);
     let key = hasher.finish();
@@ -2594,7 +3162,7 @@ fn draw_agg_text(
         pos2(0.0, 1.0),
     ];
     let rect = Rect::from_min_max(rect.min / ppp, rect.max / ppp);
-    paint_coverage(painter, &image, &galley, rect, uv, color);
+    paint_coverage(painter, &image, galley.text(), rect, uv, color);
     #[cfg(test)]
     record_text(painter.ctx(), TextShape::new(origin, galley, color));
 }
@@ -3641,7 +4209,7 @@ mod tests {
             0.0,
             &egui::Context::default(),
         );
-        assert_eq!(xticks.len(), 11, "step 1 over 0..10");
+        assert_eq!(xticks.ticks.len(), 11, "step 1 over 0..10");
         assert!((tick_x(&t, 1.0, 1.0) - (46.5 + 48.1)).abs() < 1e-3);
         assert!((tick_x(&t, 10.0, 1.0) - (527.5)).abs() < 1e-3);
         assert!((tick_y(&t, 10.0, 2.0) - (20.0 - 0.25)).abs() < 1e-3);
@@ -3822,7 +4390,9 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0, 96.0), 4.0).len()
+                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0, 96.0), 4.0)
+                    .ticks
+                    .len()
             };
             assert_eq!(
                 ticks_drawn(height, false, None),
@@ -3838,7 +4408,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, 2, 4.0).len()
+                axis_ticks(&t.y, 2, 4.0).ticks.len()
             };
             assert_eq!(ticks_drawn(height, false, Some(2)), capped, "y2 cap");
             assert_eq!(ticks_drawn(height, true, Some(2)), capped + 1, "extra cap");
@@ -5326,7 +5896,7 @@ mod tests {
         for &(lo, hi, inches, want) in cases {
             let mut axis = Axis::linear(lo, hi);
             axis.scale = Scale::Asinh;
-            let got = asinh_ticks(&axis, inches);
+            let got = asinh_ticks(&axis, inches).ticks;
             assert_eq!(got.len(), want.len(), "{lo}..{hi}: {got:?}");
             for ((gv, gl), (wv, wl)) in got.iter().zip(want) {
                 assert!(
@@ -5352,13 +5922,6 @@ mod tests {
         // nTicks=5 → niceNum(100/5=20, round) = 20 (the finding's example).
         let (_ticks, step) = nice_ticks(0.0, 100.0, 5);
         assert_eq!(step, 20.0);
-    }
-
-    #[test]
-    fn format_tick_uses_step_appropriate_decimals() {
-        assert_eq!(format_tick(2.0, 1.0), "2");
-        assert_eq!(format_tick(0.5, 0.5), "0.5");
-        assert_eq!(format_tick(0.25, 0.05), "0.25");
     }
 
     #[test]
@@ -5510,7 +6073,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         assert!(!ticks.is_empty(), "time-series ticks empty");
         // The week window selects the Days unit -> ISO date labels "YYYY-MM-DD".
         for (_, label) in &ticks {
@@ -5547,7 +6111,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         assert!(!ticks.is_empty(), "time-series ticks empty");
         for (pos, label) in &ticks {
             assert!(
@@ -5578,7 +6143,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let abs = axis_ticks_with_mode(&abs_axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let abs =
+            axis_ticks_with_mode(&abs_axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         // Relative layout: the X values are epoch - offset (start at 0); the offset
         // is supplied so the labels still read absolute.
         let rel_axis = Axis {
@@ -5594,7 +6160,8 @@ mod tests {
             TickMode::TimeSeries,
             TimeZone::Utc,
             offset,
-        );
+        )
+        .ticks;
         assert_eq!(abs.len(), rel.len());
         assert!(!rel.is_empty());
         for ((abs_pos, abs_label), (rel_pos, rel_label)) in abs.iter().zip(&rel) {
@@ -5627,8 +6194,10 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let few = axis_ticks_with_mode(&axis, 5, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let many = axis_ticks_with_mode(&axis, 15, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let few =
+            axis_ticks_with_mode(&axis, 5, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
+        let many =
+            axis_ticks_with_mode(&axis, 15, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         assert!(
             many.len() > few.len(),
             "TimeSeries must honor max_ticks: 15 -> {} ticks vs 5 -> {} ticks",
@@ -5647,8 +6216,9 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let numeric = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
-        let default_path = axis_ticks(&axis, 8, 4.0);
+        let numeric =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0).ticks;
+        let default_path = axis_ticks(&axis, 8, 4.0).ticks;
         assert_eq!(numeric, default_path);
         // And the labels are plain numbers, not dates (no '-' separators after a
         // possible leading sign).
@@ -5670,8 +6240,9 @@ mod tests {
             scale: Scale::Log10,
             inverted: false,
         };
-        let ts = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let log = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
+        let ts =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
+        let log = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0).ticks;
         assert_eq!(ts, log, "log axis should ignore TimeSeries");
     }
 
@@ -5693,9 +6264,9 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let jst_ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, jst, 0.0);
+        let jst_ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, jst, 0.0).ticks;
         let utc_ticks =
-            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0).ticks;
         assert!(!jst_ticks.is_empty(), "zoned ticks empty");
         // Every tick sits at local midnight in the zone, and the first label is
         // the zone-local ISO date.
@@ -5877,6 +6448,109 @@ mod tests {
         assert!(l.extra[0].baseline_x >= l.data_area.right());
         assert_eq!(l.extra[2].side, AxisSide::Left);
         assert!(l.extra[2].baseline_x <= l.data_area.left());
+    }
+
+    #[test]
+    fn layout_clearing_returns_the_text_of_the_area_it_returns() {
+        // Under the aspect lock the y range, and so the y labels, follow the
+        // area's width: they can widen or narrow as the left gutter grows.
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(615.0, 470.0));
+        let req = ChromeRequest::default();
+        let silx = layout(full, &req).data_area;
+        for narrower in [100.0, 60.0] {
+            let measure = |area: Rect| AxisText {
+                bottom: AxisReach {
+                    ticks: 20.0,
+                    title: 15.0,
+                    ..Default::default()
+                },
+                left: AxisReach {
+                    ticks: if area.width() < silx.width() - 2.0 {
+                        narrower
+                    } else {
+                        80.0
+                    },
+                    title: 15.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let (l, text) = layout_clearing(full, &req, measure);
+            assert_eq!(text, measure(l.data_area), "{narrower}");
+            assert!(text.fits(l.plot, l.data_area, &req), "{narrower}");
+        }
+    }
+
+    /// Each extra axis' spine sits [`STACK_GAP`] past the text of the axis
+    /// before it on its side, its labels or offset text and then its title:
+    /// the y axis on the left, the y2 axis on the right or the frame without
+    /// one. The gutters grow to hold the stacks.
+    #[test]
+    fn layout_clearing_stacks_extra_axes_past_the_text_before_them() {
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 500.0));
+        let reach = |ticks, title, offset| AxisReach {
+            ticks,
+            title,
+            offset,
+        };
+        for y2 in [true, false] {
+            let req = ChromeRequest {
+                y2,
+                extra: [
+                    AxisSide::Left,
+                    AxisSide::Right,
+                    AxisSide::Left,
+                    AxisSide::Right,
+                ]
+                .map(|side| ExtraAxisChrome { side, label: true })
+                .to_vec(),
+                ..Default::default()
+            };
+            let text = AxisText {
+                bottom: reach(20.0, 15.0, 0.0),
+                // The offset text reaches past the labels: the title past it.
+                left: reach(40.0, 15.0, 70.0),
+                right: if y2 {
+                    reach(30.0, 0.0, 10.0)
+                } else {
+                    AxisReach::default()
+                },
+                extra: vec![
+                    reach(50.0, 15.0, 30.0),
+                    reach(35.0, 15.0, 80.0),
+                    reach(30.0, 0.0, 0.0),
+                    reach(60.0, 15.0, 0.0),
+                ],
+            };
+            let (l, laid) = layout_clearing(full, &req, |_| text.clone());
+            let (area, slots) = (l.data_area, &l.extra);
+            assert!(laid.fits(l.plot, area, &req), "y2 {y2}");
+            assert_eq!(area.left() - slots[0].baseline_x, 89.0 + STACK_GAP);
+            assert_eq!(
+                area.left() - slots[2].baseline_x,
+                89.0 + STACK_GAP + 69.0 + STACK_GAP
+            );
+            let first_right = if y2 { 30.0 + STACK_GAP } else { 0.0 };
+            assert_eq!(slots[1].baseline_x - area.right(), first_right, "y2 {y2}");
+            assert_eq!(
+                slots[3].baseline_x - area.right(),
+                first_right + 99.0 + STACK_GAP,
+                "y2 {y2}"
+            );
+            assert_eq!(
+                slots[0].baseline_x - slots[0].label_x,
+                50.0 + TITLE_GAP + 7.5
+            );
+            assert_eq!(
+                slots[1].label_x - slots[1].baseline_x,
+                80.0 + TITLE_GAP + 7.5
+            );
+            assert!(slots[2].baseline_x - 30.0 >= l.plot.left(), "y2 {y2}");
+            assert!(
+                slots[3].baseline_x + 60.0 + TITLE_GAP + 15.0 <= l.plot.right(),
+                "y2 {y2}"
+            );
+        }
     }
 
     #[test]

@@ -282,9 +282,11 @@ fn threshold_min_is_a_framed_line_edit() {
     );
     let px = |x: f32, y: f32| img.get_pixel(x.round() as u32, y.round() as u32).0[0];
     let mid = (edit.min.y + edit.max.y) / 2.0;
-    let fill = h.ctx.global_style().visuals.extreme_bg_color.r();
+    let fill = rsplot::widget::palette::fusion_visuals()
+        .extreme_bg_color
+        .r();
     assert_eq!(px(edit.min.x + 2.0, mid), fill);
-    let panel = px(edit.min.x - 6.0, mid);
+    let panel = rsplot::widget::palette::fusion_visuals().panel_fill.r();
     let want = (f32::from(panel) / 1.4).round() as i32;
     let ring: Vec<i32> = (-2..=2)
         .map(|d| i32::from(px(edit.min.x + d as f32, mid)))
@@ -467,7 +469,7 @@ fn display_slider_groove_is_five_rows_right_of_the_handle_and_six_left() {
 fn panel_rows_follow_silx_vertical_rhythm() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
-    let bg = h.ctx.global_style().visuals.panel_fill;
+    let bg = rsplot::widget::palette::fusion_visuals().panel_fill;
     let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
     let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
     let title = h.get_all_by_label("Draw tools").next().unwrap().rect();
@@ -516,7 +518,7 @@ fn panel_rows_follow_silx_vertical_rhythm() {
 fn group_title_ink_sits_20_px_below_the_previous_frame_and_7_above_their_own() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
-    let bg = h.ctx.global_style().visuals.panel_fill;
+    let bg = rsplot::widget::palette::fusion_visuals().panel_fill;
     let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
     let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
     let title = h.get_all_by_label("Draw tools").next().unwrap().rect();
@@ -592,15 +594,14 @@ fn display_slider_handle_is_a_14_px_white_rounded_box() {
 fn group_frames_keep_silx_insets_in_the_dock() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
-    let bg = h.ctx.global_style().visuals.panel_fill;
+    let bg = rsplot::widget::palette::fusion_visuals().panel_fill;
     let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
     let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
     // The close button ends 1 px from the dock's right edge.
     let right_edge = h.get_by_label("Close").rect().max.x + 1.0;
-    // The title box is 1 px below the box's top and the frame 19 below that:
-    // 3 rows below the frame top is on the outline's straight sides.
+    // 20 rows under the group's title is on the outline's straight sides.
     let title = h.get_by_label("Draw tools").rect();
-    let y = (title.min.y - 1.0 + 19.0 + 3.0) as u32;
+    let y = (title.max.y + 20.0) as u32;
     let cols: Vec<f32> = (0..img.width())
         .filter(|&x| img.get_pixel(x, y).0[..3] == outline)
         .map(|x| x as f32)
@@ -651,7 +652,7 @@ fn level_and_display_rows_follow_silx_offsets() {
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     let img = h.render().expect("render");
-    let bg = h.ctx.global_style().visuals.panel_fill;
+    let bg = rsplot::widget::palette::fusion_visuals().panel_fill;
     let g = |v: u8| ((u32::from(v) * 100 + 70) / 140) as u8;
     let outline = [g(bg.r()), g(bg.g()), g(bg.b())];
     let spin = h
@@ -776,7 +777,7 @@ fn a_disabled_mask_panel_has_text_190() {
 fn mask_group_frame_is_122_rows_tall() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
-    let bg = h.ctx.global_style().visuals.panel_fill;
+    let bg = rsplot::widget::palette::fusion_visuals().panel_fill;
     let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
     let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
     // A column just inside the frame's left edge crosses only the top and

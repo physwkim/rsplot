@@ -11,19 +11,21 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen};
 use skrifa::{FontRef, GlyphId};
 
+use super::Face;
+
 pub(super) type Contour = Vec<(f64, f64)>;
 
-/// The hinted outline of `c` at `ppem`, in pixels, y up, curves flattened as
-/// FreeType's `gray_render_conic` splits them.
-pub(super) fn outline(c: char, ppem: u32) -> Option<Arc<Vec<Contour>>> {
-    type Cache = Mutex<HashMap<(char, u32), Option<Arc<Vec<Contour>>>>>;
+/// The hinted outline of `c` in `face` at `ppem`, in pixels, y up, curves
+/// flattened as FreeType's `gray_render_conic` splits them.
+pub(super) fn outline(face: Face, c: char, ppem: u32) -> Option<Arc<Vec<Contour>>> {
+    type Cache = Mutex<HashMap<(Face, char, u32), Option<Arc<Vec<Contour>>>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
     cache
-        .entry((c, ppem))
+        .entry((face, c, ppem))
         .or_insert_with(|| {
             use skrifa::MetadataProvider;
-            let font = FontRef::new(super::DEJAVU_SANS).ok()?;
+            let font = FontRef::new(face.data()).ok()?;
             let gid: GlyphId = font.charmap().map(c)?;
             let glyphs = font.outline_glyphs();
             let glyph = glyphs.get(gid)?;
@@ -149,7 +151,7 @@ pub(super) fn clipped_area(poly: &[(f64, f64)], x0: f64, y0: f64) -> f64 {
 /// The last column of `c` drawn at `ppem` with its origin at `(pen, ty)` pixels
 /// (y up) that FreeType gives any coverage, and the glyph's right edge.
 pub(super) fn last_column(c: char, ppem: u32, pen: f64, ty: f64) -> Option<(i64, f64)> {
-    let contours = outline(c, ppem)?;
+    let contours = outline(Face::Regular, c, ppem)?;
     let dx = (pen * 64.0).round() / 64.0;
     let dy = (ty * 64.0).round() / 64.0;
     let moved: Vec<Contour> = contours
@@ -185,7 +187,7 @@ mod tests {
     /// points, x from 1.390625 to 12.453125, the lowest y values 0, 9/64, 1/4.
     #[test]
     fn skrifa_hints_nine_as_freetype_does() {
-        let o = outline('9', 22).unwrap();
+        let o = outline(Face::Regular, '9', 22).unwrap();
         let points: Vec<_> = o.iter().flatten().collect();
         let xs = || points.iter().map(|p| p.0);
         assert_eq!(points.len(), 67);

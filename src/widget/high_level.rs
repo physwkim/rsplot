@@ -1984,165 +1984,171 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     ui: &mut egui::Ui,
     mut add: impl FnMut(&mut egui::Ui) -> R,
 ) -> R {
-    let add: &mut dyn FnMut(&mut egui::Ui) -> R = &mut add;
-    // Several rows can share a `Ui` (a profile window has two): the next
-    // auto id keeps each one's measurement apart.
-    let state_id = ui.next_auto_id().with("toolbar_row_overflow");
-    let origin = ui.next_widget_position();
-    let width = ui.available_width();
-    let prev: Option<Vec<MeasuredToolbar>> = ui.data(|d| d.get_temp(state_id));
-    let plan = prev
-        .as_deref()
-        .and_then(|bars| plan_toolbar_row(bars, width));
-    let area = ui.painter().add(egui::Shape::Noop);
+    crate::widget::palette::with_plot_palette(ui, |ui| {
+        let add: &mut dyn FnMut(&mut egui::Ui) -> R = &mut add;
+        // Several rows can share a `Ui` (a profile window has two): the next
+        // auto id keeps each one's measurement apart.
+        let state_id = ui.next_auto_id().with("toolbar_row_overflow");
+        let origin = ui.next_widget_position();
+        let width = ui.available_width();
+        let prev: Option<Vec<MeasuredToolbar>> = ui.data(|d| d.get_temp(state_id));
+        let plan = prev
+            .as_deref()
+            .and_then(|bars| plan_toolbar_row(bars, width));
+        let area = ui.painter().add(egui::Shape::Noop);
 
-    let mut row_result = R::default();
-    let (used, now) = match &plan {
-        None => {
-            let run = run_toolbar_row(ui, add, None, origin, 0.0, width, None);
-            let now = measure_toolbars(&run.widgets, &run.grips, origin.x, width);
-            row_result = run.result;
-            (run.used, now)
-        }
-        Some(slots) => {
-            let mut used = egui::Rect::NOTHING;
-            let mut now = Vec::new();
-            for (k, slot) in slots.iter().enumerate() {
-                let run_width = width - slot.shift;
-                let run = run_toolbar_row(
-                    ui,
-                    add,
-                    Some(k),
-                    origin,
-                    slot.shift,
-                    run_width,
-                    Some(slot.clip),
-                );
-                let bars =
-                    measure_toolbars(&run.widgets, &run.grips, origin.x + slot.shift, run_width);
-                now.extend(bars.into_iter().nth(k));
-                used = used.union(run.used);
-                if row_result == R::default() {
-                    row_result = run.result;
+        let mut row_result = R::default();
+        let (used, now) = match &plan {
+            None => {
+                let run = run_toolbar_row(ui, add, None, origin, 0.0, width, None);
+                let now = measure_toolbars(&run.widgets, &run.grips, origin.x, width);
+                row_result = run.result;
+                (run.used, now)
+            }
+            Some(slots) => {
+                let mut used = egui::Rect::NOTHING;
+                let mut now = Vec::new();
+                for (k, slot) in slots.iter().enumerate() {
+                    let run_width = width - slot.shift;
+                    let run = run_toolbar_row(
+                        ui,
+                        add,
+                        Some(k),
+                        origin,
+                        slot.shift,
+                        run_width,
+                        Some(slot.clip),
+                    );
+                    let bars = measure_toolbars(
+                        &run.widgets,
+                        &run.grips,
+                        origin.x + slot.shift,
+                        run_width,
+                    );
+                    now.extend(bars.into_iter().nth(k));
+                    used = used.union(run.used);
+                    if row_result == R::default() {
+                        row_result = run.result;
+                    }
                 }
+                (used, now)
             }
-            (used, now)
-        }
-    };
-    // Fusion's toolbar area: the next widget lands `TOOLBAR_AREA_HEIGHT` below
-    // the row's top, whatever the spacing between widgets.
-    let gap = ui.spacing().item_spacing.y;
-    ui.allocate_rect(
-        egui::Rect::from_min_size(
-            origin,
-            egui::vec2(
-                if plan.is_some() {
-                    width
-                } else {
-                    used.width().min(width)
-                },
-                (used.max.y - origin.y).max(TOOLBAR_AREA_HEIGHT - gap),
+        };
+        // Fusion's toolbar area: the next widget lands `TOOLBAR_AREA_HEIGHT` below
+        // the row's top, whatever the spacing between widgets.
+        let gap = ui.spacing().item_spacing.y;
+        ui.allocate_rect(
+            egui::Rect::from_min_size(
+                origin,
+                egui::vec2(
+                    if plan.is_some() {
+                        width
+                    } else {
+                        used.width().min(width)
+                    },
+                    (used.max.y - origin.y).max(TOOLBAR_AREA_HEIGHT - gap),
+                ),
             ),
-        ),
-        egui::Sense::hover(),
-    );
-    ui.painter().set(
-        area,
-        toolbar_area_shape(ui, origin.x, origin.x + width, origin.y),
-    );
-
-    // A run that lost a toolbar keeps the one measured before.
-    let now = match &prev {
-        Some(prev) if plan.is_some() && now.len() != prev.len() => prev.clone(),
-        _ => now,
-    };
-    // Only what `plan_toolbar_row` reads decides a repaint: where an item sits
-    // moves with the room a run was given (the options toolbar's spacer).
-    let same_plan = |a: &[MeasuredToolbar], b: &[MeasuredToolbar]| {
-        a.len() == b.len()
-            && a.iter().zip(b).all(|(a, b)| {
-                a.has_handle == b.has_handle
-                    && (a.start - b.start).abs() < 0.5
-                    && a.items.len() == b.items.len()
-                    && a.items
-                        .iter()
-                        .zip(&b.items)
-                        .all(|(x, y)| (x.1 - y.1).abs() < 0.5)
-            })
-    };
-    if !prev.as_deref().is_some_and(|prev| same_plan(prev, &now)) {
-        ui.ctx().request_repaint();
-    }
-    ui.data_mut(|d| d.insert_temp(state_id, now.clone()));
-    let (Some(slots), Some(bars)) = (plan, prev) else {
-        return row_result;
-    };
-
-    let height = used.height();
-    for (k, (slot, bar)) in slots.iter().zip(&bars).enumerate() {
-        if !slot.extension {
-            continue;
-        }
-        // `QToolBarLayout::setGeometry` (qtoolbarlayout.cpp:358-384): the
-        // button ends `TOOLBAR_MARGIN - 2 + 1` before the toolbar's right edge.
-        let left = slot.clip.0 + slot.size - (TOOLBAR_MARGIN + TOOLBAR_EXTENSION - 1.0);
-        let button_rect = egui::Rect::from_min_size(
-            egui::pos2(origin.x + left, used.min.y),
-            egui::vec2(TOOLBAR_EXTENSION, height),
+            egui::Sense::hover(),
         );
-        // `QToolBarExtension` is `PM_ToolBarExtensionExtent` square
-        // (qtoolbarextension.cpp:42-47), an auto-raise tool button.
-        let button = ui
-            .interact(
-                button_rect,
-                ui.scope_id().with(("toolbar_extension", k)),
-                egui::Sense::click(),
-            )
-            .on_hover_text("More");
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "»"));
-        if ui.is_rect_visible(button_rect) {
-            if button.hovered() {
-                ui.painter().rect_filled(
+        ui.painter().set(
+            area,
+            toolbar_area_shape(ui, origin.x, origin.x + width, origin.y),
+        );
+
+        // A run that lost a toolbar keeps the one measured before.
+        let now = match &prev {
+            Some(prev) if plan.is_some() && now.len() != prev.len() => prev.clone(),
+            _ => now,
+        };
+        // Only what `plan_toolbar_row` reads decides a repaint: where an item sits
+        // moves with the room a run was given (the options toolbar's spacer).
+        let same_plan = |a: &[MeasuredToolbar], b: &[MeasuredToolbar]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    a.has_handle == b.has_handle
+                        && (a.start - b.start).abs() < 0.5
+                        && a.items.len() == b.items.len()
+                        && a.items
+                            .iter()
+                            .zip(&b.items)
+                            .all(|(x, y)| (x.1 - y.1).abs() < 0.5)
+                })
+        };
+        if !prev.as_deref().is_some_and(|prev| same_plan(prev, &now)) {
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(state_id, now.clone()));
+        let (Some(slots), Some(bars)) = (plan, prev) else {
+            return row_result;
+        };
+
+        let height = used.height();
+        for (k, (slot, bar)) in slots.iter().zip(&bars).enumerate() {
+            if !slot.extension {
+                continue;
+            }
+            // `QToolBarLayout::setGeometry` (qtoolbarlayout.cpp:358-384): the
+            // button ends `TOOLBAR_MARGIN - 2 + 1` before the toolbar's right edge.
+            let left = slot.clip.0 + slot.size - (TOOLBAR_MARGIN + TOOLBAR_EXTENSION - 1.0);
+            let button_rect = egui::Rect::from_min_size(
+                egui::pos2(origin.x + left, used.min.y),
+                egui::vec2(TOOLBAR_EXTENSION, height),
+            );
+            // `QToolBarExtension` is `PM_ToolBarExtensionExtent` square
+            // (qtoolbarextension.cpp:42-47), an auto-raise tool button.
+            let button = ui
+                .interact(
                     button_rect,
-                    2.0,
-                    ui.visuals().widgets.hovered.weak_bg_fill,
+                    ui.scope_id().with(("toolbar_extension", k)),
+                    egui::Sense::click(),
+                )
+                .on_hover_text("More");
+            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "»"));
+            if ui.is_rect_visible(button_rect) {
+                if button.hovered() {
+                    ui.painter().rect_filled(
+                        button_rect,
+                        2.0,
+                        ui.visuals().widgets.hovered.weak_bg_fill,
+                    );
+                }
+                ui.painter().text(
+                    button_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "»",
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().text_color(),
                 );
             }
-            ui.painter().text(
-                button_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "»",
-                egui::TextStyle::Body.resolve(ui.style()),
-                ui.visuals().text_color(),
-            );
+            let hidden = &bar.items[slot.kept.min(bar.items.len())..];
+            let (Some(first), Some(last)) = (hidden.first(), hidden.last()) else {
+                continue;
+            };
+            let span = last.0 + last.1 - first.0;
+            let menu_result = egui::Popup::menu(&button).show(|menu| {
+                let (area, _) =
+                    menu.allocate_exact_size(egui::vec2(span, height), egui::Sense::hover());
+                let at = egui::pos2(area.min.x - first.0, area.min.y);
+                let run = run_toolbar_row(
+                    menu,
+                    add,
+                    Some(slots.len() + k),
+                    at - egui::vec2(0.0, TOOLBAR_BUTTON_TOP),
+                    0.0,
+                    bar.run_width,
+                    Some((first.0, first.0 + span)),
+                );
+                run.result
+            });
+            if let Some(menu_result) = menu_result
+                && menu_result.inner != R::default()
+            {
+                return menu_result.inner;
+            }
         }
-        let hidden = &bar.items[slot.kept.min(bar.items.len())..];
-        let (Some(first), Some(last)) = (hidden.first(), hidden.last()) else {
-            continue;
-        };
-        let span = last.0 + last.1 - first.0;
-        let menu_result = egui::Popup::menu(&button).show(|menu| {
-            let (area, _) =
-                menu.allocate_exact_size(egui::vec2(span, height), egui::Sense::hover());
-            let at = egui::pos2(area.min.x - first.0, area.min.y);
-            let run = run_toolbar_row(
-                menu,
-                add,
-                Some(slots.len() + k),
-                at - egui::vec2(0.0, TOOLBAR_BUTTON_TOP),
-                0.0,
-                bar.run_width,
-                Some((first.0, first.0 + span)),
-            );
-            run.result
-        });
-        if let Some(menu_result) = menu_result
-            && menu_result.inner != R::default()
-        {
-            return menu_result.inner;
-        }
-    }
-    row_result
+        row_result
+    })
 }
 
 /// silx `XAxisScaleToolButton` / `YAxisScaleToolButton` showing `current`.
@@ -8762,49 +8768,51 @@ impl PlotWidget {
     /// so min ≤ max (silx `_xFloatEditChanged` swaps when `max < min`). The Y
     /// fields edit the primary (left) axis.
     pub fn show_limits_toolbar(&mut self, ui: &mut egui::Ui) {
-        let current = self.backend.plot().limits;
-        // Edits are held here until the field is released or loses focus
-        // (silx `editingFinished`), so a drag does not move the plot per step.
-        let key = ui.scope_id().with("limits_toolbar");
-        let pending: Option<(f64, f64, f64, f64)> = ui.data(|d| d.get_temp(key));
-        let (mut xmin, mut xmax, mut ymin, mut ymax) = pending.unwrap_or(current);
-        let mut edited = false;
-        let mut finished = false;
-        let mut active = false;
-        ui.horizontal(|ui| {
-            crate::widget::palette::qwidget_defaults(ui);
-            ui.label("Limits:");
-            for (label, a, b) in [("X:", &mut xmin, &mut xmax), ("Y:", &mut ymin, &mut ymax)] {
-                ui.label(label);
-                for (i, v) in [a, b].into_iter().enumerate() {
-                    let r = qt_line_edit(
-                        ui,
-                        ("limits_toolbar_field", label, i),
-                        v,
-                        |v| crate::widget::profile_window::format_g(*v),
-                        |t| t.parse::<f64>().ok().filter(|v| v.is_finite()),
-                    );
-                    edited |= r.changed();
-                    finished |= r.lost_focus();
-                    active |= r.has_focus();
+        crate::widget::palette::with_plot_palette(ui, |ui| {
+            let current = self.backend.plot().limits;
+            // Edits are held here until the field is released or loses focus
+            // (silx `editingFinished`), so a drag does not move the plot per step.
+            let key = ui.scope_id().with("limits_toolbar");
+            let pending: Option<(f64, f64, f64, f64)> = ui.data(|d| d.get_temp(key));
+            let (mut xmin, mut xmax, mut ymin, mut ymax) = pending.unwrap_or(current);
+            let mut edited = false;
+            let mut finished = false;
+            let mut active = false;
+            ui.horizontal(|ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                ui.label("Limits:");
+                for (label, a, b) in [("X:", &mut xmin, &mut xmax), ("Y:", &mut ymin, &mut ymax)] {
+                    ui.label(label);
+                    for (i, v) in [a, b].into_iter().enumerate() {
+                        let r = qt_line_edit(
+                            ui,
+                            ("limits_toolbar_field", label, i),
+                            v,
+                            |v| crate::widget::profile_window::format_g(*v),
+                            |t| t.parse::<f64>().ok().filter(|v| v.is_finite()),
+                        );
+                        edited |= r.changed();
+                        finished |= r.lost_focus();
+                        active |= r.has_focus();
+                    }
                 }
+            });
+            if finished && (edited || pending.is_some()) {
+                let (x0, x1) = ordered_limits(xmin, xmax);
+                let (y0, y1) = ordered_limits(ymin, ymax);
+                if (x0, x1) != (current.0, current.1) {
+                    self.set_graph_x_limits(x0, x1);
+                }
+                if (y0, y1) != (current.2, current.3) {
+                    self.set_graph_y_limits(y0, y1, YAxis::Left);
+                }
+                ui.data_mut(|d| d.remove::<(f64, f64, f64, f64)>(key));
+            } else if edited || (pending.is_some() && active) {
+                ui.data_mut(|d| d.insert_temp(key, (xmin, xmax, ymin, ymax)));
+            } else if pending.is_some() {
+                ui.data_mut(|d| d.remove::<(f64, f64, f64, f64)>(key));
             }
-        });
-        if finished && (edited || pending.is_some()) {
-            let (x0, x1) = ordered_limits(xmin, xmax);
-            let (y0, y1) = ordered_limits(ymin, ymax);
-            if (x0, x1) != (current.0, current.1) {
-                self.set_graph_x_limits(x0, x1);
-            }
-            if (y0, y1) != (current.2, current.3) {
-                self.set_graph_y_limits(y0, y1, YAxis::Left);
-            }
-            ui.data_mut(|d| d.remove::<(f64, f64, f64, f64)>(key));
-        } else if edited || (pending.is_some() && active) {
-            ui.data_mut(|d| d.insert_temp(key, (xmin, xmax, ymin, ymax)));
-        } else if pending.is_some() {
-            ui.data_mut(|d| d.remove::<(f64, f64, f64, f64)>(key));
-        }
+        })
     }
 
     /// Draw the standard toolbar and append caller-provided controls in the
@@ -13644,30 +13652,32 @@ impl HistogramWidget {
     /// rows with a 4 px margin (they show even with no histogram). Returns
     /// whether a control changed, so the caller re-reads the item.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut changed = false;
-        let row = |height: f32| {
-            let fill = ui.visuals().panel_fill;
-            (egui::Frame::NONE.inner_margin(4.0).fill(fill), height + 8.0)
-        };
-        // Panels stack from the bottom: the statistics, the controls, then the
-        // plot over them.
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let stats_row = row(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
-        let controls_row = row(crate::widget::form::body_line_edit_height(ui));
-        egui::Panel::bottom(ui.scope_id().with("histogram_stats"))
-            .frame(stats_row.0)
-            .show_separator_line(false)
-            .exact_size(stats_row.1)
-            .show(ui, |ui| self.show_statistics(ui));
-        egui::Panel::bottom(ui.scope_id().with("histogram_controls"))
-            .frame(controls_row.0)
-            .show_separator_line(false)
-            .exact_size(controls_row.1)
-            .show(ui, |ui| {
-                changed = self.show_controls(ui);
-            });
-        self.plot_mut().show_with_toolbar(ui);
-        changed
+        crate::widget::palette::with_plot_palette(ui, |ui| {
+            let mut changed = false;
+            let row = |height: f32| {
+                let fill = ui.visuals().panel_fill;
+                (egui::Frame::NONE.inner_margin(4.0).fill(fill), height + 8.0)
+            };
+            // Panels stack from the bottom: the statistics, the controls, then the
+            // plot over them.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let stats_row = row(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
+            let controls_row = row(crate::widget::form::body_line_edit_height(ui));
+            egui::Panel::bottom(ui.scope_id().with("histogram_stats"))
+                .frame(stats_row.0)
+                .show_separator_line(false)
+                .exact_size(stats_row.1)
+                .show(ui, |ui| self.show_statistics(ui));
+            egui::Panel::bottom(ui.scope_id().with("histogram_controls"))
+                .frame(controls_row.0)
+                .show_separator_line(false)
+                .exact_size(controls_row.1)
+                .show(ui, |ui| {
+                    changed = self.show_controls(ui);
+                });
+            self.plot_mut().show_with_toolbar(ui);
+            changed
+        })
     }
 
     /// silx `IntEdit` of the bin count (histogram.py:134-137, IntEdit.py): the
@@ -16762,29 +16772,31 @@ impl CompareImages {
     /// effect ([`Self::transformation`], `AUTO` only), with the per-component
     /// breakdown on hover.
     fn status_bar(&self, ui: &mut egui::Ui) {
-        // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields.
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
-                // are added around the fields.
-                ui.spacing_mut().item_spacing.x = 0.0;
+        crate::widget::palette::with_plot_palette(ui, |ui| {
+            // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields.
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
+                    // are added around the fields.
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(2.0);
+                    let (a_text, b_text) = self.status_bar_texts(self.cursor);
+                    let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
+                    sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
+                    sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
+                    if let Some(t) = self.transformation() {
+                        sunken_panel(
+                            ui,
+                            format!("Align: {}", align_summary(&t)),
+                            Some(align_tooltip(&t)),
+                        );
+                    }
+                });
                 ui.add_space(2.0);
-                let (a_text, b_text) = self.status_bar_texts(self.cursor);
-                let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
-                sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
-                sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
-                if let Some(t) = self.transformation() {
-                    sunken_panel(
-                        ui,
-                        format!("Align: {}", align_summary(&t)),
-                        Some(align_tooltip(&t)),
-                    );
-                }
             });
-            ui.add_space(2.0);
-        });
+        })
     }
 
     /// The `ImageA:` / `ImageB:` labels of silx `CompareImagesStatusBar` at
@@ -22436,33 +22448,36 @@ impl StackView {
     /// silx `PlaneSelectionWidget`: "Axes selection:" and the plane combo, whose
     /// entries name the two displayed dimensions (`Dim1-Dim2` browses Dim0).
     fn plane_selection_ui(&mut self, ui: &mut egui::Ui) {
-        let first = self.first_stack_dimension;
-        let name = |p: StackPerspective| {
-            let (y, x) = p.display_axes();
-            format!("Dim{}-Dim{}", first + y, first + x)
-        };
-        let row = control_row_height(ui);
-        crate::widget::image_stack::row_caption(ui, row, "Axes selection:");
-        let planes = [
-            StackPerspective::Axis0,
-            StackPerspective::Axis1,
-            StackPerspective::Axis2,
-        ];
-        // silx `PlanesWidget._setCBChoices`: the view of each plane as its icon.
-        let items = planes.map(|p| {
-            let icon = match p {
-                StackPerspective::Axis0 => "cube-front",
-                StackPerspective::Axis1 => "cube-bottom",
-                StackPerspective::Axis2 => "cube-left",
+        crate::widget::palette::with_plot_palette(ui, |ui| {
+            let first = self.first_stack_dimension;
+            let name = |p: StackPerspective| {
+                let (y, x) = p.display_axes();
+                format!("Dim{}-Dim{}", first + y, first + x)
             };
-            (icon, name(p))
-        });
-        let current = planes
-            .iter()
-            .position(|&p| p == self.perspective)
-            .unwrap_or(0);
-        let selected = planes[icons::icon_combo(ui, "stack_view_plane_selection", current, &items)];
-        self.set_perspective(selected);
+            let row = control_row_height(ui);
+            crate::widget::image_stack::row_caption(ui, row, "Axes selection:");
+            let planes = [
+                StackPerspective::Axis0,
+                StackPerspective::Axis1,
+                StackPerspective::Axis2,
+            ];
+            // silx `PlanesWidget._setCBChoices`: the view of each plane as its icon.
+            let items = planes.map(|p| {
+                let icon = match p {
+                    StackPerspective::Axis0 => "cube-front",
+                    StackPerspective::Axis1 => "cube-bottom",
+                    StackPerspective::Axis2 => "cube-left",
+                };
+                (icon, name(p))
+            });
+            let current = planes
+                .iter()
+                .position(|&p| p == self.perspective)
+                .unwrap_or(0);
+            let selected =
+                planes[icons::icon_combo(ui, "stack_view_plane_selection", current, &items)];
+            self.set_perspective(selected);
+        })
     }
 
     /// The current per-frame block aggregation mode (silx StackView
@@ -22490,55 +22505,59 @@ impl StackView {
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible {
-            return;
-        }
-        let loaded = !self.frames.is_empty();
-        let n = self.frames.len().max(1);
-        let mut play = self.play.clone();
-        let current = self.current_frame;
-        let label = self.browser_label();
-        // The row sits on the window grey (silx `QWidget` background), under
-        // the widgets, across the full width.
-        let background = ui.painter().add(egui::Shape::Noop);
-        let top = ui.cursor().top();
-        // silx `StackView`'s grid spacing: 6 px of window grey above the row.
-        ui.add_space(6.0);
-        let row = ui.horizontal(|ui| {
-            // silx's row layout spacing.
-            ui.spacing_mut().item_spacing.x = 6.0;
-            // The row is as tall as its tallest widget, the index edit (F + 8)
-            // or the 25 px plane combo, from the first widget on; `horizontal`
-            // would centre the Axes selection label on the shorter row it
-            // starts in.
-            let row_height = control_row_height(ui);
-            let plane_row = egui::Rect::from_min_size(
-                ui.cursor().min,
-                egui::vec2(ui.available_width(), row_height),
+        crate::widget::palette::with_plot_palette(ui, |ui| {
+            if !self.options_visible {
+                return;
+            }
+            let loaded = !self.frames.is_empty();
+            let n = self.frames.len().max(1);
+            let mut play = self.play.clone();
+            let current = self.current_frame;
+            let label = self.browser_label();
+            // The row sits on the window grey (silx `QWidget` background), under
+            // the widgets, across the full width.
+            let background = ui.painter().add(egui::Shape::Noop);
+            let top = ui.cursor().top();
+            // silx `StackView`'s grid spacing: 6 px of window grey above the row.
+            ui.add_space(6.0);
+            let row = ui.horizontal(|ui| {
+                // silx's row layout spacing.
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // The row is as tall as its tallest widget, the index edit (F + 8)
+                // or the 25 px plane combo, from the first widget on; `horizontal`
+                // would centre the Axes selection label on the shorter row it
+                // starts in.
+                let row_height = control_row_height(ui);
+                let plane_row = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(ui.available_width(), row_height),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(plane_row)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| self.plane_selection_ui(ui),
+                );
+                crate::widget::image_stack::row_caption(ui, row_height, &label);
+                ui.fusion_enabled_ui(loaded, |ui| {
+                    crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                })
+                .inner
+            });
+            let action = row.inner;
+            let full_width = egui::Rect::from_x_y_ranges(
+                ui.max_rect().x_range(),
+                top..=row.response.rect.bottom(),
             );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(plane_row)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| self.plane_selection_ui(ui),
+            ui.painter().set(
+                background,
+                egui::Shape::rect_filled(full_width, 0.0, ui.visuals().panel_fill),
             );
-            crate::widget::image_stack::row_caption(ui, row_height, &label);
-            ui.fusion_enabled_ui(loaded, |ui| {
-                crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
-            })
-            .inner
-        });
-        let action = row.inner;
-        let full_width =
-            egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=row.response.rect.bottom());
-        ui.painter().set(
-            background,
-            egui::Shape::rect_filled(full_width, 0.0, ui.visuals().panel_fill),
-        );
-        self.play = play;
-        if let Some(action) = action {
-            self.goto_frame(action.target(current, n));
-        }
+            self.play = play;
+            if let Some(action) = action {
+                self.goto_frame(action.target(current, n));
+            }
+        })
     }
 
     /// Queue [`StackViewEvent::ValueChanged`] for a pointer move (silx
@@ -23065,14 +23084,14 @@ mod tests {
     /// Shapes and the allocated height of one `toolbar_row` at the origin of a
     /// window whose panel colour is 239 (silx's Fusion window colour).
     fn toolbar_row_paint() -> (Vec<egui::Shape>, f32) {
-        toolbar_row_paint_on(239)
+        let mut host = egui::Visuals::light();
+        host.panel_fill = egui::Color32::from_gray(239);
+        toolbar_row_paint_on(host)
     }
 
-    fn toolbar_row_paint_on(window: u8) -> (Vec<egui::Shape>, f32) {
+    fn toolbar_row_paint_on(host: egui::Visuals) -> (Vec<egui::Shape>, f32) {
         let ctx = egui::Context::default();
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = egui::Color32::from_gray(window);
-        ctx.set_visuals(visuals);
+        ctx.set_visuals(host);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -23160,18 +23179,24 @@ mod tests {
     /// not the 257 that wraps to 1.
     #[test]
     fn toolbar_gradient_top_clamps_at_255() {
-        let (shapes, _) = toolbar_row_paint_on(248);
-        let top = shapes
+        let top = toolbar_gradient_color(egui::Color32::from_gray(248), 0.0);
+        assert_eq!(top, egui::Color32::from_gray(255));
+    }
+
+    /// The toolbar is drawn on the plot's palette, the Fusion window grey
+    /// under the white plot, whatever the host's theme.
+    #[test]
+    fn toolbar_row_keeps_the_plot_palette_on_a_dark_host() {
+        let (shapes, _) = toolbar_row_paint_on(egui::Visuals::dark());
+        let fills: Vec<u8> = shapes
             .iter()
             .filter_map(|s| match s {
-                egui::Shape::Rect(r) if r.fill.r() == r.fill.g() && r.rect.width() >= 399.0 => {
-                    Some(r.fill.r())
-                }
+                egui::Shape::Rect(r) if r.rect.width() >= 399.0 => Some(r.fill.r()),
                 _ => None,
             })
-            .max()
-            .unwrap();
-        assert_eq!(top, 255);
+            .collect();
+        assert_eq!(fills.iter().max(), Some(&248), "{fills:?}");
+        assert_eq!(fills.iter().min(), Some(&239), "{fills:?}");
     }
 
     /// silx plot2d_image: the checked button's frame spans y=4..34 of the

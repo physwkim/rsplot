@@ -564,7 +564,8 @@ impl HistogramColorBar {
         draw_gamma: f64,
     ) {
         let norm = self.colormap.normalization;
-        let fg = ui.visuals().text_color();
+        // The bar sits in the plot's colorbar column, on the plot's palette.
+        let fg = crate::widget::palette::fusion_visuals().text_color();
         let painter = ui.painter_at(rect);
         let y_of = |v: f64| {
             bar_rect.bottom() - (value_to_frac(v, lo, hi, norm) as f32) * bar_rect.height()
