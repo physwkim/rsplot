@@ -159,16 +159,22 @@ impl AxisReach {
         }
     }
 
-    /// How far the text reaches out from the spine, the labels and the
-    /// title side by side or the offset text above them: an axis stacked
-    /// past this one starts there.
+    /// How far the labels, or the offset text above them, reach out from
+    /// the spine: in a stack the title sits past both, as it may run above
+    /// the data area.
+    pub fn band(self) -> f32 {
+        self.ticks.max(self.offset)
+    }
+
+    /// How far the text reaches out from the spine in a stack, the title
+    /// past the [`band`](Self::band): an axis stacked past this one starts
+    /// there.
     pub fn width(self) -> f32 {
-        let side = if self.title > 0.0 {
-            self.ticks + TITLE_GAP + self.title
+        if self.title > 0.0 {
+            self.band() + TITLE_GAP + self.title
         } else {
-            self.ticks
-        };
-        side.max(self.offset)
+            self.band()
+        }
     }
 }
 
@@ -235,7 +241,7 @@ fn stack(req: &ChromeRequest, text: &AxisText) -> Stack {
             (
                 ax.side,
                 spine,
-                spine + own.ticks + TITLE_GAP + 0.5 * own.title,
+                spine + own.band() + TITLE_GAP + 0.5 * own.title,
             )
         })
         .collect();
@@ -1502,7 +1508,7 @@ pub fn draw_labels(
 /// of the tick labels `text` measured: at silx's place unless that comes
 /// within [`TITLE_GAP`] of them, else just past them, and inside `full` when
 /// the gutter holds both. A y or y2 title with extra axes stacked past it
-/// sits just past its labels, where the stack counts it.
+/// sits just past its labels and offset text, where the stack counts it.
 pub fn draw_labels_clearing(
     painter: &Painter,
     full: Rect,
@@ -1524,13 +1530,13 @@ pub fn draw_labels_clearing(
             .x
             .clamp(clear.x, (full.bottom() - text.bottom.title).max(clear.x)),
         y: if stacked(AxisSide::Left) {
-            clear.y
+            area.left() - text.left.band() - TITLE_GAP
         } else {
             silx.y
                 .clamp((full.left() + text.left.title).min(clear.y), clear.y)
         },
         y2: if stacked(AxisSide::Right) {
-            clear.y2
+            area.right() + text.right.band() + TITLE_GAP
         } else {
             silx.y2
                 .clamp(clear.y2, (full.right() - text.right.title).max(clear.y2))
@@ -6476,9 +6482,9 @@ mod tests {
     }
 
     /// Each extra axis' spine sits [`STACK_GAP`] past the text of the axis
-    /// before it on its side, its labels and title or its offset text when
-    /// that reaches further: the y axis on the left, the y2 axis on the right
-    /// or the frame without one. The gutters grow to hold the stacks.
+    /// before it on its side, its labels or offset text and then its title:
+    /// the y axis on the left, the y2 axis on the right or the frame without
+    /// one. The gutters grow to hold the stacks.
     #[test]
     fn layout_clearing_stacks_extra_axes_past_the_text_before_them() {
         let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 500.0));
@@ -6502,7 +6508,7 @@ mod tests {
             };
             let text = AxisText {
                 bottom: reach(20.0, 15.0, 0.0),
-                // The offset text reaches past the labels and title (59).
+                // The offset text reaches past the labels: the title past it.
                 left: reach(40.0, 15.0, 70.0),
                 right: if y2 {
                     reach(30.0, 0.0, 10.0)
@@ -6519,21 +6525,25 @@ mod tests {
             let (l, laid) = layout_clearing(full, &req, |_| text.clone());
             let (area, slots) = (l.data_area, &l.extra);
             assert!(laid.fits(l.plot, area, &req), "y2 {y2}");
-            assert_eq!(area.left() - slots[0].baseline_x, 70.0 + STACK_GAP);
+            assert_eq!(area.left() - slots[0].baseline_x, 89.0 + STACK_GAP);
             assert_eq!(
                 area.left() - slots[2].baseline_x,
-                70.0 + STACK_GAP + 69.0 + STACK_GAP
+                89.0 + STACK_GAP + 69.0 + STACK_GAP
             );
             let first_right = if y2 { 30.0 + STACK_GAP } else { 0.0 };
             assert_eq!(slots[1].baseline_x - area.right(), first_right, "y2 {y2}");
             assert_eq!(
                 slots[3].baseline_x - area.right(),
-                first_right + 80.0 + STACK_GAP,
+                first_right + 99.0 + STACK_GAP,
                 "y2 {y2}"
             );
             assert_eq!(
                 slots[0].baseline_x - slots[0].label_x,
                 50.0 + TITLE_GAP + 7.5
+            );
+            assert_eq!(
+                slots[1].label_x - slots[1].baseline_x,
+                80.0 + TITLE_GAP + 7.5
             );
             assert!(slots[2].baseline_x - 30.0 >= l.plot.left(), "y2 {y2}");
             assert!(

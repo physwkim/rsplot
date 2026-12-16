@@ -3901,7 +3901,8 @@ mod tests {
     /// left past the y axis, on the right past the y2 axis or from the frame
     /// without one. Whatever their labels, titles and offset texts, nothing
     /// beside the data area runs into anything else, and the gutters grow to
-    /// hold it all on screen.
+    /// hold it all on screen. A y title longer than the data area is high
+    /// stays clear of the offset text above its labels.
     #[test]
     fn extra_axes_stack_past_the_text_of_the_axes_before_them() {
         use crate::core::transform::AxisSide;
@@ -3911,18 +3912,33 @@ mod tests {
             (AxisSide::Left, (1e6, 1e6 + 10.0), None),
             (AxisSide::Right, (0.0, 1000.0), Some("Pressure (mbar)")),
         ];
-        for (screen, y2) in [
-            (egui::vec2(900.0, 500.0), true),
-            (egui::vec2(900.0, 500.0), false),
-            (egui::vec2(700.0, 400.0), true),
+        // Taller than the data area, shorter than the titles' elision.
+        let (y_long, y2_long) = (
+            "Counts per second at the detector behind the sample",
+            "Derivative per second at the detector, behind it",
+        );
+        for (screen, y2, wide) in [
+            (egui::vec2(900.0, 500.0), true, false),
+            (egui::vec2(900.0, 500.0), false, false),
+            (egui::vec2(700.0, 400.0), true, false),
+            (egui::vec2(700.0, 400.0), true, true),
         ] {
             let ctx = egui::Context::default();
             let mut plot = Plot::new(0);
-            plot.limits = (0.0, 10.0, -1e9, 1e9);
+            // Wide: an offset text wider than the labels under a long title.
+            plot.limits = if wide {
+                (0.0, 10.0, 1e9, 1e9 + 10.0)
+            } else {
+                (0.0, 10.0, -1e9, 1e9)
+            };
             plot.y2 = (1e6, 1e6 + 10.0);
             plot.set_right_axis(y2);
-            plot.y_label = Some("Counts".into());
-            plot.y2_label = Some("Derivative".into());
+            plot.y_label = Some(if wide { y_long.into() } else { "Counts".into() });
+            plot.y2_label = Some(if wide {
+                y2_long.into()
+            } else {
+                "Derivative".into()
+            });
             for (side, range, label) in extras {
                 let i = plot.add_extra_axis(side);
                 let ax = plot.extra_axis_mut(i).expect("added");
@@ -3931,11 +3947,11 @@ mod tests {
             }
             run_frame(&ctx, &mut plot, screen_input(screen));
             let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
-            let case = format!("{screen:?} y2 {y2}");
+            let case = format!("{screen:?} y2 {y2} wide {wide}");
             let texts = chrome::painted_texts(&ctx);
             for title in ["Counts", "Flux", "Drift", "Pressure (mbar)"] {
                 assert!(
-                    texts.iter().any(|t| t.galley.text() == title),
+                    texts.iter().any(|t| t.galley.text().starts_with(title)),
                     "{case}: {title} drawn"
                 );
             }
