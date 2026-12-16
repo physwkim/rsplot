@@ -3826,13 +3826,14 @@ mod tests {
             (-1e6, 1e6),
             (-1e12, -1e9),
             (-0.0002, 0.0001),
+            (1e6, 1e6 + 10.0),
         ];
         let log = [(1.0, 1e12), (1e-6, 1.0)];
         let cases = linear
             .iter()
             .map(|&r| (r, Scale::Linear))
             .chain(log.iter().map(|&r| (r, Scale::Log10)));
-        let titles = ["Energy (eV)", "Counts", "Derivative"];
+        let titles = ["Photon energy at the sample (eV)", "Counts", "Derivative"];
         for screen in [
             egui::vec2(615.0, 470.0),
             egui::vec2(400.0, 300.0),
@@ -3871,6 +3872,9 @@ mod tests {
                     assert!(!mine.is_empty(), "{case}: no tick labels");
                     for l in mine {
                         assert!(!at.intersects(*l), "{case}: {at:?} over {l:?}");
+                    }
+                    for (text, o) in chrome::painted_offsets(&ctx) {
+                        assert!(!at.intersects(o), "{case}: {at:?} over {text} {o:?}");
                     }
                 };
                 side(titles[0], &|r| r.top() > area.bottom());

@@ -135,7 +135,8 @@ pub struct ChromeRequest {
 const TITLE_GAP: f32 = 4.0;
 
 /// How far one axis' text reaches out from the data area, logical px: its
-/// tick labels as drawn, from the data area's edge to their far edge, and its
+/// tick labels as drawn (with the x axis' offset text, which sits in the
+/// title's band), from the data area's edge to their far edge, and its
 /// title's thickness across the axis (`0` without one).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AxisReach {
@@ -718,9 +719,12 @@ pub fn axis_text(painter: &Painter, plot: &Plot, area: Rect) -> AxisText {
             0.0
         }
     };
+    // silx sets the x offset text in the title's band: the title clears it.
+    let x_offset = offset_quad(ctx, &xticks.offset, AxisEnds::of(ctx, area).x_offset())
+        .map_or(0.0, |(_, rect)| rect.bottom() - area.bottom());
     let mut text = AxisText {
         bottom: AxisReach {
-            ticks: reach(tallest, 0.0),
+            ticks: reach(tallest, 0.0).max(x_offset),
             title: title(plot.displayed_x_label()),
         },
         left: AxisReach {
@@ -1100,20 +1104,8 @@ pub fn draw_axes_with_x_tick_mode(
         );
     }
     let ends = AxisEnds::of(painter.ctx(), area);
-    draw_offset_text(
-        painter,
-        &xticks.offset,
-        pos2(ends.right, ends.bottom + 1.2 * ends.font_px),
-        (HAlign::Right, VAlign::Top),
-        style.text,
-    );
-    draw_offset_text(
-        painter,
-        &yticks.offset,
-        pos2(ends.left, ends.above_top),
-        (HAlign::Right, VAlign::Bottom),
-        style.text,
-    );
+    draw_offset_text(painter, &xticks.offset, ends.x_offset(), style.text);
+    draw_offset_text(painter, &yticks.offset, ends.y_offset(), style.text);
 }
 
 /// silx's axis ends in device pixels (`GLPlotFrame._buildVerticesAndLabels`):
@@ -1127,7 +1119,34 @@ struct AxisEnds {
     font_px: f32,
 }
 
+/// Where an offset text goes: its anchor in device pixels and its alignment.
+type OffsetAnchor = (Pos2, (HAlign, VAlign));
+
 impl AxisEnds {
+    /// The x offset text: under the labels at the right end.
+    fn x_offset(&self) -> OffsetAnchor {
+        (
+            pos2(self.right, self.bottom + 1.2 * self.font_px),
+            (HAlign::Right, VAlign::Top),
+        )
+    }
+
+    /// The y offset text: above the top-left corner.
+    fn y_offset(&self) -> OffsetAnchor {
+        (
+            pos2(self.left, self.above_top),
+            (HAlign::Right, VAlign::Bottom),
+        )
+    }
+
+    /// The y2 offset text: above the top-right corner.
+    fn y2_offset(&self) -> OffsetAnchor {
+        (
+            pos2(self.right, self.above_top),
+            (HAlign::Left, VAlign::Bottom),
+        )
+    }
+
     fn of(ctx: &egui::Context, area: Rect) -> Self {
         let ppp = ctx.pixels_per_point();
         let font_px = plot_font::text_px(dots_per_inch(ctx)) * ppp;
@@ -1141,29 +1160,32 @@ impl AxisEnds {
     }
 }
 
-/// Draw an axis' [`TickOffset`] as silx draws its order&offset text: in a
-/// bold font 1.1 times the labels' (`_PlotAxis._orderAndOffsetFont`), its
-/// quad set by `align` on `int(anchor)`, `anchor` in device pixels.
-fn draw_offset_text(
-    painter: &Painter,
+/// An axis' [`TickOffset`] as silx sets its order&offset text: in a bold
+/// font 1.1 times the labels' (`_PlotAxis._orderAndOffsetFont`), its quad
+/// set by the alignment on `int(anchor)`. The image and its logical rect.
+fn offset_quad(
+    ctx: &egui::Context,
     offset: &TickOffset,
-    anchor: Pos2,
-    align: (HAlign, VAlign),
-    color: Color32,
-) {
+    (anchor, align): OffsetAnchor,
+) -> Option<(std::sync::Arc<plot_font::GlyphImage>, Rect)> {
     let text = offset.text();
     if text.is_empty() {
-        return;
+        return None;
     }
-    let ctx = painter.ctx();
     let ppp = ctx.pixels_per_point();
     let em = 1.1 * plot_font::text_px(dots_per_inch(ctx)) * ppp;
-    let Some(image) = plot_font::math_image(&text, em, dots_per_inch(ctx)) else {
-        return;
-    };
+    let image = plot_font::math_image(&text, em, dots_per_inch(ctx))?;
     let size = vec2(image.width as f32, image.height as f32);
     let rect = Rect::from_min_size(quad_corner(anchor, align, size) / ppp, size / ppp);
-    let plain: String = text.iter().map(|m| m.c).collect();
+    Some((image, rect))
+}
+
+fn draw_offset_text(painter: &Painter, offset: &TickOffset, at: OffsetAnchor, color: Color32) {
+    let ctx = painter.ctx();
+    let Some((image, rect)) = offset_quad(ctx, offset, at) else {
+        return;
+    };
+    let plain: String = offset.text().iter().map(|m| m.c).collect();
     let uv = [
         pos2(0.0, 0.0),
         pos2(1.0, 0.0),
@@ -1225,13 +1247,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
         );
     }
     let ends = AxisEnds::of(painter.ctx(), area);
-    draw_offset_text(
-        painter,
-        &ticks.offset,
-        pos2(ends.right, ends.above_top),
-        (HAlign::Left, VAlign::Bottom),
-        style.text,
-    );
+    draw_offset_text(painter, &ticks.offset, ends.y2_offset(), style.text);
 }
 
 /// Draw one extra (stacked) Y axis: a vertical spine at `baseline_x`, tick marks
@@ -1291,8 +1307,7 @@ pub fn draw_extra_y_ticks(
     draw_offset_text(
         painter,
         &ticks.offset,
-        pos2(spine, ends.above_top),
-        (outward, VAlign::Bottom),
+        (pos2(spine, ends.above_top), (outward, VAlign::Bottom)),
         style.text,
     );
     for (yv, label) in ticks.ticks {
