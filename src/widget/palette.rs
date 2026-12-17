@@ -117,18 +117,25 @@ impl QtPalette {
     }
 }
 
-/// Fusion's disabled `QPalette` group applied to `v`: text 190, Base the
-/// window grey, outlines unchanged (w5/colormap_dialog.silx.png, the disabled
-/// Gamma spin box).
+/// Fusion's disabled `QPalette` group applied to `v`: text 190 and Highlight
+/// 145, Base the window grey, outlines unchanged (w5/colormap_dialog.silx.png,
+/// the disabled Gamma spin box). On a dark `v` (egui's dark colours, see
+/// [`fusion_dark_visuals`]) the text and Highlight are egui's own disabled fade
+/// of them, made opaque over the window. Applying it twice changes nothing.
 pub fn fusion_disabled_visuals(v: &Visuals) -> Visuals {
-    let text = Color32::from_gray(190);
+    let (text, highlight) = if v.dark_mode {
+        let fade = |c: Color32| v.window_fill.lerp_to_gamma(c, v.disabled_alpha);
+        (fade(v.text_color()), fade(v.selection.bg_fill))
+    } else {
+        (Color32::from_gray(190), Color32::from_gray(145))
+    };
     let mut d = v.clone();
     d.override_text_color = Some(text);
     d.weak_text_color = Some(text);
     d.extreme_bg_color = v.window_fill;
     d.faint_bg_color = v.window_fill;
     d.disabled_alpha = 1.0;
-    d.selection.bg_fill = Color32::from_gray(145);
+    d.selection.bg_fill = highlight;
     let w = &mut d.widgets;
     for s in [
         &mut w.noninteractive,
@@ -347,5 +354,26 @@ mod tests {
         assert_eq!(plot_visuals(Color32::WHITE), fusion_visuals());
         assert_eq!(plot_visuals(Color32::from_gray(27)), fusion_dark_visuals());
         assert!(fusion_dark_visuals().dark_mode);
+    }
+
+    /// A dark plot's disabled rows dim its own text, not the light palette's
+    /// 190, which would be brighter than the enabled text.
+    #[test]
+    fn the_dark_disabled_text_sits_between_the_window_and_the_text() {
+        let v = fusion_dark_visuals();
+        let d = fusion_disabled_visuals(&v);
+        let (window, text, off) = (v.window_fill.r(), v.text_color().r(), d.text_color().r());
+        assert!(window < off && off < text, "{window} < {off} < {text}");
+        assert_eq!(d.widgets.inactive.fg_stroke.color, d.text_color());
+        assert_eq!(d.extreme_bg_color, v.window_fill);
+        assert_ne!(d.selection.bg_fill, v.selection.bg_fill);
+    }
+
+    #[test]
+    fn disabling_twice_is_disabling_once() {
+        for v in [fusion_visuals(), fusion_dark_visuals()] {
+            let once = fusion_disabled_visuals(&v);
+            assert_eq!(fusion_disabled_visuals(&once), once);
+        }
     }
 }

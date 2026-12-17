@@ -547,7 +547,7 @@ pub(crate) fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Text colour of a Fusion widget: the disabled palette's 190 when `enabled`
+/// Text colour of a Fusion widget: the disabled palette's when `enabled`
 /// is false, whether or not `ui` itself is a [`FusionEnabled`] disabled one.
 pub(crate) fn fusion_text_color(ui: &Ui, enabled: bool) -> Color32 {
     if enabled {
