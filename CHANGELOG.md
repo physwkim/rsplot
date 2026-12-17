@@ -11,6 +11,13 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+### Changed
+
+- **rsplot**: a linear axis always shows at least two tick labels. Where
+  silx's step leaves fewer than two in the view, the axis takes the next
+  finer nice step until it has two, so a 197 px axis over 1.47–3.53 reads
+  2 and 3 where silx shows a lone 2. Log axes keep silx's decade labels.
+
 ## [0.8.3] - 2026-12-17
 
 ### Added

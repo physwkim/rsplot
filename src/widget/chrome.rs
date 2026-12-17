@@ -381,6 +381,10 @@ fn place(
 /// divided by `n_ticks` (silx `vrange / nTicks`), NOT by `n_ticks − 1` — silx
 /// deviates from Heckbert's classic `/(nTicks−1)` here, so matching it needs the
 /// bare `n_ticks` divisor.
+///
+/// Where silx's step leaves fewer than two ticks inside, the next finer nice
+/// step is taken (2 for 5, 1 for 2, 0.5 for 1) until two are: rsplot's rule,
+/// not silx's, so every linear axis reads at least two labels.
 pub fn nice_ticks(min: f64, max: f64, n_ticks: usize) -> (Vec<f64>, f64) {
     // partial_cmp (not `max > min`) so NaN limits fall through to "no ticks".
     let ascending = matches!(max.partial_cmp(&min), Some(std::cmp::Ordering::Greater));
@@ -388,7 +392,29 @@ pub fn nice_ticks(min: f64, max: f64, n_ticks: usize) -> (Vec<f64>, f64) {
         return (Vec::new(), 1.0);
     }
     let range = nice_num(max - min, false);
-    let step = nice_num(range / n_ticks as f64, true);
+    let mut step = nice_num(range / n_ticks as f64, true);
+    let mut ticks = ticks_within(min, max, step);
+    // A step no more than half the span has two multiples inside it.
+    while ticks.len() < 2 && step > (max - min) / 2.0 {
+        step = finer_nice_step(step);
+        ticks = ticks_within(min, max, step);
+    }
+    (ticks, step)
+}
+
+/// The nice step below `step` in silx's 1, 2, 5 sequence.
+fn finer_nice_step(step: f64) -> f64 {
+    let mantissa = step / 10f64.powf(step.log10().floor());
+    // 5 → 2; 2 → 1 and 1 → 0.5, a 1 reading as 10 where log10 rounds down.
+    if (3.0..7.0).contains(&mantissa) {
+        step * 0.4
+    } else {
+        step * 0.5
+    }
+}
+
+/// The multiples of `step` within `[min, max]`.
+fn ticks_within(min: f64, max: f64, step: f64) -> Vec<f64> {
     let start = (min / step).floor() * step;
     let end = (max / step).ceil() * step;
     let n = ((end - start) / step).round() as i64;
@@ -399,7 +425,7 @@ pub fn nice_ticks(min: f64, max: f64, n_ticks: usize) -> (Vec<f64>, f64) {
             ticks.push(v);
         }
     }
-    (ticks, step)
+    ticks
 }
 
 /// silx `niceNumbersForLog10`'s default tick count (`ticklayout.py:205`).
@@ -4215,6 +4241,29 @@ mod tests {
         assert!((tick_y(&t, 10.0, 2.0) - (20.0 - 0.25)).abs() < 1e-3);
     }
 
+    /// The 8C demo's live XAFS plot, 197 px over 1.465..3.525: silx's three
+    /// ticks step by 2 and leave only 2 inside, so the axis takes the next finer
+    /// step, 1. x, y, and the y2 and extra axes' path alike.
+    #[test]
+    fn an_axis_keeps_at_least_two_tick_labels() {
+        let (lo, hi) = (1.465, 3.525);
+        let area = Rect::from_min_size(pos2(95.0, 26.0), egui::vec2(197.0, 197.0));
+        let t = Transform::new(lo, hi, lo, hi, area);
+        let labels = |ticks: &AxisTicks| -> Vec<String> {
+            ticks.ticks.iter().map(|(_, s)| s.clone()).collect()
+        };
+        let ctx = egui::Context::default();
+        let (x, y) = axis_tick_lists(&t, None, None, TickMode::Numeric, TimeZone::Utc, 0.0, &ctx);
+        let side = axis_ticks(
+            &t.y,
+            y_tick_count(None, area.height(), 1.0, 96.0),
+            axis_length_in(area.height(), 1.0, 96.0),
+        );
+        for (axis, ticks) in [("x", x), ("y", y), ("y2 and extra", side)] {
+            assert_eq!(labels(&ticks), ["2", "3"], "{axis}");
+        }
+    }
+
     /// silx counts ticks from the logical length over the logical dpi (the dpr
     /// cancels, `_PlotAxis.py:452-461`): the same plot draws the same grid at
     /// any pixels_per_point.
@@ -5922,6 +5971,21 @@ mod tests {
         // nTicks=5 → niceNum(100/5=20, round) = 20 (the finding's example).
         let (_ticks, step) = nice_ticks(0.0, 100.0, 5);
         assert_eq!(step, 20.0);
+    }
+
+    /// silx's step 5 leaves only 5 in 0.1..9.9 and its step 1 only 1 in
+    /// 0.45..1.55: each steps down once. Its step 2 already leaves 2 and 4 in
+    /// 1.9..4.1, which stay.
+    #[test]
+    fn nice_ticks_steps_down_only_below_two_ticks() {
+        let close = |got: (Vec<f64>, f64), want: &[f64], step: f64| {
+            assert_eq!(got.0.len(), want.len(), "{got:?}");
+            assert!(got.0.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9));
+            assert!((got.1 - step).abs() < 1e-12, "{got:?}");
+        };
+        close(nice_ticks(0.1, 9.9, 3), &[2.0, 4.0, 6.0, 8.0], 2.0);
+        close(nice_ticks(0.45, 1.55, 2), &[0.5, 1.0, 1.5], 0.5);
+        close(nice_ticks(1.9, 4.1, 3), &[2.0, 4.0], 2.0);
     }
 
     #[test]
