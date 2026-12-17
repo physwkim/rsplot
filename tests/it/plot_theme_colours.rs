@@ -102,6 +102,26 @@ fn colours_set_on_the_backend_before_the_first_frame_stay() {
 }
 
 #[test]
+fn on_a_dark_host_the_rows_take_the_host_panel_grey() {
+    let (rs, plot) = new_plot();
+    let mut host = egui::Visuals::dark();
+    host.panel_fill = Color32::from_gray(40);
+    let mut h = harness(rs, host, &plot, egui::vec2(500.0, 300.0));
+    assert_eq!(plot.borrow().background_color(), Color32::from_gray(40));
+    let caption = h.get_by_label("Limits:").rect();
+    let img = h.render().unwrap();
+    let (x, y) = (
+        caption.max.x.round() as u32 + 1,
+        caption.center().y.round() as u32,
+    );
+    assert_eq!(
+        img.get_pixel(x, y).0[0],
+        40,
+        "the row's ground at ({x},{y})"
+    );
+}
+
+#[test]
 fn the_limits_row_covers_the_spacing_below_it() {
     let (rs, plot) = new_plot();
     plot.borrow_mut()

@@ -39,9 +39,12 @@ pub fn fusion_visuals() -> Visuals {
 }
 
 /// egui's dark colours with the non-colour settings of [`fusion_visuals`]:
-/// the palette of a plot whose background is dark.
+/// the palette of a plot whose background is dark, on a light host.
 pub fn fusion_dark_visuals() -> Visuals {
-    let mut v = Visuals::dark();
+    fusion_dark_of(Visuals::dark())
+}
+
+fn fusion_dark_of(mut v: Visuals) -> Visuals {
     v.text_options.font_hinting = false;
     v.resize_corner_size = 0.0;
     v
@@ -61,28 +64,31 @@ pub fn theme_background(visuals: &Visuals) -> Color32 {
 }
 
 /// The palette a plot's own rows are drawn in, chosen by the plot's
-/// background: [`fusion_visuals`] on a light one, [`fusion_dark_visuals`] on
-/// a dark one (luma below half, ITU-R BT.601 weights).
-pub fn plot_visuals(background: Color32) -> Visuals {
+/// background: [`fusion_visuals`] on a light one; on a dark one (luma below
+/// half, ITU-R BT.601 weights) the colours of a dark `host`, so the rows read
+/// as one with the window, or [`fusion_dark_visuals`] on a light host.
+pub fn plot_visuals(background: Color32, host: &Visuals) -> Visuals {
     let [r, g, b, _] = background.to_array();
     let luma = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
-    if luma < 128 * 1000 {
-        fusion_dark_visuals()
-    } else {
+    if luma >= 128 * 1000 {
         fusion_visuals()
+    } else if host.dark_mode {
+        fusion_dark_of(host.clone())
+    } else {
+        fusion_dark_visuals()
     }
 }
 
 /// Run `add` on the palette the plot's own rows are drawn in (toolbars, the
 /// readout bar, control and status rows, docked panels): [`plot_visuals`] of
-/// the plot's `background`, whatever the host's theme. Windows opened from
-/// `add` keep the host's.
+/// the plot's `background` on the host's palette. Windows opened from `add`
+/// keep the host's.
 pub(crate) fn with_plot_palette<R>(
     ui: &mut egui::Ui,
     background: Color32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let base = plot_visuals(background);
+    let base = plot_visuals(background, ui.visuals());
     let plot = if ui.is_enabled() {
         base
     } else {
@@ -351,8 +357,16 @@ mod tests {
     /// A plot's rows take the palette of its background: dark on a dark one.
     #[test]
     fn a_plot_palette_follows_its_background() {
-        assert_eq!(plot_visuals(Color32::WHITE), fusion_visuals());
-        assert_eq!(plot_visuals(Color32::from_gray(27)), fusion_dark_visuals());
+        let (light, dark) = (Visuals::light(), Visuals::dark());
+        assert_eq!(plot_visuals(Color32::WHITE, &dark), fusion_visuals());
+        assert_eq!(
+            plot_visuals(Color32::from_gray(27), &light),
+            fusion_dark_visuals()
+        );
+        assert_eq!(
+            plot_visuals(Color32::from_gray(27), &dark),
+            fusion_dark_visuals()
+        );
         assert!(fusion_dark_visuals().dark_mode);
     }
 
