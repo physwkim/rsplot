@@ -3286,19 +3286,20 @@ fn vline_path(origin: Pos2, area: Rect, x: f32) -> Vec<Pos2> {
 /// Draw each marker over the data area (silx `addMarker`): point markers as a
 /// symbol, vertical/horizontal markers as a full-span line in the marker's line
 /// style, each with optional label text. A marker bound to the right (y2) axis
-/// uses `t_right` when present (`doc/design.md` §8).
+/// uses `t_right` when present (`doc/design.md` §8). An unset colour draws in
+/// `data_foreground` ([`Plot::data_foreground`](crate::core::plot::Plot::data_foreground)).
 pub fn draw_markers(
     painter: &Painter,
     t_left: &Transform,
     t_right: Option<&Transform>,
     markers: &[Marker],
-    foreground: Color32,
+    data_foreground: Color32,
 ) {
     let mut labels = Vec::new();
     let how = MarkerPaint {
         look: BackendLook::OpenGl,
         origin: t_left.area.min,
-        foreground,
+        data_foreground,
     };
     for m in markers {
         draw_marker(painter, how, t_left, t_right, m, &mut labels);
@@ -3326,12 +3327,12 @@ fn draw_marker_labels(painter: &Painter, labels: &[(Rect, MarkerLabel<'_>)]) {
 }
 
 /// How markers are drawn: the backend look, the widget corner full-span lines
-/// start from, and the foreground an unset marker colour takes.
+/// start from, and the colour an unset marker takes.
 #[derive(Clone, Copy)]
 struct MarkerPaint {
     look: BackendLook,
     origin: Pos2,
-    foreground: Color32,
+    data_foreground: Color32,
 }
 
 /// Draw one marker's symbol or line now and push its label onto `labels`.
@@ -3340,7 +3341,7 @@ fn draw_marker<'a>(
     MarkerPaint {
         look,
         origin,
-        foreground,
+        data_foreground,
     }: MarkerPaint,
     t_left: &Transform,
     t_right: Option<&Transform>,
@@ -3348,7 +3349,7 @@ fn draw_marker<'a>(
     labels: &mut Vec<(Rect, MarkerLabel<'a>)>,
 ) {
     let ppp = painter.ctx().pixels_per_point();
-    let color = m.color.resolve(foreground);
+    let color = m.color.resolve(data_foreground);
     {
         let t = match (m.y_axis, t_right) {
             (YAxis::Right, Some(tr)) => tr,
@@ -3468,8 +3469,9 @@ pub struct OverlayItems<'a> {
     pub(crate) look: BackendLook,
     /// The widget's top-left corner, where full-span lines start.
     pub(crate) frame: Rect,
-    /// The plot's foreground, which unset item colours draw in.
-    pub(crate) foreground: Color32,
+    /// [`Plot::data_foreground`](crate::core::plot::Plot::data_foreground),
+    /// which unset item colours draw in.
+    pub(crate) data_foreground: Color32,
 }
 
 /// Draw `items` back to front by z, then insertion order ([`DrawSeq`]), marker labels
@@ -3516,21 +3518,21 @@ pub fn draw_overlay_items(
                 t_left,
                 std::slice::from_ref(*s),
                 true,
-                items.foreground,
+                items.data_foreground,
             ),
             Entry::Line(l) => draw_lines(
                 painter,
                 t_left,
                 std::slice::from_ref(*l),
                 true,
-                items.foreground,
+                items.data_foreground,
             ),
             Entry::Marker(m) => draw_marker(
                 painter,
                 MarkerPaint {
                     look: items.look,
                     origin: items.frame.min,
-                    foreground: items.foreground,
+                    data_foreground: items.data_foreground,
                 },
                 t_left,
                 t_right,
@@ -3653,14 +3655,15 @@ fn fill_polygon(painter: &Painter, pts: &[Pos2], color: Color32) {
 /// drawn under the overlay items (ROIs, markers, crosshair); overlay shapes
 /// (`overlay = true`) belong to the overlay layer drawn on top of the chrome
 /// (silx `_drawOverlays` / `set_animated`). The caller drives the two passes.
+/// An unset colour draws in `data_foreground`.
 pub fn draw_shapes(
     painter: &Painter,
     t: &Transform,
     shapes: &[Shape],
     overlay: bool,
-    foreground: Color32,
+    data_foreground: Color32,
 ) {
-    draw_shapes_from(painter, t.area, t, shapes, overlay, foreground);
+    draw_shapes_from(painter, t.area, t, shapes, overlay, data_foreground);
 }
 
 /// [`draw_shapes`] in the widget `frame`.
@@ -3670,12 +3673,12 @@ pub(crate) fn draw_shapes_from(
     t: &Transform,
     shapes: &[Shape],
     overlay: bool,
-    foreground: Color32,
+    data_foreground: Color32,
 ) {
     let painter = painter.with_clip_rect(t.area);
     let area = t.area;
     for s in shapes.iter().filter(|s| s.is_overlay == overlay) {
-        let color = s.color.resolve(foreground);
+        let color = s.color.resolve(data_foreground);
         match s.kind {
             ShapeKind::Polygon | ShapeKind::Rectangle => {
                 let pts = snap_all(s.screen_points(t), &painter);
@@ -3753,13 +3756,14 @@ pub(crate) fn draw_shapes_from(
 /// `coordinates = None`). Drawing is clipped to the data area.
 ///
 /// `Line` is a silx `_OverlayItem` (items/shape.py:289), so the `overlay` filter
-/// is the same base-vs-overlay-layer split as [`draw_shapes`].
+/// is the same base-vs-overlay-layer split as [`draw_shapes`]. An unset colour
+/// draws in `data_foreground`.
 pub fn draw_lines(
     painter: &Painter,
     t: &Transform,
     lines: &[Line],
     overlay: bool,
-    foreground: Color32,
+    data_foreground: Color32,
 ) {
     let painter = painter.with_clip_rect(t.area);
     // The data-space viewport window the line is clipped against (silx uses the
@@ -3779,7 +3783,7 @@ pub fn draw_lines(
             draw_styled_line(
                 &painter,
                 vec![pa, pb],
-                line.color.resolve(foreground),
+                line.color.resolve(data_foreground),
                 line.line_width,
                 &line.line_style,
                 line.gap_color,
@@ -3842,7 +3846,7 @@ pub struct CrosshairReadout {
 /// Draw a crosshair through `pos` (clipped to the data area) and, when
 /// `readout` is `Some`, a box with the data coordinates under the pointer
 /// (`doc/design.md` §13 C1; silx draws no such box). `pos` is expected to lie
-/// within `t.area`.
+/// within `t.area`. An unset cursor colour draws in `data_foreground`.
 pub fn draw_crosshair(
     painter: &Painter,
     t: &Transform,
@@ -3850,7 +3854,7 @@ pub fn draw_crosshair(
     style: &Style,
     readout: Option<CrosshairReadout>,
     cursor: &GraphCursor,
-    foreground: Color32,
+    data_foreground: Color32,
 ) {
     let area = t.area;
     // silx draws with a raw `glLineWidth(linewidth)` (device pixels) through
@@ -3866,7 +3870,7 @@ pub fn draw_crosshair(
             ([pos2(x, area.top()), pos2(x, area.bottom())], xw),
         ];
         for (path, w) in lines {
-            let stroke = Stroke::new(w, cursor.color.resolve(foreground));
+            let stroke = Stroke::new(w, cursor.color.resolve(data_foreground));
             match cursor.linestyle.painter_dashes(width) {
                 None => {
                     painter.line_segment(path, stroke);
@@ -4199,7 +4203,7 @@ mod tests {
                         rois: &rois,
                         look: BackendLook::OpenGl,
                         frame: Rect::ZERO,
-                        foreground: egui::Color32::BLACK,
+                        data_foreground: egui::Color32::BLACK,
                     },
                     Color32::WHITE,
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -4900,7 +4904,7 @@ mod tests {
                     rois: &[],
                     look: BackendLook::Matplotlib,
                     frame: Rect::ZERO,
-                    foreground: egui::Color32::BLACK,
+                    data_foreground: egui::Color32::BLACK,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -5294,7 +5298,7 @@ mod tests {
                     rois: &[],
                     look: BackendLook::OpenGl,
                     frame: Rect::ZERO,
-                    foreground: egui::Color32::BLACK,
+                    data_foreground: egui::Color32::BLACK,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),

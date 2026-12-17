@@ -1424,7 +1424,7 @@ impl GpuCurve {
             axis_scale: [Scale::Linear; 2],
         };
         // Seed the params blocks; the per-frame transform, viewport and
-        // foreground overwrite them.
+        // data foreground overwrite them.
         gpu.write_uniforms(
             queue,
             IDENTITY,
@@ -1671,7 +1671,7 @@ impl GpuCurve {
         viewport_px: [f32; 2],
         dpi: f32,
         pixels_per_point: f32,
-        foreground: Color32,
+        data_foreground: Color32,
     ) {
         let ortho = self.origin.compose(&ortho);
         let width_px = points_to_device_px(self.width, dpi, pixels_per_point);
@@ -1725,11 +1725,11 @@ impl GpuCurve {
 
         // Error-bar params share the transform; bars take no colour of their
         // own (silx builds `_ErrorBars` without one, GLPlotCurve.py:979, 1237,
-        // and draws them black on its white plot): the plot's foreground, at a
-        // fixed pixel width.
+        // and draws them black on its white plot): the plot's data foreground,
+        // at a fixed pixel width.
         let errorbar = ErrorBarParams {
             ortho,
-            color: gpu_color(foreground, self.srgb_target),
+            color: gpu_color(data_foreground, self.srgb_target),
             viewport_px,
             half_width_px: 0.5
                 * gl_smooth_line_width(points_to_device_px(

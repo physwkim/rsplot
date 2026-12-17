@@ -45,7 +45,7 @@ fn at(plot: &Shared, x: f64, y: f64) -> Pos2 {
 /// The greys within `r` px of `p`. Black, the colour silx draws these items
 /// in, leaves only 0 on the black data area.
 fn greys_near(h: &mut Harness<'_>, plot: &Shared, p: Pos2, r: i32) -> Vec<u8> {
-    let fg = plot.borrow().foreground_color();
+    let fg = plot.borrow().data_foreground_color();
     assert!(
         fg.r() == fg.g() && fg.g() == fg.b() && fg.r() > 128,
         "{fg:?}"
@@ -139,7 +139,7 @@ fn assert_outline_in_foreground(plot: &Shared, h: &mut Harness<'_>, from: Pos2, 
     h.run();
     h.hover_at(to);
     h.run();
-    let fg = plot.borrow().foreground_color().r();
+    let fg = plot.borrow().data_foreground_color().r();
     let greys = greys_near(h, plot, Pos2::new(0.5 * (from.x + to.x), from.y), 12);
     assert!(greys.iter().any(|g| g.abs_diff(fg) <= 3), "{greys:?}");
     assert!(greys.iter().all(|&g| g <= fg + 3), "white gaps: {greys:?}");
@@ -157,4 +157,27 @@ fn the_draw_mode_outline_draws_in_the_foreground() {
     let (plot, mut h) = dark_plot(|p| p.set_select_draw_mode(Some(DrawMode::Rectangle)));
     let (from, to) = (at(&plot, 3.0, 0.7), at(&plot, 7.0, 0.3));
     assert_outline_in_foreground(&plot, &mut h, from, to);
+}
+
+#[test]
+fn an_owner_white_data_area_keeps_unset_items_black() {
+    // The owner takes over only the data area: the theme's light foreground
+    // stays on the axes, and the items on white draw in silx's black.
+    let (plot, mut h) = dark_plot(|p| {
+        p.add_x_marker(5.0, ItemColor::UNSET);
+    });
+    plot.borrow_mut()
+        .set_data_background_color(Some(Color32::WHITE));
+    h.run();
+    assert_ne!(plot.borrow().foreground_color(), Color32::BLACK);
+    let line = at(&plot, 5.0, 0.3);
+    let img = h.render().expect("render");
+    let mut darkest = u8::MAX;
+    for dx in -2..=2 {
+        let [r, g, b, _] = img.get_pixel((line.x as i32 + dx) as u32, line.y as u32).0;
+        darkest = darkest.min(r.max(g).max(b));
+    }
+    // A black hairline split over two columns still reaches half of white; the
+    // foreground grey (200) on white would not.
+    assert!(darkest < 160, "{darkest}");
 }

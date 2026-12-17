@@ -68,9 +68,7 @@ pub fn theme_background(visuals: &Visuals) -> Color32 {
 /// half, ITU-R BT.601 weights) the colours of a dark `host`, so the rows read
 /// as one with the window, or [`fusion_dark_visuals`] on a light host.
 pub fn plot_visuals(background: Color32, host: &Visuals) -> Visuals {
-    let [r, g, b, _] = background.to_array();
-    let luma = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
-    if luma >= 128 * 1000 {
+    if !crate::core::color::is_dark(background) {
         fusion_visuals()
     } else if host.dark_mode {
         fusion_dark_of(host.clone())

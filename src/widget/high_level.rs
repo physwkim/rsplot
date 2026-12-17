@@ -4910,7 +4910,7 @@ impl PlotWidget {
 
     /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
     /// color=)`); `None` draws no selection area. Unset by default: the
-    /// plot's foreground.
+    /// plot's data foreground.
     pub fn set_zoom_color(&mut self, color: Option<ItemColor>) {
         self.backend.plot_mut().zoom_color = color;
     }
@@ -10163,11 +10163,11 @@ impl PlotWidget {
         self.background_color()
     }
 
-    /// The foreground of this plot after taking this frame's theme, for what a
-    /// row draws in it before the plot.
-    pub(crate) fn themed_foreground(&mut self, visuals: &egui::Visuals) -> Color32 {
+    /// [`Self::data_foreground_color`] after taking this frame's theme, for
+    /// what a row draws in it before the plot.
+    pub(crate) fn themed_data_foreground(&mut self, visuals: &egui::Visuals) -> Color32 {
         self.follow_theme(visuals);
-        self.foreground_color()
+        self.data_foreground_color()
     }
 
     /// Take the host theme's colours ([`ThemeColors::of_theme`]) while the
@@ -10193,6 +10193,11 @@ impl PlotWidget {
 
     pub fn foreground_color(&self) -> Color32 {
         self.backend.plot().foreground
+    }
+
+    /// The colour unset item colours draw in ([`Plot::data_foreground`]).
+    pub fn data_foreground_color(&self) -> Color32 {
+        self.backend.plot().data_foreground()
     }
 
     pub fn grid_color(&self) -> Option<Color32> {
@@ -17870,7 +17875,7 @@ fn draw_scatter_profile_overlay(
             t,
             &shapes,
             true,
-            plot.foreground,
+            plot.data_foreground,
         );
     }
     // Only the slice ROIs follow `_DefaultScatterProfileSliceRoiMixIn._updateArea`.
@@ -17919,7 +17924,7 @@ fn draw_scatter_profile_overlay(
 struct OverlayPlot<'a> {
     frame: egui::Rect,
     t: &'a Transform,
-    foreground: Color32,
+    data_foreground: Color32,
 }
 
 impl<'a> OverlayPlot<'a> {
@@ -17927,7 +17932,7 @@ impl<'a> OverlayPlot<'a> {
         Self {
             frame: response.response.rect,
             t: &response.transform,
-            foreground: response.foreground,
+            data_foreground: response.data_foreground,
         }
     }
 }
@@ -17957,7 +17962,7 @@ fn draw_profile_line(
     OverlayPlot {
         frame,
         t,
-        foreground,
+        data_foreground,
     }: OverlayPlot<'_>,
     roi: &Roi,
     width: f32,
@@ -17973,7 +17978,7 @@ fn draw_profile_line(
             .with_line_width(width)
             .with_line_style(line_style.clone())
             .with_overlay(true);
-        crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true, foreground);
+        crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true, data_foreground);
     };
     match *roi {
         // silx markers: the path runs from the widget's edge
@@ -18201,7 +18206,7 @@ fn draw_profile_roi_overlay(
         plot.t,
         &profile_area_shapes(roi, geom, line_width, style.color),
         true,
-        plot.foreground,
+        plot.data_foreground,
     );
     draw_profile_roi_marks(painter, plot, roi, &style);
     draw_profile_roi_name(painter, plot.t, roi, style.name, style.color);
@@ -26690,7 +26695,7 @@ mod tests {
                 OverlayPlot {
                     frame: t.area,
                     t,
-                    foreground: Color32::BLACK,
+                    data_foreground: Color32::BLACK,
                 },
                 &roi,
                 &style,
@@ -26836,7 +26841,7 @@ mod tests {
                 OverlayPlot {
                     frame: t.area,
                     t: &inner,
-                    foreground: Color32::BLACK,
+                    data_foreground: Color32::BLACK,
                 },
                 &Roi::HLine { y: 30.0 },
                 profile_line_width(false),
@@ -27034,7 +27039,7 @@ mod tests {
                         OverlayPlot {
                             frame: t.area,
                             t,
-                            foreground: Color32::BLACK,
+                            data_foreground: Color32::BLACK,
                         },
                         kind,
                         ManagedGeometry::Position(30.0),
@@ -27234,7 +27239,7 @@ mod tests {
                     OverlayPlot {
                         frame,
                         t: &t,
-                        foreground: Color32::BLACK,
+                        data_foreground: Color32::BLACK,
                     },
                     &Roi::HRange { y: (33.5, 33.5) },
                     AREA_IMAGE,

@@ -3678,7 +3678,7 @@ mod tests {
         assert_eq!(FillMode::default(), FillMode::Hatch);
         let s = SelectionStyle::default();
         assert_eq!(s.fill, FillMode::Hatch);
-        // silx setInteractiveMode(color="black"), its white plot's foreground.
+        // silx setInteractiveMode(color="black"): unset, black on a white plot.
         assert_eq!(s.color, crate::core::color::ItemColor::UNSET);
         let s = SelectionStyle::new(FillMode::Solid, egui::Color32::RED);
         assert_eq!(s.fill, FillMode::Solid);

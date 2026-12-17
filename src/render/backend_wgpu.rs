@@ -1651,8 +1651,8 @@ pub(crate) struct DataCallback {
     pub decimate_columns: u32,
     /// Which plot's GPU data to use.
     pub plot_id: PlotId,
-    /// The plot's foreground, which error bars draw in.
-    pub foreground: Color32,
+    /// The plot's data foreground, which error bars draw in.
+    pub data_foreground: Color32,
 }
 
 impl DataCallback {
@@ -1719,7 +1719,7 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                             self.viewport_px,
                             self.dots_per_inch,
                             screen_descriptor.pixels_per_point,
-                            self.foreground,
+                            self.data_foreground,
                         );
                         curve.prepare_fill(
                             device,

@@ -49,7 +49,7 @@ fn x_of(p: &Plot1D, h: rsplot::ItemHandle) -> f64 {
 fn a_roi_has_min_max_markers_named_and_coloured_like_silx() {
     let (p, _h) = setup();
     let p = p.borrow();
-    // ROI 0 is ICR (the foreground, fixed); ROI 1 is "newroi 1" (selected, blue).
+    // ROI 0 is ICR (unset colour, fixed); ROI 1 is "newroi 1" (selected, blue).
     let icr = p.curves_roi_markers(0).unwrap();
     let r = p.curves_roi_markers(1).unwrap();
     let m = |h| p.marker(h).unwrap().clone();

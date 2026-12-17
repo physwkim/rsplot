@@ -354,9 +354,9 @@ impl PlotInteractionMode {
 pub struct PlotResponse {
     pub response: egui::Response,
     pub transform: Transform,
-    /// The plot's foreground this frame: an unset item colour
+    /// The plot's [`Plot::data_foreground`] this frame: an unset item colour
     /// ([`crate::ItemColor`]) drawn over the plot resolves to it.
-    pub foreground: egui::Color32,
+    pub data_foreground: egui::Color32,
     /// Index into `Plot::rois` of the region whose bounds changed this frame
     /// from an edge drag or whole-ROI translate, or `None` (`doc/design.md`
     /// §13 C3).
@@ -853,7 +853,7 @@ impl<'a> PlotView<'a> {
                     x_window: (transform.x.min, transform.x.max),
                     decimate_columns,
                     plot_id: plot.id,
-                    foreground: plot.foreground,
+                    data_foreground: plot.data_foreground(),
                 },
             )
         };
@@ -890,7 +890,7 @@ impl<'a> PlotView<'a> {
                         &transform,
                         std::slice::from_ref(&plot.shapes[i]),
                         false,
-                        plot.foreground,
+                        plot.data_foreground(),
                     );
                 }
                 BaseEntry::Line(i) => {
@@ -899,7 +899,7 @@ impl<'a> PlotView<'a> {
                         &transform,
                         std::slice::from_ref(&plot.lines()[i]),
                         false,
-                        plot.foreground,
+                        plot.data_foreground(),
                     );
                 }
                 BaseEntry::Gpu(_) => unreachable!("GPU entries are grouped into runs above"),
@@ -1013,7 +1013,7 @@ impl<'a> PlotView<'a> {
                 rois: &plot.rois,
                 look: plot.look,
                 frame: rect,
-                foreground: plot.foreground,
+                data_foreground: plot.data_foreground(),
             },
             plot.roi_color,
             &style,
@@ -1046,7 +1046,7 @@ impl<'a> PlotView<'a> {
                     x_time_zone: plot.x_time_zone(),
                 }),
                 &plot.crosshair_style,
-                plot.foreground,
+                plot.data_foreground(),
             );
         }
 
@@ -1055,7 +1055,7 @@ impl<'a> PlotView<'a> {
         // — an unfilled dashed rectangle, not a solid fill
         // (PlotInteraction.py:430). Routed through the same selection-overlay
         // renderer as the draw-mode preview so both stay identical.
-        let zoom_color = plot.zoom_color.map(|c| c.resolve(plot.foreground));
+        let zoom_color = plot.zoom_color.map(|c| c.resolve(plot.data_foreground()));
         if let (Some(sel), Some(zoom_color)) = (zoomed_area, zoom_color) {
             let corners = [
                 sel.left_top(),
@@ -1092,7 +1092,7 @@ impl<'a> PlotView<'a> {
         PlotResponse {
             response,
             transform,
-            foreground: plot.foreground,
+            data_foreground: plot.data_foreground(),
             roi_changed,
             roi_editing_started,
             roi_editing_finished,
@@ -1200,7 +1200,7 @@ impl<'a> PlotView<'a> {
             &transform,
             draw,
             style.fill,
-            style.color.resolve(plot.foreground),
+            style.color.resolve(plot.data_foreground()),
         );
 
         plot_response.draw_events = events;
@@ -6885,7 +6885,7 @@ mod tests {
         let zoom = plot
             .zoom_color
             .expect("zoom colour")
-            .resolve(plot.foreground);
+            .resolve(plot.data_foreground());
         let quarter = crate::core::color::scale_alpha(zoom, 0.25);
         colors.iter().filter(|c| **c == quarter).count()
     }
@@ -6908,7 +6908,7 @@ mod tests {
 
     #[test]
     fn box_zoom_rubber_band_uses_the_silx_zoom_colour() {
-        // silx `setInteractiveMode(color="black")`, the foreground of its white
+        // silx `setInteractiveMode(color="black")`: unset, black on a white
         // plot; `color=None` draws no area.
         let black = egui::Color32::BLACK;
         let red = egui::Color32::from_rgb(200, 0, 0);

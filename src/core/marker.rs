@@ -301,7 +301,7 @@ pub struct Marker {
 
 impl Marker {
     /// A point marker at data `(x, y)`: a `+` at the default size in the plot's
-    /// foreground (silx's black on its white plot),
+    /// data foreground (silx's black on its white plot),
     /// no text, bound to the left axis.
     pub fn point(x: f64, y: f64) -> Self {
         Self::with_kind(MarkerKind::Point {
@@ -581,8 +581,8 @@ mod tests {
 
     #[test]
     fn defaults_follow_silx_marker_base_and_marker() {
-        // silx `MarkerBase._DEFAULT_COLOR` is black, its white plot's foreground:
-        // unset here. `Marker._DEFAULT_SYMBOL` is '+'.
+        // silx `MarkerBase._DEFAULT_COLOR` is black: unset here, the data
+        // foreground, black on a white plot. `Marker._DEFAULT_SYMBOL` is '+'.
         for m in [
             Marker::point(0.0, 0.0),
             Marker::vline(0.0),

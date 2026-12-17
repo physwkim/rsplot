@@ -1579,7 +1579,7 @@ impl ProfileWindows {
                 (Some(RoiWindow::Curve(w)), Some(ProfileData::Rgba(r))) => {
                     let c = &r.curve;
                     let mut curves = vec![
-                        // silx's black level, on a dark plot its foreground.
+                        // silx's black level; on a dark plot its data foreground.
                         (
                             "level",
                             crate::core::color::ItemColor::UNSET,

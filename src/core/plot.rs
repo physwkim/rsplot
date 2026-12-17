@@ -135,8 +135,8 @@ impl AxisConstraints {
 }
 
 /// Appearance of the crosshair cursor (silx `setGraphCursor(flag, color,
-/// linewidth, linestyle)`; defaults unset, 1, solid: the plot's foreground,
-/// silx's black on its white plot).
+/// linewidth, linestyle)`; defaults unset, 1, solid: the plot's
+/// [`Plot::data_foreground`], silx's black on its white plot).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphCursor {
     pub color: crate::core::color::ItemColor,
@@ -629,8 +629,8 @@ pub struct Plot {
     /// Colour, width and style of the crosshair lines.
     pub crosshair_style: GraphCursor,
     /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
-    /// color=)`, default unset: the foreground, silx's black on its white
-    /// plot); `None` draws no selection area.
+    /// color=)`, default unset: [`Self::data_foreground`], silx's black on its
+    /// white plot); `None` draws no selection area.
     pub zoom_color: Option<crate::core::color::ItemColor>,
     /// Thin large monotonic-x curves to a per-column min/max envelope before
     /// drawing. Off by default: silx draws every vertex, and the envelope
@@ -985,6 +985,20 @@ impl Plot {
             gpu_stack: Vec::new(),
             pan_with_arrow_keys: true,
             zoom_enabled_axes: EnabledAxes::default(),
+        }
+    }
+
+    /// The colour an unset [`ItemColor`](crate::core::color::ItemColor) draws
+    /// in on the data area: silx's black on a light data background; on a dark
+    /// one the foreground, or white when the foreground is dark too.
+    pub fn data_foreground(&self) -> Color32 {
+        use crate::core::color::is_dark;
+        if !is_dark(self.data_background) {
+            Color32::BLACK
+        } else if is_dark(self.foreground) {
+            Color32::WHITE
+        } else {
+            self.foreground
         }
     }
 
@@ -1991,6 +2005,24 @@ mod tests {
 
     fn area() -> Rect {
         Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0))
+    }
+
+    #[test]
+    fn data_foreground_contrasts_the_data_area() {
+        let with = |data_background, foreground| {
+            let mut p = Plot::new(0);
+            p.data_background = data_background;
+            p.foreground = foreground;
+            p.data_foreground()
+        };
+        let grey = Color32::from_gray(200);
+        // silx's black on a light data area, whatever the foreground.
+        assert_eq!(with(Color32::WHITE, Color32::BLACK), Color32::BLACK);
+        assert_eq!(with(Color32::WHITE, grey), Color32::BLACK);
+        assert_eq!(with(Color32::WHITE, Color32::RED), Color32::BLACK);
+        // On a dark one the foreground, or white past a dark foreground.
+        assert_eq!(with(Color32::BLACK, grey), grey);
+        assert_eq!(with(Color32::BLACK, Color32::BLACK), Color32::WHITE);
     }
 
     #[test]

@@ -444,10 +444,10 @@ pub struct ProfileWindow {
     /// Handles of the live profile curves. One for a line/range/rect ROI; two
     /// for a cross ROI (the horizontal and vertical sub-profiles). Rebuilt when
     /// the curve count changes between updates (silx `ProfileImageCrossROI`).
-    /// Each keeps its colour: an unset one draws in [`Self::curve_foreground`].
+    /// Each keeps its colour: an unset one draws in [`Self::data_foreground`].
     curve_handles: Vec<(ItemHandle, ItemColor)>,
-    /// The plot foreground the unset curve colours were last drawn in.
-    curve_foreground: Color32,
+    /// The plot's data foreground the unset curve colours were last drawn in.
+    data_foreground: Color32,
     window: DetachedWindow,
     open: bool,
     /// Band width in pixels for the profile integration (silx
@@ -484,12 +484,12 @@ impl ProfileWindow {
             ..DataMargins::default()
         });
 
-        let curve_foreground = plot.foreground_color();
+        let data_foreground = plot.data_foreground_color();
         Self {
             plot,
             source: None,
             curve_handles: Vec::new(),
-            curve_foreground,
+            data_foreground,
             // silx: Qt's default size for the window's `Plot1D`.
             window: DetachedWindow::new(
                 egui::Id::unique(plot_id).with("profile_window"),
@@ -740,7 +740,7 @@ impl ProfileWindow {
 
     /// Display several precomputed curves `(legend, colour, x, y)` under one
     /// title and pair of axis labels (silx `ProfileWindow._setRgbaProfile`).
-    /// An unset colour draws in the plot's foreground.
+    /// An unset colour draws in the plot's data foreground.
     pub fn set_profile_curves(
         &mut self,
         curves: Vec<(&'static str, ItemColor, Vec<f64>, Vec<f64>)>,
@@ -780,7 +780,7 @@ impl ProfileWindow {
         }
 
         for (i, c) in curves.into_iter().enumerate() {
-            let color = c.color.resolve(self.curve_foreground);
+            let color = c.color.resolve(self.data_foreground);
             if let Some(entry) = self.curve_handles.get_mut(i) {
                 entry.1 = c.color;
                 let curve = CurveData::new(c.x, c.y, color);
@@ -854,12 +854,13 @@ impl ProfileWindow {
             self.method = method;
             self.recompute();
         }
-        let foreground = self.plot.themed_foreground(ui.visuals());
-        if foreground != self.curve_foreground {
-            self.curve_foreground = foreground;
+        let data_foreground = self.plot.themed_data_foreground(ui.visuals());
+        if data_foreground != self.data_foreground {
+            self.data_foreground = data_foreground;
             for &(handle, color) in &self.curve_handles {
                 if color == ItemColor::UNSET {
-                    self.plot.set_curve_color(handle, color.resolve(foreground));
+                    self.plot
+                        .set_curve_color(handle, color.resolve(data_foreground));
                 }
             }
         }
@@ -914,7 +915,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unset_curve_follows_the_plot_foreground_onto_a_dark_host() {
+    fn an_unset_curve_follows_the_data_foreground_onto_a_dark_host() {
         // silx draws the RGBA profile's level curve black on its white plot.
         let mut w = window();
         let xy = || (vec![0.0, 1.0], vec![0.0, 1.0]);
@@ -940,7 +941,7 @@ mod tests {
         h.ctx.set_visuals(egui::Visuals::dark());
         h.run();
         drop(h);
-        let fg = w.plot.foreground_color();
+        let fg = w.plot.data_foreground_color();
         assert_ne!(fg, Color32::BLACK);
         assert_eq!(color(&w, 0), fg);
         assert_eq!(color(&w, 1), Color32::RED);
