@@ -150,6 +150,7 @@ fn the_colormap_dialog_edits_the_compare_colormap() {
     let app = v.clone();
     let mut h = Harness::builder()
         .with_accessibility_check(false)
+        .with_theme(egui::Theme::Light)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -187,6 +188,7 @@ fn reopening_the_colormap_dialog_bins_the_current_images() {
     let app = v.clone();
     let mut h = Harness::builder()
         .with_accessibility_check(false)
+        .with_theme(egui::Theme::Light)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -258,6 +260,7 @@ fn a_shortcut_key_selects_its_visualization_mode() {
     let app = v.clone();
     let mut h = Harness::builder()
         .with_accessibility_check(false)
+        .with_theme(egui::Theme::Light)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -292,6 +295,7 @@ fn the_toolbar_has_no_split_slider() {
     let app = v.clone();
     let mut h = Harness::builder()
         .with_accessibility_check(false)
+        .with_theme(egui::Theme::Light)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -388,6 +392,7 @@ fn status_bar_fields_sit_in_sunken_panels() {
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
     let ctx = egui::Context::default();
+    ctx.set_theme(egui::Theme::Light);
     let out = show_frame(&ctx, &mut v);
     let rects: Vec<(egui::Rect, egui::Color32)> = out
         .shapes
@@ -527,6 +532,7 @@ fn status_bar_labels_take_their_qt_size_hints() {
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     let ctx = egui::Context::default();
+    ctx.set_theme(egui::Theme::Light);
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
         "noto".into(),

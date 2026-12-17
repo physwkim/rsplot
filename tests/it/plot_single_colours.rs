@@ -44,8 +44,7 @@ fn defaults_are_white_background_and_black_foreground() {
     assert_eq!(p.data_background_color(), Color32::WHITE);
 }
 
-#[test]
-fn margin_renders_white_under_a_dark_host_theme() {
+fn margin_under_a_dark_host(white: bool) -> [u8; 3] {
     use egui_kittest::Harness;
     use egui_kittest::wgpu::WgpuTestRenderer;
     use rsplot::egui;
@@ -53,6 +52,9 @@ fn margin_renders_white_under_a_dark_host_theme() {
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_show_colorbar(false);
+    if white {
+        plot.set_background_color(Color32::WHITE);
+    }
     let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
     let plot_ui = plot.clone();
     let mut harness = Harness::builder()
@@ -70,5 +72,15 @@ fn margin_renders_white_under_a_dark_host_theme() {
     // Just above the data area: margin, no tick or label.
     let area = plot.borrow().plot_bounds_in_pixels().unwrap();
     let px = image.get_pixel(area.center().x as u32, area.min.y as u32 - 3);
-    assert_eq!(px.0[..3], [255, 255, 255], "margin pixel {px:?}");
+    [px.0[0], px.0[1], px.0[2]]
+}
+
+#[test]
+fn an_unset_margin_renders_the_dark_panel_under_a_dark_host_theme() {
+    assert_eq!(margin_under_a_dark_host(false), [27; 3]);
+}
+
+#[test]
+fn a_set_white_margin_stays_white_under_a_dark_host_theme() {
+    assert_eq!(margin_under_a_dark_host(true), [255; 3]);
 }

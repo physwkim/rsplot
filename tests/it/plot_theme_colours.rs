@@ -1,5 +1,7 @@
-//! A plot's rows are drawn on its own background, the spacing below them
-//! included, not on the host panel. Needs a GPU (real or software).
+//! A plot whose colours were never set takes the host theme's: white on a
+//! light theme, a black data area in the panel's grey on a dark one. Once the
+//! owner sets one, the theme no longer touches them. Needs a GPU (real or
+//! software).
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -40,6 +42,35 @@ fn new_plot() -> (RenderState, Rc<RefCell<Plot1D>>) {
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
     (rs, plot)
+}
+
+#[test]
+fn an_unset_plot_takes_the_host_theme() {
+    let (rs, plot) = new_plot();
+    let mut h = harness(rs, egui::Visuals::dark(), &plot, egui::vec2(500.0, 300.0));
+    {
+        let p = plot.borrow();
+        assert_eq!(p.background_color(), egui::Visuals::dark().panel_fill);
+        assert_eq!(p.data_background_color(), Color32::BLACK);
+    }
+    h.ctx.set_visuals(egui::Visuals::light());
+    h.run();
+    let p = plot.borrow();
+    assert_eq!(p.background_color(), Color32::WHITE);
+    assert_eq!(p.data_background_color(), Color32::WHITE);
+    assert_eq!(p.foreground_color(), Color32::BLACK);
+}
+
+#[test]
+fn a_set_colour_keeps_the_plot_off_the_theme() {
+    let (rs, plot) = new_plot();
+    plot.borrow_mut()
+        .set_data_background_color(Some(Color32::BLUE));
+    let _h = harness(rs, egui::Visuals::dark(), &plot, egui::vec2(500.0, 300.0));
+    let p = plot.borrow();
+    assert_eq!(p.background_color(), Color32::WHITE);
+    assert_eq!(p.data_background_color(), Color32::BLUE);
+    assert_eq!(p.foreground_color(), Color32::BLACK);
 }
 
 #[test]

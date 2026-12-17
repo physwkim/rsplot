@@ -64,6 +64,7 @@ fn shot(ppp: usize, build: impl FnOnce(&mut PlotWidget)) -> Shot {
     let app_ui = app.clone();
     let mut harness = Harness::builder()
         .with_accessibility_check(false)
+        .with_theme(egui::Theme::Light)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(ppp as f32)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -236,6 +237,7 @@ fn lines_at_epoch_timestamps_land_on_their_data_position() {
         let a2 = app.clone();
         let mut h = Harness::builder()
             .with_accessibility_check(false)
+            .with_theme(egui::Theme::Light)
             .with_size(egui::vec2(W as f32, H as f32))
             .renderer(WgpuTestRenderer::from_render_state(rs))
             .build_ui(move |ui| {

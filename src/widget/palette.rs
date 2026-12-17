@@ -47,6 +47,19 @@ pub fn fusion_dark_visuals() -> Visuals {
     v
 }
 
+/// The background a plot with no colours set takes from the theme of
+/// `visuals`: silx's white on a light theme, the panel's own grey on a dark
+/// one. A row with no plot to ask (a dock, a standalone readout or tool bar)
+/// takes the palette of this too, so inside a plot's row it keeps that row's
+/// palette and on its own it follows the host theme.
+pub fn theme_background(visuals: &Visuals) -> Color32 {
+    if visuals.dark_mode {
+        visuals.panel_fill
+    } else {
+        Color32::WHITE
+    }
+}
+
 /// The palette a plot's own rows are drawn in, chosen by the plot's
 /// background: [`fusion_visuals`] on a light one, [`fusion_dark_visuals`] on
 /// a dark one (luma below half, ITU-R BT.601 weights).

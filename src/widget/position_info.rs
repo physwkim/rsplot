@@ -293,7 +293,8 @@ impl PositionInfo {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        crate::widget::palette::with_plot_palette(ui, egui::Color32::WHITE, |ui| {
+        let background = crate::widget::palette::theme_background(ui.visuals());
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             self.columns(ui, cursor, snapped, extra)
         })
     }
@@ -1234,19 +1235,25 @@ mod converter_error_tests {
     }
 
     #[test]
-    fn field_names_keep_the_plot_palette_on_a_dark_host() {
+    fn a_bar_with_no_plot_takes_the_host_theme() {
         use crate::test_util::HeadlessRun;
         let bar = PositionInfo::with_xy();
         let ctx = egui::Context::default();
-        ctx.set_visuals(egui::Visuals::dark());
-        let mut out = None;
-        for _ in 0..2 {
-            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
-                bar.ui_with_extra(ui, None, true, &[]);
-            }));
-        }
-        let shapes = out.unwrap().shapes;
-        assert_eq!(label_format(&shapes, "X:").color, egui::Color32::BLACK);
+        let name_colour = |visuals: egui::Visuals| {
+            ctx.set_visuals(visuals);
+            let mut out = None;
+            for _ in 0..2 {
+                out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                    bar.ui_with_extra(ui, None, true, &[]);
+                }));
+            }
+            label_format(&out.unwrap().shapes, "X:").color
+        };
+        assert_eq!(name_colour(egui::Visuals::light()), egui::Color32::BLACK);
+        assert_eq!(
+            name_colour(egui::Visuals::dark()),
+            crate::widget::palette::fusion_dark_visuals().text_color()
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The ScatterView position row is silx's `PositionInfo` strip: the window
-//! grey, with nothing drawn at its right end.
+//! grey, with nothing drawn at its right end. With no colours set the plot
+//! takes the host theme, so on a dark host the strip is the dark panel.
 
 use egui_kittest::Harness;
 use egui_kittest::wgpu::WgpuTestRenderer;
@@ -50,7 +51,7 @@ fn the_position_row_is_window_grey_with_nothing_at_its_right_end() {
 }
 
 #[test]
-fn the_position_row_keeps_the_plot_palette_on_a_dark_host() {
+fn the_position_row_takes_the_dark_panel_on_a_dark_host() {
     let (w, h, at) = pixels(egui::Visuals::dark());
-    assert_eq!(at(w - 8 - 200, h - 8 - 13), [239; 3]);
+    assert_eq!(at(w - 8 - 200, h - 8 - 13), [27; 3]);
 }
