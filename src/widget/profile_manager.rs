@@ -1579,18 +1579,39 @@ impl ProfileWindows {
                 (Some(RoiWindow::Curve(w)), Some(ProfileData::Rgba(r))) => {
                     let c = &r.curve;
                     let mut curves = vec![
+                        // silx's black level, on a dark plot its foreground.
                         (
                             "level",
-                            egui::Color32::BLACK,
+                            crate::core::color::ItemColor::UNSET,
                             c.coords.clone(),
                             c.profile.clone(),
                         ),
-                        ("red", egui::Color32::RED, c.coords.clone(), r.r.clone()),
-                        ("green", egui::Color32::GREEN, c.coords.clone(), r.g.clone()),
-                        ("blue", egui::Color32::BLUE, c.coords.clone(), r.b.clone()),
+                        (
+                            "red",
+                            egui::Color32::RED.into(),
+                            c.coords.clone(),
+                            r.r.clone(),
+                        ),
+                        (
+                            "green",
+                            egui::Color32::GREEN.into(),
+                            c.coords.clone(),
+                            r.g.clone(),
+                        ),
+                        (
+                            "blue",
+                            egui::Color32::BLUE.into(),
+                            c.coords.clone(),
+                            r.b.clone(),
+                        ),
                     ];
                     if let Some(a) = &r.a {
-                        curves.push(("alpha", egui::Color32::GRAY, c.coords.clone(), a.clone()));
+                        curves.push((
+                            "alpha",
+                            egui::Color32::GRAY.into(),
+                            c.coords.clone(),
+                            a.clone(),
+                        ));
                     }
                     w.set_profile_curves(
                         curves,

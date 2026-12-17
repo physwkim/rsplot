@@ -121,6 +121,35 @@ fn rgba_from_components(c: &[f64]) -> Result<[f64; 4], ColorError> {
     }
 }
 
+/// The colour of an overlay item (a marker, shape or line, the crosshair, the
+/// box-zoom band, a draw-mode outline): one its owner chose, or unset. Unset
+/// draws in the plot's foreground, silx's black on a light plot and the
+/// theme's light grey on a dark one. [`Self::resolve`] is the one way to the
+/// colour drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ItemColor(Option<Color32>);
+
+impl ItemColor {
+    /// No colour chosen: the plot's foreground.
+    pub const UNSET: Self = Self(None);
+
+    /// The colour the owner chose, `None` while unset.
+    pub const fn chosen(self) -> Option<Color32> {
+        self.0
+    }
+
+    /// The colour drawn on a plot whose foreground is `foreground`.
+    pub fn resolve(self, foreground: Color32) -> Color32 {
+        self.0.unwrap_or(foreground)
+    }
+}
+
+impl From<Color32> for ItemColor {
+    fn from(color: Color32) -> Self {
+        Self(Some(color))
+    }
+}
+
 /// silx `colors.greyed`: the grey `0.21·r + 0.72·g + 0.07·b` with the alpha kept.
 pub fn greyed(color: [f64; 4]) -> [f64; 4] {
     let g = 0.21 * color[0] + 0.72 * color[1] + 0.07 * color[2];

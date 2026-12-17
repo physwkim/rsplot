@@ -77,7 +77,7 @@ fn shape(kind: ShapeKind, x: &[f64], y: &[f64]) -> ShapeSpec<'static> {
         x: Box::leak(x.to_vec().into_boxed_slice()),
         y: Box::leak(y.to_vec().into_boxed_slice()),
         kind,
-        color: Color32::RED,
+        color: Color32::RED.into(),
         fill: false,
         overlay: false,
         line_style: LineStyle::Solid,

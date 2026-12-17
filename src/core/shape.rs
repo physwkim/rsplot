@@ -12,6 +12,7 @@
 
 use egui::{Color32, Pos2};
 
+use crate::core::color::ItemColor;
 use crate::core::items::LineStyle;
 use crate::core::transform::Transform;
 
@@ -100,7 +101,7 @@ pub struct Shape {
     /// Data Y coordinates of the shape's points.
     pub y: Vec<f64>,
     /// Outline and fill color (silx `color`).
-    pub color: Color32,
+    pub color: ItemColor,
     /// Fill the interior (silx `fill`); honored for `Polygon` / `Rectangle`.
     pub fill: bool,
     /// Outline stroke style (silx `linestyle`).
@@ -165,7 +166,7 @@ impl Shape {
             kind,
             x,
             y,
-            color: Color32::BLACK,
+            color: ItemColor::UNSET,
             fill: false,
             line_style: LineStyle::Solid,
             line_width: 1.0,
@@ -176,8 +177,8 @@ impl Shape {
     }
 
     /// Set the outline / fill color.
-    pub fn with_color(mut self, color: Color32) -> Self {
-        self.color = color;
+    pub fn with_color(mut self, color: impl Into<ItemColor>) -> Self {
+        self.color = color.into();
         self
     }
 
@@ -258,7 +259,7 @@ pub struct Line {
     /// for a vertical line it is the x position. silx asserts this is finite.
     intercept: f64,
     /// Line color (silx `color`).
-    pub color: Color32,
+    pub color: ItemColor,
     /// Outline stroke style (silx `linestyle`).
     pub line_style: LineStyle,
     /// Outline width in logical points (silx `linewidth`).
@@ -281,7 +282,7 @@ impl Line {
         Self {
             slope,
             intercept,
-            color: Color32::BLACK,
+            color: ItemColor::UNSET,
             line_style: LineStyle::Solid,
             line_width: 1.0,
             gap_color: None,
@@ -336,8 +337,8 @@ impl Line {
     }
 
     /// Set the line color.
-    pub fn with_color(mut self, color: Color32) -> Self {
-        self.color = color;
+    pub fn with_color(mut self, color: impl Into<ItemColor>) -> Self {
+        self.color = color.into();
         self
     }
 
@@ -540,7 +541,7 @@ mod tests {
     fn constructors_set_kind_and_defaults() {
         let p = Shape::polygon(vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 0.0]);
         assert_eq!(p.kind, ShapeKind::Polygon);
-        assert_eq!(p.color, Color32::BLACK);
+        assert_eq!(p.color, ItemColor::UNSET);
         assert!(!p.fill);
         assert_eq!(p.line_style, LineStyle::Solid);
         assert_eq!(p.line_width, 1.0);
@@ -578,7 +579,7 @@ mod tests {
             .with_line_style(LineStyle::Dashed)
             .with_line_width(2.0)
             .with_gap_color(Color32::BLACK);
-        assert_eq!(s.color, Color32::RED);
+        assert_eq!(s.color, Color32::RED.into());
         assert!(s.fill);
         assert_eq!(s.line_style, LineStyle::Dashed);
         assert_eq!(s.line_width, 2.0);
@@ -632,7 +633,7 @@ mod tests {
         let l = Line::new(2.0, 1.0);
         assert_eq!(l.slope, 2.0);
         assert_eq!(l.intercept, 1.0);
-        assert_eq!(l.color, Color32::BLACK);
+        assert_eq!(l.color, ItemColor::UNSET);
         assert_eq!(l.line_style, LineStyle::Solid);
         assert!(!l.is_overlay);
         assert!(Line::new(0.0, 0.0).with_overlay(true).is_overlay);

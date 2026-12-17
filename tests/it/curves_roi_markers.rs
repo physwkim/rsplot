@@ -49,15 +49,15 @@ fn x_of(p: &Plot1D, h: rsplot::ItemHandle) -> f64 {
 fn a_roi_has_min_max_markers_named_and_coloured_like_silx() {
     let (p, _h) = setup();
     let p = p.borrow();
-    // ROI 0 is ICR (black, fixed); ROI 1 is "newroi 1" (selected, blue).
+    // ROI 0 is ICR (the foreground, fixed); ROI 1 is "newroi 1" (selected, blue).
     let icr = p.curves_roi_markers(0).unwrap();
     let r = p.curves_roi_markers(1).unwrap();
     let m = |h| p.marker(h).unwrap().clone();
     assert_eq!(m(r.min).text.as_deref(), Some("newroi 1 min"));
     assert_eq!(m(r.max).text.as_deref(), Some("newroi 1 max"));
-    assert_eq!(m(r.min).color, egui::Color32::BLUE);
+    assert_eq!(m(r.min).color, egui::Color32::BLUE.into());
     assert!(m(r.min).is_draggable && m(r.max).is_draggable);
-    assert_eq!(m(icr.min).color, egui::Color32::BLACK);
+    assert_eq!(m(icr.min).color, rsplot::ItemColor::UNSET);
     assert!(!m(icr.min).is_draggable);
     // Only the selected ROI shows its markers; the band is not drawn.
     assert!(p.is_item_visible(r.min) && p.is_item_visible(r.max));
@@ -87,7 +87,10 @@ fn the_middle_marker_is_off_by_default_and_translates_the_roi() {
     {
         let p = p.borrow();
         assert!(p.is_item_visible(r.middle));
-        assert_eq!(p.marker(r.middle).unwrap().color, egui::Color32::YELLOW);
+        assert_eq!(
+            p.marker(r.middle).unwrap().color,
+            egui::Color32::YELLOW.into()
+        );
         // ICR is not draggable, so it never shows a middle marker.
         let icr = p.curves_roi_markers(0).unwrap();
         assert!(!p.is_item_visible(icr.middle));

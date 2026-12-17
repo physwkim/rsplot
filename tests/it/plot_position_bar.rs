@@ -183,7 +183,7 @@ fn plot1d_crosshair_toggle_applies_the_plot_window_action_look() {
     h.run();
     let app = app.borrow();
     let look = app.graph_cursor_style().expect("crosshair on");
-    assert_eq!(look.color, egui::Color32::RED);
+    assert_eq!(look.color, egui::Color32::RED.into());
     assert_eq!(look.linewidth, 1.0);
 }
 

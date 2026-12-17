@@ -130,7 +130,7 @@ impl LegendDemoApp {
             x: &[2.4, 4.2],
             y: &[2.8, 4.1],
             kind: rsplot::ShapeKind::Rectangle,
-            color: egui::Color32::from_rgb(255, 140, 70),
+            color: egui::Color32::from_rgb(255, 140, 70).into(),
             fill: false,
             overlay: false,
             line_style: LineStyle::Dashed,

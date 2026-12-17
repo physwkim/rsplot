@@ -3199,13 +3199,13 @@ fn draw_agg_text(
 /// text, ha="left", va="top")` with pixel offset (5, 3) from 1 % of the half
 /// span below the top (`updateMarkerText`); matplotlib keeps every `\n` as a
 /// line, unlike the OpenGL backend's `strip("\n")`.
-fn draw_matplotlib_vline(painter: &Painter, area: Rect, px: f32, m: &Marker) {
+fn draw_matplotlib_vline(painter: &Painter, area: Rect, px: f32, m: &Marker, color: Color32) {
     let ppp = painter.ctx().pixels_per_point();
     let centre = (px * ppp + 1e-3).floor() + 0.5;
     let line_px = m.line_width * MPL_DPI / 72.0;
     let side = ((line_px - 1.0) / 2.0).clamp(0.0, 1.0);
     let colour = |alpha: f32| {
-        let [r, g, b, a] = m.color.to_srgba_unmultiplied();
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
         Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha).round() as u8)
     };
     let mut mesh = egui::Mesh::default();
@@ -3227,8 +3227,8 @@ fn draw_matplotlib_vline(painter: &Painter, area: Rect, px: f32, m: &Marker) {
             continue;
         }
         let font = plot_font::font_id(painter.ctx(), em / ppp);
-        let galley = painter.layout_no_wrap(line.to_owned(), font, m.color);
-        draw_agg_text(painter, pos2(x, top + mpl_baseline(k)), em, galley, m.color);
+        let galley = painter.layout_no_wrap(line.to_owned(), font, color);
+        draw_agg_text(painter, pos2(x, top + mpl_baseline(k)), em, galley, color);
     }
 }
 
@@ -3292,18 +3292,16 @@ pub fn draw_markers(
     t_left: &Transform,
     t_right: Option<&Transform>,
     markers: &[Marker],
+    foreground: Color32,
 ) {
     let mut labels = Vec::new();
+    let how = MarkerPaint {
+        look: BackendLook::OpenGl,
+        origin: t_left.area.min,
+        foreground,
+    };
     for m in markers {
-        draw_marker(
-            painter,
-            BackendLook::OpenGl,
-            t_left.area.min,
-            t_left,
-            t_right,
-            m,
-            &mut labels,
-        );
+        draw_marker(painter, how, t_left, t_right, m, &mut labels);
     }
     draw_marker_labels(painter, &labels);
 }
@@ -3327,17 +3325,30 @@ fn draw_marker_labels(painter: &Painter, labels: &[(Rect, MarkerLabel<'_>)]) {
     }
 }
 
+/// How markers are drawn: the backend look, the widget corner full-span lines
+/// start from, and the foreground an unset marker colour takes.
+#[derive(Clone, Copy)]
+struct MarkerPaint {
+    look: BackendLook,
+    origin: Pos2,
+    foreground: Color32,
+}
+
 /// Draw one marker's symbol or line now and push its label onto `labels`.
 fn draw_marker<'a>(
     painter: &Painter,
-    look: BackendLook,
-    origin: Pos2,
+    MarkerPaint {
+        look,
+        origin,
+        foreground,
+    }: MarkerPaint,
     t_left: &Transform,
     t_right: Option<&Transform>,
     m: &'a Marker,
     labels: &mut Vec<(Rect, MarkerLabel<'a>)>,
 ) {
     let ppp = painter.ctx().pixels_per_point();
+    let color = m.color.resolve(foreground);
     {
         let t = match (m.y_axis, t_right) {
             (YAxis::Right, Some(tr)) => tr,
@@ -3355,10 +3366,10 @@ fn draw_marker<'a>(
                 let pos = snap_pos(pos, ppp);
                 match (symbol, look) {
                     (Some(symbol), BackendLook::OpenGl) => {
-                        draw_gl_marker_symbol(painter, pos, symbol, size, m.color);
+                        draw_gl_marker_symbol(painter, pos, symbol, size, color);
                     }
                     (Some(symbol), BackendLook::Matplotlib) => {
-                        draw_matplotlib_marker_symbol(painter, pos, symbol, size, m.color);
+                        draw_matplotlib_marker_symbol(painter, pos, symbol, size, color);
                     }
                     (None, _) => {}
                 }
@@ -3370,7 +3381,7 @@ fn draw_marker<'a>(
                             attach: pos,
                             anchor: m.text_anchor,
                             text,
-                            color: m.color,
+                            color,
                             bg: m.bgcolor,
                             font: m.font,
                         },
@@ -3383,13 +3394,13 @@ fn draw_marker<'a>(
                     return;
                 }
                 if look == BackendLook::Matplotlib {
-                    draw_matplotlib_vline(&clipped, area, px, m);
+                    draw_matplotlib_vline(&clipped, area, px, m, color);
                     return;
                 }
                 draw_styled_line(
                     &clipped,
                     vline_path(origin, area, px),
-                    m.color,
+                    color,
                     m.line_width,
                     &m.line_style,
                     None,
@@ -3404,7 +3415,7 @@ fn draw_marker<'a>(
                             attach: pos2(px, area.top()),
                             anchor: m.text_anchor,
                             text,
-                            color: m.color,
+                            color,
                             bg: m.bgcolor,
                             font: m.font,
                         },
@@ -3420,7 +3431,7 @@ fn draw_marker<'a>(
                 draw_styled_line(
                     &clipped,
                     hline_path(origin, area, py),
-                    m.color,
+                    color,
                     m.line_width,
                     &m.line_style,
                     None,
@@ -3435,7 +3446,7 @@ fn draw_marker<'a>(
                             attach: pos2(area.right(), py),
                             anchor: m.text_anchor,
                             text,
-                            color: m.color,
+                            color,
                             bg: m.bgcolor,
                             font: m.font,
                         },
@@ -3457,6 +3468,8 @@ pub struct OverlayItems<'a> {
     pub(crate) look: BackendLook,
     /// The widget's top-left corner, where full-span lines start.
     pub(crate) frame: Rect,
+    /// The plot's foreground, which unset item colours draw in.
+    pub(crate) foreground: Color32,
 }
 
 /// Draw `items` back to front by z, then insertion order ([`DrawSeq`]), marker labels
@@ -3497,14 +3510,28 @@ pub fn draw_overlay_items(
     let mut labels = Vec::new();
     for (_, entry) in &entries {
         match entry {
-            Entry::Shape(s) => {
-                draw_shapes_from(painter, items.frame, t_left, std::slice::from_ref(*s), true)
-            }
-            Entry::Line(l) => draw_lines(painter, t_left, std::slice::from_ref(*l), true),
+            Entry::Shape(s) => draw_shapes_from(
+                painter,
+                items.frame,
+                t_left,
+                std::slice::from_ref(*s),
+                true,
+                items.foreground,
+            ),
+            Entry::Line(l) => draw_lines(
+                painter,
+                t_left,
+                std::slice::from_ref(*l),
+                true,
+                items.foreground,
+            ),
             Entry::Marker(m) => draw_marker(
                 painter,
-                items.look,
-                items.frame.min,
+                MarkerPaint {
+                    look: items.look,
+                    origin: items.frame.min,
+                    foreground: items.foreground,
+                },
                 t_left,
                 t_right,
                 m,
@@ -3626,8 +3653,14 @@ fn fill_polygon(painter: &Painter, pts: &[Pos2], color: Color32) {
 /// drawn under the overlay items (ROIs, markers, crosshair); overlay shapes
 /// (`overlay = true`) belong to the overlay layer drawn on top of the chrome
 /// (silx `_drawOverlays` / `set_animated`). The caller drives the two passes.
-pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: bool) {
-    draw_shapes_from(painter, t.area, t, shapes, overlay);
+pub fn draw_shapes(
+    painter: &Painter,
+    t: &Transform,
+    shapes: &[Shape],
+    overlay: bool,
+    foreground: Color32,
+) {
+    draw_shapes_from(painter, t.area, t, shapes, overlay, foreground);
 }
 
 /// [`draw_shapes`] in the widget `frame`.
@@ -3637,10 +3670,12 @@ pub(crate) fn draw_shapes_from(
     t: &Transform,
     shapes: &[Shape],
     overlay: bool,
+    foreground: Color32,
 ) {
     let painter = painter.with_clip_rect(t.area);
     let area = t.area;
     for s in shapes.iter().filter(|s| s.is_overlay == overlay) {
+        let color = s.color.resolve(foreground);
         match s.kind {
             ShapeKind::Polygon | ShapeKind::Rectangle => {
                 let pts = snap_all(s.screen_points(t), &painter);
@@ -3648,7 +3683,7 @@ pub(crate) fn draw_shapes_from(
                     continue;
                 }
                 if s.fill {
-                    hatch_polygon(&painter, frame, &pts, s.color);
+                    hatch_polygon(&painter, frame, &pts, color);
                 }
                 // Close the outline back to the first vertex.
                 let mut path = pts;
@@ -3656,7 +3691,7 @@ pub(crate) fn draw_shapes_from(
                 draw_styled_line(
                     &painter,
                     path,
-                    s.color,
+                    color,
                     s.line_width,
                     &s.line_style,
                     s.gap_color,
@@ -3666,7 +3701,7 @@ pub(crate) fn draw_shapes_from(
                 draw_styled_line(
                     &painter,
                     snap_all(s.screen_points(t), &painter),
-                    s.color,
+                    color,
                     s.line_width,
                     &s.line_style,
                     s.gap_color,
@@ -3681,7 +3716,7 @@ pub(crate) fn draw_shapes_from(
                     draw_styled_line(
                         &painter,
                         hline_path(frame.min, area, py),
-                        s.color,
+                        color,
                         s.line_width,
                         &s.line_style,
                         s.gap_color,
@@ -3697,7 +3732,7 @@ pub(crate) fn draw_shapes_from(
                     draw_styled_line(
                         &painter,
                         vline_path(frame.min, area, px),
-                        s.color,
+                        color,
                         s.line_width,
                         &s.line_style,
                         s.gap_color,
@@ -3719,7 +3754,13 @@ pub(crate) fn draw_shapes_from(
 ///
 /// `Line` is a silx `_OverlayItem` (items/shape.py:289), so the `overlay` filter
 /// is the same base-vs-overlay-layer split as [`draw_shapes`].
-pub fn draw_lines(painter: &Painter, t: &Transform, lines: &[Line], overlay: bool) {
+pub fn draw_lines(
+    painter: &Painter,
+    t: &Transform,
+    lines: &[Line],
+    overlay: bool,
+    foreground: Color32,
+) {
     let painter = painter.with_clip_rect(t.area);
     // The data-space viewport window the line is clipped against (silx uses the
     // axes' current limits). `Rect::min` is (x_min, y_min), `max` is (x_max,
@@ -3738,7 +3779,7 @@ pub fn draw_lines(painter: &Painter, t: &Transform, lines: &[Line], overlay: boo
             draw_styled_line(
                 &painter,
                 vec![pa, pb],
-                line.color,
+                line.color.resolve(foreground),
                 line.line_width,
                 &line.line_style,
                 line.gap_color,
@@ -3809,6 +3850,7 @@ pub fn draw_crosshair(
     style: &Style,
     readout: Option<CrosshairReadout>,
     cursor: &GraphCursor,
+    foreground: Color32,
 ) {
     let area = t.area;
     // silx draws with a raw `glLineWidth(linewidth)` (device pixels) through
@@ -3824,7 +3866,7 @@ pub fn draw_crosshair(
             ([pos2(x, area.top()), pos2(x, area.bottom())], xw),
         ];
         for (path, w) in lines {
-            let stroke = Stroke::new(w, cursor.color);
+            let stroke = Stroke::new(w, cursor.color.resolve(foreground));
             match cursor.linestyle.painter_dashes(width) {
                 None => {
                     painter.line_segment(path, stroke);
@@ -4157,11 +4199,19 @@ mod tests {
                         rois: &rois,
                         look: BackendLook::OpenGl,
                         frame: Rect::ZERO,
+                        foreground: egui::Color32::BLACK,
                     },
                     Color32::WHITE,
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 );
-                draw_shapes_from(ui.painter(), Rect::ZERO, &t, &shapes, false);
+                draw_shapes_from(
+                    ui.painter(),
+                    Rect::ZERO,
+                    &t,
+                    &shapes,
+                    false,
+                    egui::Color32::BLACK,
+                );
             });
             // The line through the area centre runs along the pixel row or
             // column there; the pixels at the crossing are on both.
@@ -4327,6 +4377,7 @@ mod tests {
                         x_time_zone: TimeZone::Utc,
                     }),
                     &crate::core::plot::GraphCursor::default(),
+                    egui::Color32::BLACK,
                 );
             });
             out.shapes
@@ -4369,10 +4420,11 @@ mod tests {
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 None,
                 &GraphCursor {
-                    color: cyan,
+                    color: cyan.into(),
                     linewidth: 3.0,
                     linestyle: LineStyle::Solid,
                 },
+                egui::Color32::BLACK,
             );
         });
         let segs: Vec<_> = out
@@ -4658,7 +4710,13 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-                draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+                draw_markers(
+                    ui.painter(),
+                    &t,
+                    None,
+                    std::slice::from_ref(&marker),
+                    egui::Color32::BLACK,
+                );
             });
             assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", marker.kind);
         }
@@ -4672,7 +4730,14 @@ mod tests {
             let ctx = egui::Context::default();
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let shapes = std::slice::from_ref(&shape);
-                draw_shapes_from(ui.painter(), Rect::ZERO, &t, shapes, false);
+                draw_shapes_from(
+                    ui.painter(),
+                    Rect::ZERO,
+                    &t,
+                    shapes,
+                    false,
+                    egui::Color32::BLACK,
+                );
             });
             assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", shape.kind);
         }
@@ -4747,7 +4812,13 @@ mod tests {
                 .or_default()
                 .native_pixels_per_point = Some(ppp);
             let _ = ctx.run_headless(raw, |ui| {
-                draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+                draw_markers(
+                    ui.painter(),
+                    &t,
+                    None,
+                    std::slice::from_ref(&marker),
+                    egui::Color32::BLACK,
+                );
             });
             let at = snap_pos(t.data_to_pixel(5.0, 5.0), ppp);
             // silx rasterises the label (plain text) into an image with one
@@ -4784,7 +4855,13 @@ mod tests {
         let marker = Marker::vline(5.0).with_text("\n\nMax\n");
         let ctx = egui::Context::default();
         let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-            draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+            draw_markers(
+                ui.painter(),
+                &t,
+                None,
+                std::slice::from_ref(&marker),
+                egui::Color32::BLACK,
+            );
         });
         let texts: Vec<String> = painted_texts(&ctx)
             .iter()
@@ -4823,6 +4900,7 @@ mod tests {
                     rois: &[],
                     look: BackendLook::Matplotlib,
                     frame: Rect::ZERO,
+                    foreground: egui::Color32::BLACK,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -4879,7 +4957,13 @@ mod tests {
         let ctx = egui::Context::default();
         // `run_headless` drops the texture uploads this test reads.
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw_matplotlib_vline(ui.painter(), area, t.data_to_pixel(279.0, 0.0).x, &marker);
+            draw_matplotlib_vline(
+                ui.painter(),
+                area,
+                t.data_to_pixel(279.0, 0.0).x,
+                &marker,
+                marker.color.resolve(egui::Color32::BLACK),
+            );
         });
         let (id, quad) = out
             .shapes
@@ -5143,7 +5227,15 @@ mod tests {
             };
             let out = ctx.run_headless(raw, |ui| {
                 let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
-                draw_crosshair(ui.painter(), &t, pos, &style, None, &cursor);
+                draw_crosshair(
+                    ui.painter(),
+                    &t,
+                    pos,
+                    &style,
+                    None,
+                    &cursor,
+                    egui::Color32::BLACK,
+                );
             });
             let (mut cols, mut rows) = (None, None);
             for s in &out.shapes {
@@ -5202,6 +5294,7 @@ mod tests {
                     rois: &[],
                     look: BackendLook::OpenGl,
                     frame: Rect::ZERO,
+                    foreground: egui::Color32::BLACK,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),

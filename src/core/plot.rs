@@ -135,10 +135,11 @@ impl AxisConstraints {
 }
 
 /// Appearance of the crosshair cursor (silx `setGraphCursor(flag, color,
-/// linewidth, linestyle)`; defaults black, 1, solid).
+/// linewidth, linestyle)`; defaults unset, 1, solid: the plot's foreground,
+/// silx's black on its white plot).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphCursor {
-    pub color: Color32,
+    pub color: crate::core::color::ItemColor,
     /// Line width in device pixels: silx's OpenGL backend passes it straight to
     /// `glLineWidth` (BackendOpenGL.py:815).
     pub linewidth: f32,
@@ -148,7 +149,7 @@ pub struct GraphCursor {
 impl Default for GraphCursor {
     fn default() -> Self {
         Self {
-            color: Color32::BLACK,
+            color: crate::core::color::ItemColor::UNSET,
             linewidth: 1.0,
             linestyle: crate::core::items::LineStyle::Solid,
         }
@@ -628,8 +629,9 @@ pub struct Plot {
     /// Colour, width and style of the crosshair lines.
     pub crosshair_style: GraphCursor,
     /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
-    /// color=)`, default black); `None` draws no selection area.
-    pub zoom_color: Option<Color32>,
+    /// color=)`, default unset: the foreground, silx's black on its white
+    /// plot); `None` draws no selection area.
+    pub zoom_color: Option<crate::core::color::ItemColor>,
     /// Thin large monotonic-x curves to a per-column min/max envelope before
     /// drawing. Off by default: silx draws every vertex, and the envelope
     /// leaves a dense curve's interior sparse.
@@ -940,7 +942,7 @@ impl Plot {
             crosshair: false,
             crosshair_readout: false,
             crosshair_style: GraphCursor::default(),
-            zoom_color: Some(Color32::BLACK),
+            zoom_color: Some(crate::core::color::ItemColor::UNSET),
             decimate_curves: false,
             rois: StackList::new(),
             roi_color: DEFAULT_ROI_COLOR,

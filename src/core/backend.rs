@@ -231,7 +231,7 @@ pub struct ShapeSpec<'a> {
     pub x: &'a [f64],
     pub y: &'a [f64],
     pub kind: ShapeKind,
-    pub color: Color32,
+    pub color: crate::core::color::ItemColor,
     pub fill: bool,
     /// The layer the shape is drawn in: after the frame when `true`, with the
     /// base items (z/insertion order) when `false` (silx `addShape(overlay=)`).
@@ -248,7 +248,7 @@ pub struct MarkerSpec<'a> {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub text: Option<&'a str>,
-    pub color: Color32,
+    pub color: crate::core::color::ItemColor,
     pub symbol: Option<Symbol>,
     pub symbol_size: f32,
     pub line_style: LineStyle,

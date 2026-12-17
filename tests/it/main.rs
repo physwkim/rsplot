@@ -8,6 +8,7 @@ mod compare_a_minus_b;
 mod compare_images_signals;
 mod complex_image_item;
 mod curve_item_setters;
+mod dark_host_items;
 mod default_legends;
 mod fit_multi_peak_theories;
 mod fit_root_exports;

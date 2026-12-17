@@ -17,9 +17,7 @@ use crate::core::scatter_viz::min_max_with_inf;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::widget::high_level::Plot2D;
-use crate::widget::interaction::{
-    DrawEvent, DrawMode, DrawParams, DrawState, FillMode, SelectionStyle,
-};
+use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, DrawState, FillMode};
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
 };
@@ -2175,7 +2173,7 @@ impl MaskToolsWidget {
         let Some(draw) = self.shape_draw() else {
             return;
         };
-        let style = SelectionStyle::new(FillMode::Hatch, self.current_mask_color());
+        let color = self.current_mask_color();
         let painter = ui
             .ctx()
             .layer_painter(egui::LayerId::new(
@@ -2188,7 +2186,8 @@ impl MaskToolsWidget {
             plot_response.response.rect,
             &plot_response.transform,
             draw,
-            style,
+            FillMode::Hatch,
+            color,
         );
     }
 

@@ -34,7 +34,9 @@ pub use crate::core::background::{
 pub use crate::core::calibration::{
     ArrayCalibration, Calibration, CalibrationError, FunctionCalibration,
 };
-pub use crate::core::color::{ColorError, greyed, rgba_from_f64, rgba_from_name, rgba_from_u8};
+pub use crate::core::color::{
+    ColorError, ItemColor, greyed, rgba_from_f64, rgba_from_name, rgba_from_u8,
+};
 pub use crate::core::colormap::{
     AutoscaleMode, Colormap, ColormapError, ColormapName, DEFAULT_PERCENTILES, Normalization,
     cursor_color_for_colormap, register_colormap, registered_colormap_cursor_color,

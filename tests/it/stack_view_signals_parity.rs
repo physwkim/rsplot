@@ -27,7 +27,7 @@ fn set_colormap_returns_to_zoom_mode_with_the_colormap_cursor_colour() {
     assert_eq!(v.interaction_mode(), PlotInteractionMode::Zoom);
     assert_eq!(
         v.zoom_color(),
-        Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+        Some(Color32::from_rgba_unmultiplied(r, g, b, a).into())
     );
 }
 

@@ -1792,7 +1792,7 @@ impl ColormapDialog {
                 continue;
             };
             let mut marker = Marker::vline(x);
-            marker.color = egui::Color32::BLUE;
+            marker.color = egui::Color32::BLUE.into();
             marker.text = Some(histogram_marker_label(bound).to_owned());
             marker.is_draggable = bound == Bound::Gamma || self.colormap.editable;
             marker.constraint = histogram_marker_constraint(bound, vmin, vmax);
@@ -2715,7 +2715,7 @@ mod tests {
             d.histogram_plot
                 .markers
                 .iter()
-                .all(|m| m.color == egui::Color32::BLUE)
+                .all(|m| m.color == egui::Color32::BLUE.into())
         );
     }
 

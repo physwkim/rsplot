@@ -22,6 +22,7 @@ use crate::core::backend::{
     ShapeSpec, TriangleSpec,
 };
 use crate::core::calibration::Calibration;
+use crate::core::color::ItemColor;
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::item_bounds::{AxisExtent, ItemBounds, ItemGeometry, item_bounds};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
@@ -4908,13 +4909,14 @@ impl PlotWidget {
     }
 
     /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
-    /// color=)`); `None` draws no selection area. Black by default.
-    pub fn set_zoom_color(&mut self, color: Option<Color32>) {
+    /// color=)`); `None` draws no selection area. Unset by default: the
+    /// plot's foreground.
+    pub fn set_zoom_color(&mut self, color: Option<ItemColor>) {
         self.backend.plot_mut().zoom_color = color;
     }
 
     /// The box-zoom rubber band colour set by [`Self::set_zoom_color`].
-    pub fn zoom_color(&self) -> Option<Color32> {
+    pub fn zoom_color(&self) -> Option<ItemColor> {
         self.backend.plot().zoom_color
     }
 
@@ -6898,7 +6900,7 @@ impl PlotWidget {
         y0: f64,
         x1: f64,
         y1: f64,
-        color: Color32,
+        color: impl Into<ItemColor>,
         fill: bool,
     ) -> ItemHandle {
         let x = [x0, x1];
@@ -6907,7 +6909,7 @@ impl PlotWidget {
             x: &x,
             y: &y,
             kind: ShapeKind::Rectangle,
-            color,
+            color: color.into(),
             fill,
             overlay: false,
             line_style: LineStyle::Solid,
@@ -6967,7 +6969,7 @@ impl PlotWidget {
             x: &[],
             y: &[],
             kind: ShapeKind::Polyline,
-            color: Color32::TRANSPARENT,
+            color: Color32::TRANSPARENT.into(),
             fill: false,
             overlay: false,
             line_style: LineStyle::Solid,
@@ -7067,14 +7069,14 @@ impl PlotWidget {
         &mut self,
         x: f64,
         y: f64,
-        color: Color32,
+        color: impl Into<ItemColor>,
         symbol: Symbol,
     ) -> ItemHandle {
         self.add_marker(MarkerSpec {
             x: Some(x),
             y: Some(y),
             text: None,
-            color,
+            color: color.into(),
             symbol: Some(symbol),
             symbol_size: crate::core::marker::DEFAULT_MARKER_SIZE,
             line_style: LineStyle::Solid,
@@ -7088,12 +7090,12 @@ impl PlotWidget {
     }
 
     /// Add a vertical marker line.
-    pub fn add_x_marker(&mut self, x: f64, color: Color32) -> ItemHandle {
+    pub fn add_x_marker(&mut self, x: f64, color: impl Into<ItemColor>) -> ItemHandle {
         self.add_marker(MarkerSpec {
             x: Some(x),
             y: None,
             text: None,
-            color,
+            color: color.into(),
             symbol: None,
             symbol_size: 0.0,
             line_style: LineStyle::Solid,
@@ -7107,12 +7109,12 @@ impl PlotWidget {
     }
 
     /// Add a horizontal marker line.
-    pub fn add_y_marker(&mut self, y: f64, color: Color32, axis: YAxis) -> ItemHandle {
+    pub fn add_y_marker(&mut self, y: f64, color: impl Into<ItemColor>, axis: YAxis) -> ItemHandle {
         self.add_marker(MarkerSpec {
             x: None,
             y: Some(y),
             text: None,
-            color,
+            color: color.into(),
             symbol: None,
             symbol_size: 0.0,
             line_style: LineStyle::Solid,
@@ -9407,7 +9409,7 @@ impl PlotWidget {
                     // silx PlotWindow.getCrosshairAction: CrosshairAction(color="red"),
                     // which applies its own look on every trigger.
                     let look = GraphCursor {
-                        color: Color32::RED,
+                        color: Color32::RED.into(),
                         ..GraphCursor::default()
                     };
                     self.set_graph_cursor_with(cursor, look);
@@ -10159,6 +10161,13 @@ impl PlotWidget {
     pub(crate) fn themed_background(&mut self, visuals: &egui::Visuals) -> Color32 {
         self.follow_theme(visuals);
         self.background_color()
+    }
+
+    /// The foreground of this plot after taking this frame's theme, for what a
+    /// row draws in it before the plot.
+    pub(crate) fn themed_foreground(&mut self, visuals: &egui::Visuals) -> Color32 {
+        self.follow_theme(visuals);
+        self.foreground_color()
     }
 
     /// Take the host theme's colours ([`ThemeColors::of_theme`]) while the
@@ -12899,7 +12908,7 @@ impl Plot1D {
             for k in 0..self.curves_rois.len() {
                 let CurveRoi { name, from, to } = self.curves_rois[k].clone();
                 let icr = name == "ICR";
-                let mut add = |x: f64, color: egui::Color32| {
+                let mut add = |x: f64, color: ItemColor| {
                     self.inner.add_marker(MarkerSpec {
                         x: Some(x),
                         y: None,
@@ -12917,14 +12926,14 @@ impl Plot1D {
                     })
                 };
                 let color = if icr {
-                    egui::Color32::BLACK
+                    ItemColor::UNSET
                 } else {
-                    egui::Color32::BLUE
+                    egui::Color32::BLUE.into()
                 };
                 let handles = CurvesRoiMarkers {
                     min: add(from, color),
                     max: add(to, color),
-                    middle: add(0.5 * (from + to), egui::Color32::YELLOW),
+                    middle: add(0.5 * (from + to), egui::Color32::YELLOW.into()),
                 };
                 self.curves_roi_markers.push(CurvesRoiMarkerSet {
                     handles,
@@ -17855,7 +17864,14 @@ fn draw_scatter_profile_overlay(
     let t = plot.t;
     if let Some(item) = item {
         let shapes = scatter_slice_area_shapes(item, kind, geometry, color);
-        crate::widget::chrome::draw_shapes_from(painter, plot.frame, t, &shapes, true);
+        crate::widget::chrome::draw_shapes_from(
+            painter,
+            plot.frame,
+            t,
+            &shapes,
+            true,
+            plot.foreground,
+        );
     }
     // Only the slice ROIs follow `_DefaultScatterProfileSliceRoiMixIn._updateArea`.
     let slice = matches!(
@@ -17903,6 +17919,7 @@ fn draw_scatter_profile_overlay(
 struct OverlayPlot<'a> {
     frame: egui::Rect,
     t: &'a Transform,
+    foreground: Color32,
 }
 
 impl<'a> OverlayPlot<'a> {
@@ -17910,6 +17927,7 @@ impl<'a> OverlayPlot<'a> {
         Self {
             frame: response.response.rect,
             t: &response.transform,
+            foreground: response.foreground,
         }
     }
 }
@@ -17936,7 +17954,11 @@ fn profile_line_width(cross: bool) -> f32 {
 /// a segment, or the outline of a rectangle.
 fn draw_profile_line(
     painter: &egui::Painter,
-    OverlayPlot { frame, t }: OverlayPlot<'_>,
+    OverlayPlot {
+        frame,
+        t,
+        foreground,
+    }: OverlayPlot<'_>,
     roi: &Roi,
     width: f32,
     color: egui::Color32,
@@ -17951,7 +17973,7 @@ fn draw_profile_line(
             .with_line_width(width)
             .with_line_style(line_style.clone())
             .with_overlay(true);
-        crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true);
+        crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true, foreground);
     };
     match *roi {
         // silx markers: the path runs from the widget's edge
@@ -18179,6 +18201,7 @@ fn draw_profile_roi_overlay(
         plot.t,
         &profile_area_shapes(roi, geom, line_width, style.color),
         true,
+        plot.foreground,
     );
     draw_profile_roi_marks(painter, plot, roi, &style);
     draw_profile_roi_name(painter, plot.t, roi, style.name, style.color);
@@ -22423,7 +22446,7 @@ impl StackView {
         let [r, g, b, a] = colormap.cursor_color;
         self.inner.set_interaction_mode(PlotInteractionMode::Zoom);
         self.inner
-            .set_zoom_color(Some(Color32::from_rgba_unmultiplied(r, g, b, a)));
+            .set_zoom_color(Some(Color32::from_rgba_unmultiplied(r, g, b, a).into()));
         self.apply_colormap(colormap);
     }
 
@@ -26662,7 +26685,16 @@ mod tests {
                 name: "",
                 line_style: line_style.clone(),
             };
-            draw_profile_roi_marks(painter, OverlayPlot { frame: t.area, t }, &roi, &style);
+            draw_profile_roi_marks(
+                painter,
+                OverlayPlot {
+                    frame: t.area,
+                    t,
+                    foreground: Color32::BLACK,
+                },
+                &roi,
+                &style,
+            );
         })
     }
 
@@ -26804,6 +26836,7 @@ mod tests {
                 OverlayPlot {
                     frame: t.area,
                     t: &inner,
+                    foreground: Color32::BLACK,
                 },
                 &Roi::HLine { y: 30.0 },
                 profile_line_width(false),
@@ -26905,7 +26938,7 @@ mod tests {
             (h[0].x.clone(), h[0].y.clone()),
             (vec![0.0, 2.0, 4.0, 6.0], vec![6.0; 4])
         );
-        assert!(h[0].fill && h[0].is_overlay && h[0].color == color);
+        assert!(h[0].fill && h[0].is_overlay && h[0].color == color.into());
         assert_eq!(h[0].line_style, LineStyle::Dashed);
         let v = shapes(
             ManagedKind::Roi(K::ScatterSliceV),
@@ -26998,7 +27031,11 @@ mod tests {
                 move |painter, t| {
                     draw_scatter_profile_overlay(
                         painter,
-                        OverlayPlot { frame: t.area, t },
+                        OverlayPlot {
+                            frame: t.area,
+                            t,
+                            foreground: Color32::BLACK,
+                        },
                         kind,
                         ManagedGeometry::Position(30.0),
                         egui::Color32::RED,
@@ -27161,7 +27198,7 @@ mod tests {
             assert_eq!(s.kind, ShapeKind::Polygon);
             assert!(s.fill && s.is_overlay);
             assert_eq!(s.line_style, LineStyle::Dashed);
-            assert_eq!(s.color, color);
+            assert_eq!(s.color, color.into());
         }
     }
 
@@ -27194,7 +27231,11 @@ mod tests {
                 painter.rect_filled(area, 0.0, egui::Color32::WHITE);
                 draw_profile_roi_overlay(
                     &painter,
-                    OverlayPlot { frame, t: &t },
+                    OverlayPlot {
+                        frame,
+                        t: &t,
+                        foreground: Color32::BLACK,
+                    },
                     &Roi::HRange { y: (33.5, 33.5) },
                     AREA_IMAGE,
                     1,
