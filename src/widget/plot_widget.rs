@@ -659,8 +659,15 @@ impl<'a> PlotView<'a> {
         });
         let bar_w = side_bar.as_ref().map_or(0.0, ColorBarWidget::column_width);
         let avail = ui.available_size();
-        let (rect, response) = ui.allocate_exact_size(
+        let (rect, space) = ui.allocate_exact_size(
             egui::vec2((avail.x - bar_w).max(0.0), avail.y),
+            Sense::hover(),
+        );
+        // The plot's state is keyed on its response id. The space's own id counts
+        // the widgets drawn before it, a position bar shown some frames among them.
+        let response = ui.interact(
+            space.rect,
+            egui::Id::unique(plot.id).with("plot"),
             Sense::click_and_drag(),
         );
         if let Some(bar) = &side_bar {

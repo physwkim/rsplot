@@ -220,3 +220,60 @@ fn plot1d_curve_style_button_cycles_the_defaults_without_an_active_curve() {
         (true, true)
     );
 }
+
+/// A host that shows the bar only some frames keeps the plot's hover and its
+/// drag: the plot is the same egui widget whether or not the bar was drawn.
+#[test]
+fn plot1d_keeps_its_hover_and_drag_as_the_position_bar_comes_and_goes() {
+    let rs = crate::gpu::render_state();
+    rsplot::install(&rs);
+    let mut plot = Plot1D::new(&rs, 0);
+    plot.add_curve(&[0.0, 1.0, 2.0], &[0.0, 1.0, 4.0], egui::Color32::RED);
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |plot: &mut Plot1D, bar: bool, events: Vec<egui::Event>| {
+        time += 0.05;
+        plot.set_position_visible(bar);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(500.0, 400.0),
+            )),
+            events,
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut seen = (false, false);
+        let mut out = ctx.run_ui(raw, |ui| {
+            let r = plot.show(ui).response;
+            seen = (r.hovered(), r.dragged());
+        });
+        out.textures_delta.clear();
+        seen
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    frame(&mut plot, true, vec![]);
+    frame(&mut plot, true, vec![]);
+    let at = plot.plot_bounds_in_pixels().expect("data area").center();
+    frame(&mut plot, true, vec![egui::Event::PointerMoved(at)]);
+    let bars = [false, true, false, true];
+    let hovered: Vec<bool> = bars
+        .iter()
+        .map(|&bar| frame(&mut plot, bar, vec![]).0)
+        .collect();
+    assert_eq!(hovered, [true; 4], "hovered");
+    frame(&mut plot, true, vec![button(at, true)]);
+    let dragged: Vec<bool> = (1..=4)
+        .zip(bars)
+        .map(|(i, bar)| {
+            let to = at + egui::vec2(10.0 * i as f32, 0.0);
+            frame(&mut plot, bar, vec![egui::Event::PointerMoved(to)]).1
+        })
+        .collect();
+    assert_eq!(dragged, [true; 4], "dragged");
+}
