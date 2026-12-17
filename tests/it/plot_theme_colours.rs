@@ -74,6 +74,34 @@ fn a_set_colour_keeps_the_plot_off_the_theme() {
 }
 
 #[test]
+fn a_colour_written_to_the_plot_model_keeps_the_plot_off_the_theme() {
+    let (rs, plot) = new_plot();
+    let mut h = harness(rs, egui::Visuals::dark(), &plot, egui::vec2(500.0, 300.0));
+    plot.borrow_mut()
+        .plot_mut()
+        .set_grid_color(Some(Color32::RED));
+    h.run();
+    h.ctx.set_visuals(egui::Visuals::light());
+    h.run();
+    let p = plot.borrow();
+    assert_eq!(p.grid_color(), Some(Color32::RED));
+    assert_eq!(p.background_color(), egui::Visuals::dark().panel_fill);
+}
+
+#[test]
+fn colours_set_on_the_backend_before_the_first_frame_stay() {
+    use rsplot::Backend;
+    let (rs, plot) = new_plot();
+    plot.borrow_mut()
+        .backend_mut()
+        .set_background_colors(Color32::from_gray(90), Color32::BLUE);
+    let _h = harness(rs, egui::Visuals::dark(), &plot, egui::vec2(500.0, 300.0));
+    let p = plot.borrow();
+    assert_eq!(p.background_color(), Color32::from_gray(90));
+    assert_eq!(p.data_background_color(), Color32::BLUE);
+}
+
+#[test]
 fn the_limits_row_covers_the_spacing_below_it() {
     let (rs, plot) = new_plot();
     plot.borrow_mut()

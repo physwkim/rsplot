@@ -4161,10 +4161,59 @@ type LimitsSnapshot = ((f64, f64, f64, f64), (f64, f64));
 /// Where a [`PlotWidget`]'s colours come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlotColors {
-    /// The host theme's ([`PlotWidget::follow_theme`]).
-    Theme,
-    /// The owner's, through a colour setter.
+    /// The host theme's ([`PlotWidget::follow_theme`]); the plot still holds
+    /// these, the colours the theme or the plot's construction last wrote.
+    Theme(ThemeColors),
+    /// The owner's: through a colour setter, or written to the plot model by
+    /// any other path (`plot_mut`, `backend_mut`).
     Owner,
+}
+
+/// The colours [`PlotWidget::follow_theme`] writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ThemeColors {
+    background: Color32,
+    data_background: Color32,
+    foreground: Color32,
+    grid: Option<Color32>,
+}
+
+impl ThemeColors {
+    fn of(plot: &Plot) -> Self {
+        Self {
+            background: plot.background,
+            data_background: plot.data_background,
+            foreground: plot.foreground,
+            grid: plot.grid_color,
+        }
+    }
+
+    /// Silx's white plot on a light theme; on a dark one a black data area in
+    /// the panel's grey, so the plot and its rows read as one with the window.
+    fn of_theme(visuals: &egui::Visuals) -> Self {
+        let (data_background, foreground, grid) = if visuals.dark_mode {
+            (
+                Color32::BLACK,
+                Color32::from_gray(200),
+                Color32::from_gray(60),
+            )
+        } else {
+            (Color32::WHITE, Color32::BLACK, Color32::from_gray(179))
+        };
+        Self {
+            background: crate::widget::palette::theme_background(visuals),
+            data_background,
+            foreground,
+            grid: Some(grid),
+        }
+    }
+
+    fn write(self, plot: &mut Plot) {
+        plot.background = self.background;
+        plot.data_background = self.data_background;
+        plot.foreground = self.foreground;
+        plot.grid_color = self.grid;
+    }
 }
 
 /// High-level plot widget matching silx `PlotWidget`'s role.
@@ -4356,6 +4405,7 @@ impl PlotWidget {
     /// Build from an existing backend.
     pub fn from_backend(backend: WgpuBackend) -> Self {
         let reported_limits = (backend.plot().limits, backend.plot().y2);
+        let colors = PlotColors::Theme(ThemeColors::of(backend.plot()));
         Self {
             backend,
             item_records: Vec::new(),
@@ -4369,7 +4419,7 @@ impl PlotWidget {
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
             data_background_override: None,
-            colors: PlotColors::Theme,
+            colors,
             previous_default_mode: PlotInteractionMode::Zoom,
             roi_limits: Default::default(),
             active: ActiveItems::default(),
@@ -10111,27 +10161,21 @@ impl PlotWidget {
         self.background_color()
     }
 
-    /// Take the host theme's colours while the owner has set none: silx's
-    /// white plot on a light theme; on a dark one a black data area in the
-    /// panel's grey, so the plot and its rows read as one with the window.
+    /// Take the host theme's colours ([`ThemeColors::of_theme`]) while the
+    /// owner has set none. A colour that is no longer the one last written
+    /// was set by the owner, whatever path it took.
     fn follow_theme(&mut self, visuals: &egui::Visuals) {
-        if self.colors == PlotColors::Owner {
+        let PlotColors::Theme(written) = self.colors else {
             return;
-        }
-        let (data, foreground, grid) = if visuals.dark_mode {
-            (
-                Color32::BLACK,
-                Color32::from_gray(200),
-                Color32::from_gray(60),
-            )
-        } else {
-            (Color32::WHITE, Color32::BLACK, Color32::from_gray(179))
         };
         let plot = self.backend.plot_mut();
-        plot.background = crate::widget::palette::theme_background(visuals);
-        plot.data_background = data;
-        plot.foreground = foreground;
-        plot.grid_color = Some(grid);
+        if ThemeColors::of(plot) != written {
+            self.colors = PlotColors::Owner;
+            return;
+        }
+        let theme = ThemeColors::of_theme(visuals);
+        theme.write(plot);
+        self.colors = PlotColors::Theme(theme);
     }
 
     pub fn data_background_color(&self) -> Color32 {
