@@ -22903,14 +22903,11 @@ mod tests {
 
     /// silx's CompareImages window has three toolbars (interactive mode,
     /// image, compare): a leading handle and one between each pair, the image
-    /// and compare toolbars one handle apart, not two. A handle is two columns
-    /// of six dots, 3px apart; the positions and the dots' grey are read off
-    /// silx's 700px-wide capture, from the toolbar's top left corner.
+    /// and compare toolbars one handle apart, not two. rsplot keeps the
+    /// handles' cells and draws no dots in them, so nothing outside the
+    /// buttons is darker than its row.
     #[test]
-    fn compare_images_toolbar_draws_the_grips_silx_draws() {
-        const COLUMNS: [u32; 6] = [5, 8, 87, 90, 268, 271];
-        const ROWS: [u32; 6] = [11, 14, 17, 20, 23, 26];
-        const GREY: [i32; 6] = [190, 190, 190, 189, 189, 189];
+    fn compare_images_toolbar_draws_no_grip_dots() {
         let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut cmp = super::CompareImages::new(&rs, 0);
@@ -22957,17 +22954,7 @@ mod tests {
                     .then_some((x, y))
             }));
         }
-        let silx: Vec<_> = ROWS.iter().flat_map(|&y| COLUMNS.map(|x| (x, y))).collect();
-        assert_eq!(dots, silx);
-        for (x, y) in dots {
-            let grey = GREY[ROWS.iter().position(|&r| r == y).unwrap()];
-            assert!((luma(x, y) - grey).abs() <= 3, "({x}, {y}) {}", luma(x, y));
-            // The light L right of and below each dot.
-            let ground = luma(x - 1, y);
-            for (dx, dy) in [(1, 0), (0, 1), (1, 1)] {
-                assert!(luma(x + dx, y + dy) > ground, "({x}, {y}) +({dx}, {dy})");
-            }
-        }
+        assert_eq!(dots, Vec::<(u32, u32)>::new());
     }
 
     /// silx `_setActiveItem` highlights whichever curve becomes active, also
