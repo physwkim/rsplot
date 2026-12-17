@@ -30,6 +30,7 @@ pub mod legend_selector;
 pub(crate) mod legend_symbol;
 pub mod limits_widget;
 pub mod mask_tools;
+pub(crate) mod memo;
 pub mod palette;
 pub(crate) mod plot_font;
 pub use plot_font::BOLD_FAMILY_NAME;

@@ -35,6 +35,8 @@ mod svg_paint;
 
 use std::sync::Arc;
 
+use crate::widget::memo::{Memo, memo};
+
 use egui::{Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
 macro_rules! icon_table {
@@ -586,17 +588,19 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
 
 /// `PE_PanelButtonCommand` of Fusion over the panel colour, pixel for pixel.
 fn paint_fusion_button(ui: &Ui, rect: Rect, state: fusion_paint::ButtonState) {
+    type Key = ([u8; 3], usize, usize, fusion_paint::ButtonState);
+    static CACHE: fusion_paint::GridMeshes<Key> = Memo::new();
     let window = ui.visuals().panel_fill;
-    let pixels = fusion_paint::button_pixels(
-        [window.r(), window.g(), window.b()],
+    let window = [window.r(), window.g(), window.b()];
+    let (w, h) = (
         rect.width().round() as usize,
         rect.height().round() as usize,
-        state,
     );
     ui.painter().add(fusion_paint::pixel_grid_shape(
+        &CACHE,
+        (window, w, h, state),
         rect.min,
-        rect.width().round() as usize,
-        &pixels,
+        || (w, fusion_paint::button_pixels(window, w, h, state)),
     ));
 }
 
@@ -910,37 +914,58 @@ fn paint_menu_indicator(ui: &Ui, response: &egui::Response, enabled: bool) {
 /// Painted as the pixels' coverage, which egui's feathering would smear.
 pub(crate) fn qt_fusion_draw_arrow(painter: &egui::Painter, rect: Rect, up: bool, color: Color32) {
     let ppp = painter.ctx().pixels_per_point();
-    let rect_size = rect.size().round();
-    let size = rect_size.min_elem().min(8.0);
-    let height = (8.0 * size / 14.0).floor();
-    // The arrow in device pixels.
+    // The device pixel the arrow's pixels count from.
     let origin = (rect.min.to_vec2() * ppp).round();
-    let min = (origin + (rect_size - vec2(size, height)) / 2.0 * ppp).to_pos2();
-    let (size, height) = (size * ppp, height * ppp);
     let mut mesh = egui::Mesh::default();
-    const LINES: u16 = 16;
-    for y in min.y.floor() as i32..(min.y + height).ceil() as i32 {
-        for x in min.x.floor() as i32..(min.x + size).ceil() as i32 {
-            // Exact across each of `LINES` slices of the pixel's height.
-            let covered: f32 = (0..LINES)
-                .map(|i| {
-                    let depth = y as f32 + (f32::from(i) + 0.5) / f32::from(LINES) - min.y;
-                    if !(0.0..height).contains(&depth) {
-                        return 0.0;
-                    }
-                    let from_base = if up { height - depth } else { depth };
-                    let half = size / 2.0 * (1.0 - from_base / height);
-                    let mid = min.x + size / 2.0;
-                    ((x as f32 + 1.0).min(mid + half) - (x as f32).max(mid - half)).max(0.0)
-                })
-                .sum();
-            mesh.add_colored_rect(
-                Rect::from_min_size(egui::pos2(x as f32, y as f32) / ppp, vec2(1.0, 1.0) / ppp),
-                color.gamma_multiply(covered / f32::from(LINES)),
-            );
-        }
+    for &(x, y, covered) in arrow_coverage(rect.size().round(), up, ppp).iter() {
+        let at = egui::pos2(origin.x + x as f32, origin.y + y as f32);
+        mesh.add_colored_rect(
+            Rect::from_min_size(at / ppp, vec2(1.0, 1.0) / ppp),
+            color.gamma_multiply(covered),
+        );
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The coverage, 0 to 1, of every device pixel of [`qt_fusion_draw_arrow`]'s
+/// arrow in a `rect_size` rect, as `(x, y, coverage)` from the pixel the rect
+/// starts on; kept, as every menu button draws one every frame.
+fn arrow_coverage(rect_size: egui::Vec2, up: bool, ppp: f32) -> Arc<Vec<(i32, i32, f32)>> {
+    type Coverage = Arc<Vec<(i32, i32, f32)>>;
+    static CACHE: Memo<(u32, u32, bool, u32), Coverage> = Memo::new();
+    let key = (
+        rect_size.x.to_bits(),
+        rect_size.y.to_bits(),
+        up,
+        ppp.to_bits(),
+    );
+    memo(&CACHE, key, || {
+        let size = rect_size.min_elem().min(8.0);
+        let height = (8.0 * size / 14.0).floor();
+        let min = ((rect_size - vec2(size, height)) / 2.0 * ppp).to_pos2();
+        let (size, height) = (size * ppp, height * ppp);
+        const LINES: u16 = 16;
+        let mut pixels = Vec::new();
+        for y in min.y.floor() as i32..(min.y + height).ceil() as i32 {
+            for x in min.x.floor() as i32..(min.x + size).ceil() as i32 {
+                // Exact across each of `LINES` slices of the pixel's height.
+                let covered: f32 = (0..LINES)
+                    .map(|i| {
+                        let depth = y as f32 + (f32::from(i) + 0.5) / f32::from(LINES) - min.y;
+                        if !(0.0..height).contains(&depth) {
+                            return 0.0;
+                        }
+                        let from_base = if up { height - depth } else { depth };
+                        let half = size / 2.0 * (1.0 - from_base / height);
+                        let mid = min.x + size / 2.0;
+                        ((x as f32 + 1.0).min(mid + half) - (x as f32).max(mid - half)).max(0.0)
+                    })
+                    .sum();
+                pixels.push((x, y, covered / f32::from(LINES)));
+            }
+        }
+        Arc::new(pixels)
+    })
 }
 
 /// `QWidget`'s tool tip: an empty one shows nothing
@@ -1542,8 +1567,15 @@ pub(crate) fn header_view_shapes(
         .filter(|x| x.floor() >= origin.x)
         .map(|x| (x.floor() - origin.x) as usize)
         .collect();
-    let pixels = fusion_paint::header_grid([bg.r(), bg.g(), bg.b()], width, height, &columns);
-    vec![fusion_paint::pixel_grid_shape(origin, width, &pixels)]
+    static CACHE: fusion_paint::GridMeshes<([u8; 3], usize, usize, Vec<usize>)> = Memo::new();
+    let bg = [bg.r(), bg.g(), bg.b()];
+    let key = (bg, width, height, columns);
+    vec![fusion_paint::pixel_grid_shape(
+        &CACHE,
+        key.clone(),
+        origin,
+        || (width, fusion_paint::header_grid(bg, width, height, &key.3)),
+    )]
 }
 
 /// A section of Fusion's vertical `QHeaderView` (a row number): the gradient
@@ -1551,8 +1583,14 @@ pub(crate) fn header_view_shapes(
 pub(crate) fn row_header_shapes(bg: Color32, section: Rect) -> Vec<egui::Shape> {
     let width = section.width().round().max(1.0) as usize;
     let height = section.height().round().max(1.0) as usize;
-    let pixels = fusion_paint::row_header_grid([bg.r(), bg.g(), bg.b()], width, height);
-    vec![fusion_paint::pixel_grid_shape(section.min, width, &pixels)]
+    static CACHE: fusion_paint::GridMeshes<([u8; 3], usize, usize)> = Memo::new();
+    let bg = [bg.r(), bg.g(), bg.b()];
+    vec![fusion_paint::pixel_grid_shape(
+        &CACHE,
+        (bg, width, height),
+        section.min,
+        || (width, fusion_paint::row_header_grid(bg, width, height)),
+    )]
 }
 
 /// Thickness of a Fusion scroll bar and of its end buttons.
@@ -1914,23 +1952,31 @@ fn scroll_bar(
         });
     let rgb = |c: Color32| [c.r(), c.g(), c.b()];
     let window = rgb(ui.visuals().panel_fill);
-    let (width, pixels) = fusion_paint::scroll_bar_pixels(
-        fusion_paint::ScrollBarPalette {
-            window,
-            button: window,
-            base: rgb(ui.visuals().extreme_bg_color),
-            window_text: rgb(ui.visuals().text_color()),
-        },
-        fusion_paint::ScrollBarOption {
-            horizontal,
-            length: length.round() as usize,
-            slider: (handle_at as i64, handle_len as i64, slider_state),
-            buttons,
-        },
-        rgb(backdrop),
+    let palette = fusion_paint::ScrollBarPalette {
+        window,
+        button: window,
+        base: rgb(ui.visuals().extreme_bg_color),
+        window_text: rgb(ui.visuals().text_color()),
+    };
+    let option = fusion_paint::ScrollBarOption {
+        horizontal,
+        length: length.round() as usize,
+        slider: (handle_at as i64, handle_len as i64, slider_state),
+        buttons,
+    };
+    type Key = (
+        fusion_paint::ScrollBarPalette,
+        fusion_paint::ScrollBarOption,
+        [u8; 3],
     );
-    ui.painter()
-        .add(fusion_paint::pixel_grid_shape(bar.min, width, &pixels));
+    static CACHE: fusion_paint::GridMeshes<Key> = Memo::new();
+    let backdrop = rgb(backdrop);
+    ui.painter().add(fusion_paint::pixel_grid_shape(
+        &CACHE,
+        (palette, option, backdrop),
+        bar.min,
+        || fusion_paint::scroll_bar_pixels(palette, option, backdrop),
+    ));
     offset.clamp(0.0, max.max(0.0))
 }
 
