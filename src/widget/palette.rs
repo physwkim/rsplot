@@ -38,15 +38,42 @@ pub fn fusion_visuals() -> Visuals {
     v
 }
 
-/// Run `add` on the palette the plot's own rows are drawn in (toolbars, the
-/// readout bar, control and status rows, docked panels): the Fusion light
-/// palette the plot's white background belongs to, whatever the host's
-/// theme. Windows opened from `add` keep the host's.
-pub(crate) fn with_plot_palette<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let plot = if ui.is_enabled() {
-        fusion_visuals()
+/// egui's dark colours with the non-colour settings of [`fusion_visuals`]:
+/// the palette of a plot whose background is dark.
+pub fn fusion_dark_visuals() -> Visuals {
+    let mut v = Visuals::dark();
+    v.text_options.font_hinting = false;
+    v.resize_corner_size = 0.0;
+    v
+}
+
+/// The palette a plot's own rows are drawn in, chosen by the plot's
+/// background: [`fusion_visuals`] on a light one, [`fusion_dark_visuals`] on
+/// a dark one (luma below half, ITU-R BT.601 weights).
+pub fn plot_visuals(background: Color32) -> Visuals {
+    let [r, g, b, _] = background.to_array();
+    let luma = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
+    if luma < 128 * 1000 {
+        fusion_dark_visuals()
     } else {
-        fusion_disabled_visuals(&fusion_visuals())
+        fusion_visuals()
+    }
+}
+
+/// Run `add` on the palette the plot's own rows are drawn in (toolbars, the
+/// readout bar, control and status rows, docked panels): [`plot_visuals`] of
+/// the plot's `background`, whatever the host's theme. Windows opened from
+/// `add` keep the host's.
+pub(crate) fn with_plot_palette<R>(
+    ui: &mut egui::Ui,
+    background: Color32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let base = plot_visuals(background);
+    let plot = if ui.is_enabled() {
+        base
+    } else {
+        fusion_disabled_visuals(&base)
     };
     let host = std::mem::replace(ui.visuals_mut(), plot);
     let out = add(ui);
@@ -299,5 +326,13 @@ mod tests {
             QtPalette::of(&fusion_disabled_visuals(&v)).highlight,
             Color32::from_gray(145)
         );
+    }
+
+    /// A plot's rows take the palette of its background: dark on a dark one.
+    #[test]
+    fn a_plot_palette_follows_its_background() {
+        assert_eq!(plot_visuals(Color32::WHITE), fusion_visuals());
+        assert_eq!(plot_visuals(Color32::from_gray(27)), fusion_dark_visuals());
+        assert!(fusion_dark_visuals().dark_mode);
     }
 }

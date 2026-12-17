@@ -1982,9 +1982,10 @@ fn run_toolbar_row<R>(
 /// click in either place is reported. The layout is measured one frame late.
 pub(crate) fn toolbar_row<R: Default + PartialEq>(
     ui: &mut egui::Ui,
+    background: egui::Color32,
     mut add: impl FnMut(&mut egui::Ui) -> R,
 ) -> R {
-    crate::widget::palette::with_plot_palette(ui, |ui| {
+    crate::widget::palette::with_plot_palette(ui, background, |ui| {
         let add: &mut dyn FnMut(&mut egui::Ui) -> R = &mut add;
         // Several rows can share a `Ui` (a profile window has two): the next
         // auto id keeps each one's measurement apart.
@@ -8768,7 +8769,8 @@ impl PlotWidget {
     /// so min ≤ max (silx `_xFloatEditChanged` swaps when `max < min`). The Y
     /// fields edit the primary (left) axis.
     pub fn show_limits_toolbar(&mut self, ui: &mut egui::Ui) {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self.background_color();
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             let current = self.backend.plot().limits;
             // Edits are held here until the field is released or loses focus
             // (silx `editingFinished`), so a drag does not move the plot per step.
@@ -8778,25 +8780,43 @@ impl PlotWidget {
             let mut edited = false;
             let mut finished = false;
             let mut active = false;
-            ui.horizontal(|ui| {
-                crate::widget::palette::qwidget_defaults(ui);
-                ui.label("Limits:");
-                for (label, a, b) in [("X:", &mut xmin, &mut xmax), ("Y:", &mut ymin, &mut ymax)] {
-                    ui.label(label);
-                    for (i, v) in [a, b].into_iter().enumerate() {
-                        let r = qt_line_edit(
-                            ui,
-                            ("limits_toolbar_field", label, i),
-                            v,
-                            |v| crate::widget::profile_window::format_g(*v),
-                            |t| t.parse::<f64>().ok().filter(|v| v.is_finite()),
-                        );
-                        edited |= r.changed();
-                        finished |= r.lost_focus();
-                        active |= r.has_focus();
+            // The row's ground is its palette's, not the host panel under it;
+            // like the toolbar area it also covers the spacing below it.
+            let fill = ui.visuals().panel_fill;
+            let gap = ui.spacing().item_spacing.y;
+            let row = egui::Frame::NONE.fill(fill).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
+                    ui.label("Limits:");
+                    for (label, a, b) in
+                        [("X:", &mut xmin, &mut xmax), ("Y:", &mut ymin, &mut ymax)]
+                    {
+                        ui.label(label);
+                        for (i, v) in [a, b].into_iter().enumerate() {
+                            let r = qt_line_edit(
+                                ui,
+                                ("limits_toolbar_field", label, i),
+                                v,
+                                |v| crate::widget::profile_window::format_g(*v),
+                                |t| t.parse::<f64>().ok().filter(|v| v.is_finite()),
+                            );
+                            edited |= r.changed();
+                            finished |= r.lost_focus();
+                            active |= r.has_focus();
+                        }
                     }
-                }
+                });
             });
+            let rect = row.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    rect.left_bottom(),
+                    rect.right_bottom() + egui::vec2(0.0, gap),
+                ),
+                0.0,
+                fill,
+            );
             if finished && (edited || pending.is_some()) {
                 let (x0, x1) = ordered_limits(xmin, xmax);
                 let (y0, y1) = ordered_limits(ymin, ymax);
@@ -8983,7 +9003,8 @@ impl PlotWidget {
                 egui::Sense::click(),
             )
         });
-        let result = toolbar_row(ui, |ui| {
+        let row_background = self.background_color();
+        let result = toolbar_row(ui, row_background, |ui| {
             let result = body(self, ui, &mut out);
             if kind.has_options_button() {
                 icons::toolbar_separator(ui);
@@ -12358,12 +12379,14 @@ impl PositionBar {
         &self,
         ui: &mut egui::Ui,
         plot_id: PlotId,
+        background: egui::Color32,
         shown: Option<[f64; 2]>,
         snapped: bool,
         extra: &[(&str, String)],
     ) {
         self.info.show_bar(
             ui,
+            background,
             egui::Id::unique(plot_id).with("position_bar"),
             shown,
             snapped,
@@ -12530,9 +12553,10 @@ impl Plot1D {
     /// `_positionWidget`).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         if self.position.visible {
+            let background = self.inner.background_color();
             let (shown, snapped) = self.position.displayed(&self.inner);
             self.position
-                .show(ui, self.inner.plot().id, shown, snapped, &[]);
+                .show(ui, self.inner.plot().id, background, shown, snapped, &[]);
         }
         let response = self.inner.show(ui);
         self.position.track(&response);
@@ -13652,7 +13676,11 @@ impl HistogramWidget {
     /// rows with a 4 px margin (they show even with no histogram). Returns
     /// whether a control changed, so the caller re-reads the item.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self
+            .plot
+            .as_ref()
+            .map_or(egui::Color32::WHITE, |plot| plot.background_color());
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             let mut changed = false;
             let row = |height: f32| {
                 let fill = ui.visuals().panel_fill;
@@ -14936,10 +14964,11 @@ impl Plot2D {
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         self.show_mask_dock(ui);
         if self.position.visible {
+            let background = self.inner.background_color();
             let (shown, snapped) = self.position.displayed(&self.inner);
             let extra = self.position_extra(shown);
             self.position
-                .show(ui, self.inner.plot().id, shown, snapped, &extra);
+                .show(ui, self.inner.plot().id, background, shown, snapped, &extra);
         }
         let response = self.show_plot(ui);
         self.position.track(&response);
@@ -16772,7 +16801,8 @@ impl CompareImages {
     /// effect ([`Self::transformation`], `AUTO` only), with the per-component
     /// breakdown on hover.
     fn status_bar(&self, ui: &mut egui::Ui) {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self.inner.background_color();
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields.
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -20830,7 +20860,8 @@ impl ScatterView {
             })
         });
         let id = egui::Id::unique(self.inner.plot().id).with("position_bar");
-        scatter_position_info(pick).show_bar(ui, id, self.cursor, true, &[]);
+        let background = self.inner.background_color();
+        scatter_position_info(pick).show_bar(ui, background, id, self.cursor, true, &[]);
     }
 
     /// Mask (or unmask) the scatter points inside the data-space rectangle with
@@ -21012,7 +21043,8 @@ impl ScatterView {
         let pixel_histogram = &mut self.pixel_histogram;
         self.inner.tool_checked.colormap = self.colormap_dialog.open;
         let plot: &mut PlotWidget = &mut self.inner;
-        toolbar_row(ui, |ui| {
+        let background = plot.background_color();
+        toolbar_row(ui, background, |ui| {
             icons::toolbar_leading_grip(ui);
             InteractiveModeToolBar::new().draw(ui, plot, &mut out);
             icons::toolbar_separator(ui);
@@ -22448,7 +22480,8 @@ impl StackView {
     /// silx `PlaneSelectionWidget`: "Axes selection:" and the plane combo, whose
     /// entries name the two displayed dimensions (`Dim1-Dim2` browses Dim0).
     fn plane_selection_ui(&mut self, ui: &mut egui::Ui) {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self.inner.background_color();
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             let first = self.first_stack_dimension;
             let name = |p: StackPerspective| {
                 let (y, x) = p.display_axes();
@@ -22505,7 +22538,8 @@ impl StackView {
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self.inner.background_color();
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             if !self.options_visible {
                 return;
             }
@@ -22770,7 +22804,7 @@ mod tests {
             .build_ui(move |ui| {
                 let all = ui.max_rect();
                 ui.painter().rect_filled(all, 0.0, egui::Color32::WHITE);
-                bar.show(ui, 1, None, true, &[]);
+                bar.show(ui, 1, egui::Color32::WHITE, None, true, &[]);
                 let top = ui.available_rect_before_wrap().max.y;
                 let strip = egui::Rect::from_min_max(egui::pos2(all.min.x, top), all.max);
                 let font = egui::TextStyle::Body.resolve(ui.style());
@@ -23091,7 +23125,7 @@ mod tests {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.spacing_mut().window_margin = egui::Margin::ZERO;
             let top = ui.next_widget_position().y;
-            toolbar_row(ui, |ui| {
+            toolbar_row(ui, egui::Color32::WHITE, |ui| {
                 icons::icon_button(ui, "remove", false, true, "t");
             });
             height = ui.next_widget_position().y - top;
@@ -23192,7 +23226,7 @@ mod tests {
     fn toolbar_buttons_sit_4px_into_the_area() {
         let top = std::cell::Cell::new(f32::NAN);
         let _ = icons::textured_meshes(|ui| {
-            toolbar_row(ui, |ui| {
+            toolbar_row(ui, egui::Color32::WHITE, |ui| {
                 top.set(
                     icons::icon_button(ui, "remove", false, true, "t")
                         .rect
@@ -23208,7 +23242,7 @@ mod tests {
     fn toolbar_button_pitch_is_one_px_past_the_button() {
         let xs = std::cell::RefCell::new(Vec::new());
         let _ = icons::textured_meshes(|ui| {
-            toolbar_row(ui, |ui| {
+            toolbar_row(ui, egui::Color32::WHITE, |ui| {
                 for _ in 0..3 {
                     xs.borrow_mut().push(
                         icons::icon_button(ui, "remove", false, true, "t")

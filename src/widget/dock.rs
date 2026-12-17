@@ -123,7 +123,7 @@ pub fn dock_widget_with_features(
     features: DockFeatures,
     add_contents: impl FnOnce(&mut Ui),
 ) -> DockResponse {
-    crate::widget::palette::with_plot_palette(ui, |ui| {
+    crate::widget::palette::with_plot_palette(ui, egui::Color32::WHITE, |ui| {
         crate::widget::qt_font_metrics::whole_ppem(ui, |ui| {
             let side = side.unwrap_or_else(|| {
                 let key = id.with("dock_side");

@@ -821,7 +821,7 @@ fn navigation_toolbar_ui(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    crate::widget::palette::with_plot_palette(ui, |ui| {
+    crate::widget::palette::with_plot_palette(ui, egui::Color32::WHITE, |ui| {
         ui.horizontal(|ui| navigation_controls(ui, current, len, play))
             .inner
     })
@@ -862,7 +862,7 @@ fn browser_row(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    crate::widget::palette::with_plot_palette(ui, |ui| {
+    crate::widget::palette::with_plot_palette(ui, egui::Color32::WHITE, |ui| {
         let mut action = None;
         let caller_spacing =
             std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);

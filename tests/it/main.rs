@@ -134,6 +134,7 @@ mod plot_roi_manager_hint;
 mod plot_single_colours;
 mod plot_snapshot_size;
 mod plot_text_placement;
+mod plot_theme_colours;
 mod plot_tools;
 mod point_marker_size_render;
 mod position_bar_silx;
