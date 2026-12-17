@@ -197,7 +197,7 @@ fn units_advance(face: Face, c: char) -> Option<f64> {
 
 /// How silx rasterised a text: tick labels are mathtext (`$\mathdefault{..}$`,
 /// glyph extents unhinted), titles and axis labels plain text (hinted extents).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Raster {
     Math,
     Plain,
@@ -220,6 +220,13 @@ pub(crate) struct TextRows {
 /// mathtext takes the unhinted glyph extents with `h`, `d` rounded up. FreeType
 /// hints at `pt * int(dpi) / 72` ppem: it takes `dpi` as an integer.
 pub(crate) fn text_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> TextRows {
+    use crate::widget::memo::{Memo, memo};
+    static CACHE: Memo<(Raster, String, u32, u32), TextRows> = Memo::new();
+    let key = (raster, text.to_owned(), em.to_bits(), dpi.to_bits());
+    memo(&CACHE, key, || text_rows_uncached(raster, text, em, dpi))
+}
+
+fn text_rows_uncached(raster: Raster, text: &str, em: f32, dpi: f32) -> TextRows {
     let fs = em * dpi.floor() / dpi;
     let plain = || {
         use hinted_extent::{DESCENT, FIRST_PPEM, TOP};
@@ -312,6 +319,13 @@ pub(crate) struct TextColumns {
 /// FreeType's 26.6 scale; the last column is the last one the hinted outline
 /// of the last glyph gives coverage (see [`ink_edge::last_column`]).
 pub(crate) fn text_columns(raster: Raster, text: &str, em: f32, dpi: f32) -> Option<TextColumns> {
+    use crate::widget::memo::{Memo, memo};
+    static CACHE: Memo<(Raster, String, u32, u32), Option<TextColumns>> = Memo::new();
+    let key = (raster, text.to_owned(), em.to_bits(), dpi.to_bits());
+    memo(&CACHE, key, || text_columns_uncached(raster, text, em, dpi))
+}
+
+fn text_columns_uncached(raster: Raster, text: &str, em: f32, dpi: f32) -> Option<TextColumns> {
     use skrifa::MetadataProvider;
     let font = skrifa::FontRef::new(DEJAVU_SANS).ok()?;
     let metrics = font.glyph_metrics(

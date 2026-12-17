@@ -121,6 +121,40 @@ fn rgba_from_components(c: &[f64]) -> Result<[f64; 4], ColorError> {
     }
 }
 
+/// Is `color` dark: its luma below half.
+pub(crate) fn is_dark(color: Color32) -> bool {
+    let [r, g, b, _] = color.to_array();
+    299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) < 128 * 1000
+}
+
+/// The colour of an overlay item (a marker, shape or line, the crosshair, the
+/// box-zoom band, a draw-mode outline): one its owner chose, or unset. Unset
+/// draws in the plot's [data foreground](crate::core::plot::Plot::data_foreground).
+/// [`Self::resolve`] is the one way to the colour drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ItemColor(Option<Color32>);
+
+impl ItemColor {
+    /// No colour chosen: the plot's data foreground.
+    pub const UNSET: Self = Self(None);
+
+    /// The colour the owner chose, `None` while unset.
+    pub const fn chosen(self) -> Option<Color32> {
+        self.0
+    }
+
+    /// The colour drawn on a plot whose data foreground is `data_foreground`.
+    pub fn resolve(self, data_foreground: Color32) -> Color32 {
+        self.0.unwrap_or(data_foreground)
+    }
+}
+
+impl From<Color32> for ItemColor {
+    fn from(color: Color32) -> Self {
+        Self(Some(color))
+    }
+}
+
 /// silx `colors.greyed`: the grey `0.21·r + 0.72·g + 0.07·b` with the alpha kept.
 pub fn greyed(color: [f64; 4]) -> [f64; 4] {
     let g = 0.21 * color[0] + 0.72 * color[1] + 0.07 * color[2];

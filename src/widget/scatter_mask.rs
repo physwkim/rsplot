@@ -17,7 +17,7 @@ use egui::Color32;
 use crate::core::colormap::Colormap;
 use crate::core::scatter_viz::min_max_with_inf;
 
-use crate::widget::interaction::{DrawEvent, DrawParams, FillMode, SelectionStyle};
+use crate::widget::interaction::{DrawEvent, DrawParams, FillMode};
 use crate::widget::mask_tools::{
     MaskAction, MaskColors, MaskEvent, MaskHistory, MaskMessage, MaskPanel, MaskTool,
     MultipleMasks, ShapeDraw, Threshold, ThresholdMode, ThresholdState, column_push_button,
@@ -759,13 +759,14 @@ impl ScatterMaskWidget {
                             egui::Id::unique("scatter-mask-shape-preview"),
                         ))
                         .with_clip_rect(plot_response.transform.area);
-                    let style = SelectionStyle::new(FillMode::Hatch, self.current_mask_color());
+                    let color = self.current_mask_color();
                     paint_draw_preview(
                         &painter,
                         plot_response.response.rect,
                         &plot_response.transform,
                         draw.state(),
-                        style,
+                        FillMode::Hatch,
+                        color,
                     );
                 }
             }

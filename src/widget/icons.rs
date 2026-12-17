@@ -35,6 +35,8 @@ mod svg_paint;
 
 use std::sync::Arc;
 
+use crate::widget::memo::{Memo, memo};
+
 use egui::{Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
 macro_rules! icon_table {
@@ -547,7 +549,7 @@ pub(crate) fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Text colour of a Fusion widget: the disabled palette's 190 when `enabled`
+/// Text colour of a Fusion widget: the disabled palette's when `enabled`
 /// is false, whether or not `ui` itself is a [`FusionEnabled`] disabled one.
 pub(crate) fn fusion_text_color(ui: &Ui, enabled: bool) -> Color32 {
     if enabled {
@@ -586,17 +588,19 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
 
 /// `PE_PanelButtonCommand` of Fusion over the panel colour, pixel for pixel.
 fn paint_fusion_button(ui: &Ui, rect: Rect, state: fusion_paint::ButtonState) {
+    type Key = ([u8; 3], usize, usize, fusion_paint::ButtonState);
+    static CACHE: fusion_paint::GridMeshes<Key> = Memo::new();
     let window = ui.visuals().panel_fill;
-    let pixels = fusion_paint::button_pixels(
-        [window.r(), window.g(), window.b()],
+    let window = [window.r(), window.g(), window.b()];
+    let (w, h) = (
         rect.width().round() as usize,
         rect.height().round() as usize,
-        state,
     );
     ui.painter().add(fusion_paint::pixel_grid_shape(
+        &CACHE,
+        (window, w, h, state),
         rect.min,
-        rect.width().round() as usize,
-        &pixels,
+        || (w, fusion_paint::button_pixels(window, w, h, state)),
     ));
 }
 
@@ -910,37 +914,58 @@ fn paint_menu_indicator(ui: &Ui, response: &egui::Response, enabled: bool) {
 /// Painted as the pixels' coverage, which egui's feathering would smear.
 pub(crate) fn qt_fusion_draw_arrow(painter: &egui::Painter, rect: Rect, up: bool, color: Color32) {
     let ppp = painter.ctx().pixels_per_point();
-    let rect_size = rect.size().round();
-    let size = rect_size.min_elem().min(8.0);
-    let height = (8.0 * size / 14.0).floor();
-    // The arrow in device pixels.
+    // The device pixel the arrow's pixels count from.
     let origin = (rect.min.to_vec2() * ppp).round();
-    let min = (origin + (rect_size - vec2(size, height)) / 2.0 * ppp).to_pos2();
-    let (size, height) = (size * ppp, height * ppp);
     let mut mesh = egui::Mesh::default();
-    const LINES: u16 = 16;
-    for y in min.y.floor() as i32..(min.y + height).ceil() as i32 {
-        for x in min.x.floor() as i32..(min.x + size).ceil() as i32 {
-            // Exact across each of `LINES` slices of the pixel's height.
-            let covered: f32 = (0..LINES)
-                .map(|i| {
-                    let depth = y as f32 + (f32::from(i) + 0.5) / f32::from(LINES) - min.y;
-                    if !(0.0..height).contains(&depth) {
-                        return 0.0;
-                    }
-                    let from_base = if up { height - depth } else { depth };
-                    let half = size / 2.0 * (1.0 - from_base / height);
-                    let mid = min.x + size / 2.0;
-                    ((x as f32 + 1.0).min(mid + half) - (x as f32).max(mid - half)).max(0.0)
-                })
-                .sum();
-            mesh.add_colored_rect(
-                Rect::from_min_size(egui::pos2(x as f32, y as f32) / ppp, vec2(1.0, 1.0) / ppp),
-                color.gamma_multiply(covered / f32::from(LINES)),
-            );
-        }
+    for &(x, y, covered) in arrow_coverage(rect.size().round(), up, ppp).iter() {
+        let at = egui::pos2(origin.x + x as f32, origin.y + y as f32);
+        mesh.add_colored_rect(
+            Rect::from_min_size(at / ppp, vec2(1.0, 1.0) / ppp),
+            color.gamma_multiply(covered),
+        );
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The coverage, 0 to 1, of every device pixel of [`qt_fusion_draw_arrow`]'s
+/// arrow in a `rect_size` rect, as `(x, y, coverage)` from the pixel the rect
+/// starts on; kept, as every menu button draws one every frame.
+fn arrow_coverage(rect_size: egui::Vec2, up: bool, ppp: f32) -> Arc<Vec<(i32, i32, f32)>> {
+    type Coverage = Arc<Vec<(i32, i32, f32)>>;
+    static CACHE: Memo<(u32, u32, bool, u32), Coverage> = Memo::new();
+    let key = (
+        rect_size.x.to_bits(),
+        rect_size.y.to_bits(),
+        up,
+        ppp.to_bits(),
+    );
+    memo(&CACHE, key, || {
+        let size = rect_size.min_elem().min(8.0);
+        let height = (8.0 * size / 14.0).floor();
+        let min = ((rect_size - vec2(size, height)) / 2.0 * ppp).to_pos2();
+        let (size, height) = (size * ppp, height * ppp);
+        const LINES: u16 = 16;
+        let mut pixels = Vec::new();
+        for y in min.y.floor() as i32..(min.y + height).ceil() as i32 {
+            for x in min.x.floor() as i32..(min.x + size).ceil() as i32 {
+                // Exact across each of `LINES` slices of the pixel's height.
+                let covered: f32 = (0..LINES)
+                    .map(|i| {
+                        let depth = y as f32 + (f32::from(i) + 0.5) / f32::from(LINES) - min.y;
+                        if !(0.0..height).contains(&depth) {
+                            return 0.0;
+                        }
+                        let from_base = if up { height - depth } else { depth };
+                        let half = size / 2.0 * (1.0 - from_base / height);
+                        let mid = min.x + size / 2.0;
+                        ((x as f32 + 1.0).min(mid + half) - (x as f32).max(mid - half)).max(0.0)
+                    })
+                    .sum();
+                pixels.push((x, y, covered / f32::from(LINES)));
+            }
+        }
+        Arc::new(pixels)
+    })
 }
 
 /// `QWidget`'s tool tip: an empty one shows nothing
@@ -992,10 +1017,9 @@ pub(crate) fn dropdown_arrow_button(
     response
 }
 
-/// The gap between two toolbar groups, drawn as silx's Qt Fusion toolbar
-/// handle: a 15px cell (with the 1px item spacing either side, 17px between
-/// buttons) holding two columns of six 1px dots, 3px apart, each with a light
-/// 1px shadow. Colours are measured from silx and scale with the panel.
+/// The gap between two toolbar groups: the 15px cell of silx's Qt Fusion
+/// toolbar handle (with the 1px item spacing either side, 17px between
+/// buttons), left empty.
 pub(crate) fn toolbar_separator(ui: &mut Ui) {
     toolbar_grip(ui, 15.0);
 }
@@ -1047,49 +1071,19 @@ impl ToolbarGrips {
     }
 }
 
-/// The handle before the first group: silx's toolbar starts with one too,
-/// 12px wide so that the first button sits 13px in.
+/// The handle cell before the first group: silx's toolbar starts with one
+/// too, 12px wide so that the first button sits 13px in.
 pub(crate) fn toolbar_leading_grip(ui: &mut Ui) {
     toolbar_grip(ui, 12.0);
 }
 
-/// Fusion's toolbar handle in a `width`-px cell: two columns of six dots, the
-/// columns 8 and 5px before the next button (1px spacing included). Each dot
-/// is a dark pixel with a light L right of and below it. Drawn as unfeathered
-/// mesh quads: egui's feathered `rect_filled` loses 1px rects.
+/// Fusion's toolbar handle cell, `width` px wide. Fusion fills it with two
+/// columns of dots; rsplot leaves it empty, as the dots read as clutter
+/// between the buttons.
 fn toolbar_grip(ui: &mut Ui, width: f32) {
     let size = vec2(width, TOOLBAR_ICON_PX + BUTTON_PAD.y);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     ToolbarGrips::record(ui.ctx(), rect);
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let mut mesh = egui::Mesh::default();
-    for dx in [width - 7.0, width - 4.0] {
-        for k in 0..6 {
-            let at = rect.min + vec2(dx, 7.0 + 3.0 * k as f32);
-            for (off, dark) in [
-                (vec2(1.0, 0.0), false),
-                (vec2(0.0, 1.0), false),
-                (vec2(1.0, 1.0), false),
-                (vec2(0.0, 0.0), true),
-            ] {
-                // Fusion derives the handle from the toolbar colour under
-                // each pixel, which is the area gradient, not the panel.
-                let bg = crate::widget::high_level::toolbar_gradient_color(
-                    ui.visuals().panel_fill,
-                    crate::widget::high_level::TOOLBAR_BUTTON_TOP + 7.0 + 3.0 * k as f32 + off.y,
-                );
-                let color = if dark {
-                    scaled(bg, 100, 130)
-                } else {
-                    scaled(bg, 1012, 1000)
-                };
-                mesh.add_colored_rect(Rect::from_min_size(at + off, vec2(1.0, 1.0)), color);
-            }
-        }
-    }
-    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// Edge of the icon of a combo entry: Qt `PM_SmallIconSize`.
@@ -1573,8 +1567,15 @@ pub(crate) fn header_view_shapes(
         .filter(|x| x.floor() >= origin.x)
         .map(|x| (x.floor() - origin.x) as usize)
         .collect();
-    let pixels = fusion_paint::header_grid([bg.r(), bg.g(), bg.b()], width, height, &columns);
-    vec![fusion_paint::pixel_grid_shape(origin, width, &pixels)]
+    static CACHE: fusion_paint::GridMeshes<([u8; 3], usize, usize, Vec<usize>)> = Memo::new();
+    let bg = [bg.r(), bg.g(), bg.b()];
+    let key = (bg, width, height, columns);
+    vec![fusion_paint::pixel_grid_shape(
+        &CACHE,
+        key.clone(),
+        origin,
+        || (width, fusion_paint::header_grid(bg, width, height, &key.3)),
+    )]
 }
 
 /// A section of Fusion's vertical `QHeaderView` (a row number): the gradient
@@ -1582,8 +1583,14 @@ pub(crate) fn header_view_shapes(
 pub(crate) fn row_header_shapes(bg: Color32, section: Rect) -> Vec<egui::Shape> {
     let width = section.width().round().max(1.0) as usize;
     let height = section.height().round().max(1.0) as usize;
-    let pixels = fusion_paint::row_header_grid([bg.r(), bg.g(), bg.b()], width, height);
-    vec![fusion_paint::pixel_grid_shape(section.min, width, &pixels)]
+    static CACHE: fusion_paint::GridMeshes<([u8; 3], usize, usize)> = Memo::new();
+    let bg = [bg.r(), bg.g(), bg.b()];
+    vec![fusion_paint::pixel_grid_shape(
+        &CACHE,
+        (bg, width, height),
+        section.min,
+        || (width, fusion_paint::row_header_grid(bg, width, height)),
+    )]
 }
 
 /// Thickness of a Fusion scroll bar and of its end buttons.
@@ -1945,23 +1952,31 @@ fn scroll_bar(
         });
     let rgb = |c: Color32| [c.r(), c.g(), c.b()];
     let window = rgb(ui.visuals().panel_fill);
-    let (width, pixels) = fusion_paint::scroll_bar_pixels(
-        fusion_paint::ScrollBarPalette {
-            window,
-            button: window,
-            base: rgb(ui.visuals().extreme_bg_color),
-            window_text: rgb(ui.visuals().text_color()),
-        },
-        fusion_paint::ScrollBarOption {
-            horizontal,
-            length: length.round() as usize,
-            slider: (handle_at as i64, handle_len as i64, slider_state),
-            buttons,
-        },
-        rgb(backdrop),
+    let palette = fusion_paint::ScrollBarPalette {
+        window,
+        button: window,
+        base: rgb(ui.visuals().extreme_bg_color),
+        window_text: rgb(ui.visuals().text_color()),
+    };
+    let option = fusion_paint::ScrollBarOption {
+        horizontal,
+        length: length.round() as usize,
+        slider: (handle_at as i64, handle_len as i64, slider_state),
+        buttons,
+    };
+    type Key = (
+        fusion_paint::ScrollBarPalette,
+        fusion_paint::ScrollBarOption,
+        [u8; 3],
     );
-    ui.painter()
-        .add(fusion_paint::pixel_grid_shape(bar.min, width, &pixels));
+    static CACHE: fusion_paint::GridMeshes<Key> = Memo::new();
+    let backdrop = rgb(backdrop);
+    ui.painter().add(fusion_paint::pixel_grid_shape(
+        &CACHE,
+        (palette, option, backdrop),
+        bar.min,
+        || fusion_paint::scroll_bar_pixels(palette, option, backdrop),
+    ));
     offset.clamp(0.0, max.max(0.0))
 }
 
@@ -4529,9 +4544,8 @@ mod tests {
     #[test]
     fn toolbar_separator_matches_the_silx_group_gap() {
         // silx: last button of one toolbar ends, next toolbar's first button
-        // starts 17px later (1 spacing + 15 grip + 1 spacing); the grip is two
-        // columns (x+8, x+11 from the 15px cell) of six 1px dots 3px apart,
-        // starting 7px below the button top, each with a light 1px shadow.
+        // starts 17px later (1 spacing + 15 grip + 1 spacing). rsplot keeps
+        // the grip's cell and paints nothing in it.
         let ctx = Context::default();
         let mut vis = egui::Visuals::light();
         vis.panel_fill = Color32::from_gray(246);
@@ -4551,35 +4565,14 @@ mod tests {
         });
         out.textures_delta.clear();
         assert_eq!(rects.1.min.x - rects.0.max.x, 17.0);
-        let cell_x = rects.0.max.x + 1.0;
-        let dots: Vec<(egui::Pos2, Color32)> = out
+        let cell =
+            Rect::from_x_y_ranges(rects.0.max.x + 1.0..=rects.1.min.x - 1.0, rects.0.y_range());
+        let painted: Vec<_> = out
             .shapes
             .iter()
-            .filter_map(|c| match &c.shape {
-                egui::Shape::Mesh(m) => Some(m),
-                _ => None,
-            })
-            .flat_map(|m| m.vertices.chunks(4))
-            .filter(|quad| quad[0].color.r() < 200)
-            .map(|quad| (quad[0].pos, quad[0].color))
+            .filter(|c| cell.intersects(c.shape.visual_bounding_rect()))
             .collect();
-        // The dark pixel is 100/130 of the toolbar gradient under it.
-        for dx in [8.0, 11.0] {
-            for k in 0..6 {
-                let row = crate::widget::high_level::TOOLBAR_BUTTON_TOP + 7.0 + 3.0 * k as f32;
-                let bg =
-                    crate::widget::high_level::toolbar_gradient_color(Color32::from_gray(246), row)
-                        .r();
-                let want = (
-                    egui::pos2(cell_x + dx, rects.0.min.y + 7.0 + 3.0 * k as f32),
-                    Color32::from_gray((f32::from(bg) * 100.0 / 130.0).round() as u8),
-                );
-                let near = dots.iter().any(|(p, c)| {
-                    *p == want.0 && (i16::from(c.r()) - i16::from(want.1.r())).abs() <= 1
-                });
-                assert!(near, "missing dot {want:?} in {dots:?}");
-            }
-        }
+        assert!(painted.is_empty(), "{painted:?}");
     }
 
     #[test]

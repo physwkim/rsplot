@@ -975,8 +975,8 @@ fn plot1d_roi_markers_follow_the_selection_and_the_icr_rules() {
         };
         assert!(!marker(0).is_draggable);
         assert!(marker(1).is_draggable);
-        assert_eq!(marker(0).color, egui::Color32::BLACK);
-        assert_eq!(marker(1).color, egui::Color32::BLUE);
+        assert_eq!(marker(0).color, rsplot::ItemColor::UNSET);
+        assert_eq!(marker(1).color, egui::Color32::BLUE.into());
     }
     h.get_by_label("ICR").click();
     h.run();

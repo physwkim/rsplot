@@ -1,7 +1,7 @@
 //! silx draws Fusion's toolbar handle (two columns of six dots) before every
-//! toolbar group, the first one included: dark `darker(130)` pixel with a
-//! lighter L-shape right and below it, at 5/8 px (leading) or 8/11 px (between
-//! groups) from the next button's left edge minus 13/16.
+//! toolbar group, the first one included, in a 12 px (leading) or 15 px
+//! (between groups) cell 13/16 px before the next button. rsplot keeps the
+//! cells and leaves them empty.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 #[test]
-fn every_group_starts_with_silx_grip_dots() {
+fn every_group_starts_with_an_empty_grip_cell() {
     let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
@@ -46,17 +46,12 @@ fn every_group_starts_with_silx_grip_dots() {
         let x0 = (rect.min.x - back).round() as u32;
         let y0 = rect.min.y.round() as u32;
         let width = if back == 13.0 { 12 } else { 15 };
-        for col in [width - 7, width - 4] {
-            for k in 0..6 {
-                let (x, y) = (x0 + col, y0 + 7 + 3 * k);
-                let dark = img.get_pixel(x, y).0[0];
-                let light = img.get_pixel(x + 1, y).0[0];
-                // The toolbar area is a gradient: compare with its row.
-                let bg = img.get_pixel(x - 1, y).0[0];
-                assert!(
-                    dark + 40 < bg && light > bg,
-                    "{name}: dot ({x},{y}) dark {dark} light {light} on bg {bg}"
-                );
+        for y in y0 + 2..y0 + 26 {
+            // The toolbar area is a gradient: every pixel of a row is its ground.
+            let bg = img.get_pixel(x0, y).0[0];
+            for x in x0..x0 + width {
+                let px = img.get_pixel(x, y).0[0];
+                assert_eq!(px, bg, "{name}: ({x},{y}) {px} on row ground {bg}");
             }
         }
     }

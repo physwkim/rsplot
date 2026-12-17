@@ -20,6 +20,7 @@ fn plot2d() -> (Harness<'static>, Rc<RefCell<Plot2D>>) {
         .with_accessibility_check(false)
         .with_size(egui::vec2(900.0, 600.0))
         .with_pixels_per_point(1.0)
+        .with_theme(egui::Theme::Light)
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
             pc.borrow_mut().show_with_toolbar(ui);

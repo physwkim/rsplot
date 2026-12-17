@@ -11,8 +11,11 @@
 //! and the fill rasteriser `qgrayraster.c`.
 
 use super::cosmetic_stroker::{self, Element};
+use crate::widget::memo::{Memo, memo};
 use egui::{Color32, Mesh, Rect, Shape, pos2};
 use std::collections::BTreeMap;
+use std::hash::Hash;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------- integers
 
@@ -858,7 +861,7 @@ fn fill_coverage(polygon: &[P2], width: usize, height: usize) -> Vec<u8> {
 // ------------------------------------------------------------------ button
 
 /// What `PE_PanelButtonCommand` reads from the style option.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ButtonState {
     pub enabled: bool,
     pub default: bool,
@@ -1319,7 +1322,7 @@ pub(super) fn row_header_grid(window: [u8; 3], width: usize, height: usize) -> V
 const SCROLL_BAR_EXTENT: usize = 14;
 
 /// The `QPalette` colours `CC_ScrollBar` reads, `window_text` for the arrows.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ScrollBarPalette {
     pub window: [u8; 3],
     pub button: [u8; 3],
@@ -1328,7 +1331,7 @@ pub(super) struct ScrollBarPalette {
 }
 
 /// What a `CC_ScrollBar` paints besides its palette.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ScrollBarOption {
     pub horizontal: bool,
     /// The widget's length along the bar.
@@ -1417,7 +1420,7 @@ fn across_gradient(table: &[[u16; 3]], horizontal: bool) -> impl Fn(i64, i64, i6
 }
 
 /// A scroll bar sub control as the pointer leaves it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ControlState {
     Normal,
     Hovered,
@@ -1557,6 +1560,11 @@ pub(super) fn scroll_bar_pixels(
 /// `PlotOptionButton`): the coverage, 0..=255, of every touched pixel as
 /// `(x, y, coverage)` relative to the square.
 pub(super) fn menu_glyph(px: u32) -> Vec<(i32, i32, u8)> {
+    static CACHE: Memo<u32, Vec<(i32, i32, u8)>> = Memo::new();
+    memo(&CACHE, px, || menu_glyph_uncached(px))
+}
+
+fn menu_glyph_uncached(px: u32) -> Vec<(i32, i32, u8)> {
     // The three bars of `materialdesignicons6-webfont` (units per em 512,
     // ascent 448): (left, right, bottom, top) in font units.
     const BARS: [(i32, i32, i32, i32); 3] =
@@ -1589,9 +1597,31 @@ pub(super) fn menu_glyph(px: u32) -> Vec<(i32, i32, u8)> {
 
 // ---------------------------------------------------------------- painting
 
-/// Paints `pixels` (row major, `width` wide) with its top left at `origin` as
-/// opaque rects, merging equal neighbours.
-pub(super) fn pixel_grid_shape(origin: egui::Pos2, width: usize, pixels: &[[u8; 3]]) -> Shape {
+/// The grid meshes [`pixel_grid_shape`] keeps, per key.
+pub(super) type GridMeshes<K> = Memo<K, Arc<Mesh>>;
+
+/// Paints the grid `pixels` makes, `(width, row-major pixels)`, with its top
+/// left at `origin`. A frame looks the same every frame and costs more to
+/// rasterise than to move, so its mesh is kept per `key`, which holds every
+/// input of `pixels`.
+pub(super) fn pixel_grid_shape<K: Hash + Eq>(
+    cache: &'static GridMeshes<K>,
+    key: K,
+    origin: egui::Pos2,
+    pixels: impl FnOnce() -> (usize, Vec<[u8; 3]>),
+) -> Shape {
+    let mesh = memo(cache, key, || {
+        let (width, pixels) = pixels();
+        Arc::new(grid_mesh(width, &pixels))
+    });
+    let mut mesh = Mesh::clone(&mesh);
+    mesh.translate(origin.to_vec2());
+    Shape::mesh(mesh)
+}
+
+/// `pixels` (row major, `width` wide) as opaque rects from the origin,
+/// merging equal neighbours.
+fn grid_mesh(width: usize, pixels: &[[u8; 3]]) -> Mesh {
     let height = pixels.len() / width.max(1);
     let color = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
     let mut mesh = Mesh::default();
@@ -1599,10 +1629,7 @@ pub(super) fn pixel_grid_shape(origin: egui::Pos2, width: usize, pixels: &[[u8; 
     let mut open: Vec<(usize, usize, usize, [u8; 3])> = Vec::new();
     let flush = |mesh: &mut Mesh, run: (usize, usize, usize, [u8; 3]), end: usize| {
         let (x0, x1, y0, c) = run;
-        let rect = Rect::from_min_max(
-            pos2(origin.x + x0 as f32, origin.y + y0 as f32),
-            pos2(origin.x + x1 as f32, origin.y + end as f32),
-        );
+        let rect = Rect::from_min_max(pos2(x0 as f32, y0 as f32), pos2(x1 as f32, end as f32));
         mesh.add_colored_rect(rect, color(c));
     };
     for y in 0..height {
@@ -1633,7 +1660,7 @@ pub(super) fn pixel_grid_shape(origin: egui::Pos2, width: usize, pixels: &[[u8; 
     for run in open {
         flush(&mut mesh, run, height);
     }
-    Shape::mesh(mesh)
+    mesh
 }
 
 fn rgb(c: Color32) -> [u8; 3] {
@@ -1652,8 +1679,12 @@ pub(crate) fn focusable_line_edit_frame(
         rect.width().round() as usize,
         rect.height().round() as usize,
     );
-    let pixels = line_edit_frame_pixels(rgb(window), rgb(base), w, h, focus);
-    pixel_grid_shape(rect.min, w, &pixels)
+    type Key = ([u8; 3], [u8; 3], usize, usize, bool);
+    static CACHE: GridMeshes<Key> = Memo::new();
+    let (window, base) = (rgb(window), rgb(base));
+    pixel_grid_shape(&CACHE, (window, base, w, h, focus), rect.min, || {
+        (w, line_edit_frame_pixels(window, base, w, h, focus))
+    })
 }
 
 /// A framed `QSpinBox` filling `rect` over `window`, for its value and arrows
@@ -1663,8 +1694,11 @@ pub(crate) fn spin_box_frame(rect: Rect, window: Color32, base: Color32) -> Shap
         rect.width().round() as usize,
         rect.height().round() as usize,
     );
-    let pixels = spin_box_frame_pixels(rgb(window), rgb(base), w, h);
-    pixel_grid_shape(rect.min, w, &pixels)
+    static CACHE: GridMeshes<([u8; 3], [u8; 3], usize, usize)> = Memo::new();
+    let (window, base) = (rgb(window), rgb(base));
+    pixel_grid_shape(&CACHE, (window, base, w, h), rect.min, || {
+        (w, spin_box_frame_pixels(window, base, w, h))
+    })
 }
 
 /// The groove and contents of a horizontal `QProgressBar` of range 0 to
@@ -1681,8 +1715,14 @@ pub(crate) fn progress_bar(
         rect.width().round() as usize,
         rect.height().round() as usize,
     );
-    let pixels = progress_bar_pixels(rgb(window), rgb(base), rgb(highlight), size, value, maximum);
-    pixel_grid_shape(rect.min, size.0, &pixels)
+    type Key = ([[u8; 3]; 3], (usize, usize), i64, i64);
+    static CACHE: GridMeshes<Key> = Memo::new();
+    let colours = [rgb(window), rgb(base), rgb(highlight)];
+    pixel_grid_shape(&CACHE, (colours, size, value, maximum), rect.min, || {
+        let [window, base, highlight] = colours;
+        let pixels = progress_bar_pixels(window, base, highlight, size, value, maximum);
+        (size.0, pixels)
+    })
 }
 
 #[cfg(test)]
@@ -1701,6 +1741,31 @@ mod tests {
             default: false,
             down: false,
             hover: false,
+        }
+    }
+
+    /// A grid is made once per key; elsewhere it is the same mesh moved.
+    #[test]
+    fn a_kept_grid_is_the_same_grid_moved() {
+        static CACHE: GridMeshes<u8> = Memo::new();
+        let made = std::cell::Cell::new(0);
+        let mesh_at = |origin| {
+            let shape = pixel_grid_shape(&CACHE, 0, origin, || {
+                made.set(made.get() + 1);
+                (30, grid(rest(), 30, 20))
+            });
+            match shape {
+                Shape::Mesh(mesh) => mesh,
+                _ => unreachable!(),
+            }
+        };
+        let here = mesh_at(pos2(0.0, 0.0));
+        let there = mesh_at(pos2(10.5, 3.0));
+        assert_eq!(made.get(), 1);
+        assert_eq!(here.indices, there.indices);
+        for (a, b) in here.vertices.iter().zip(&there.vertices) {
+            assert_eq!(b.pos, a.pos + egui::vec2(10.5, 3.0));
+            assert_eq!(a.color, b.color);
         }
     }
 

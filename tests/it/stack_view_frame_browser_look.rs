@@ -20,6 +20,7 @@ fn harness() -> Harness<'static> {
     let app = Rc::new(RefCell::new(v));
     let mut h = Harness::builder()
         .with_accessibility_check(false)
+        .with_theme(egui::Theme::Light)
         .with_size(egui::vec2(1000.0, 80.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))

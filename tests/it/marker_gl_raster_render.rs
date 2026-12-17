@@ -67,6 +67,7 @@ fn shoot_with(add: impl FnOnce(&mut PlotWidget)) -> Shot {
     let app = plot.clone();
     let mut harness = Harness::builder()
         .with_accessibility_check(false)
+        .with_theme(egui::Theme::Light)
         .with_size(egui::vec2(W as f32, H as f32))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
@@ -211,7 +212,7 @@ fn shape_columns(width_pt: f32) -> Vec<f32> {
             x: &[0.375],
             y: &[0.0],
             kind: ShapeKind::VLine,
-            color: RED,
+            color: RED.into(),
             fill: false,
             overlay: false,
             line_style: LineStyle::Solid,
@@ -237,7 +238,7 @@ fn shape_rows(width_pt: f32) -> Vec<f32> {
             x: &[0.0],
             y: &[0.375],
             kind: ShapeKind::HLine,
-            color: RED,
+            color: RED.into(),
             fill: false,
             overlay: false,
             line_style: LineStyle::Solid,

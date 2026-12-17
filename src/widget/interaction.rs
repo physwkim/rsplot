@@ -1137,7 +1137,7 @@ pub struct SelectionStyle {
     /// How the area is filled.
     pub fill: FillMode,
     /// The outline / fill color.
-    pub color: egui::Color32,
+    pub color: crate::core::color::ItemColor,
 }
 
 impl Default for SelectionStyle {
@@ -1145,15 +1145,18 @@ impl Default for SelectionStyle {
         // silx `setInteractiveMode(color="black")`: opaque.
         Self {
             fill: FillMode::Hatch,
-            color: egui::Color32::BLACK,
+            color: crate::core::color::ItemColor::UNSET,
         }
     }
 }
 
 impl SelectionStyle {
     /// A style with the given fill and color.
-    pub fn new(fill: FillMode, color: egui::Color32) -> Self {
-        Self { fill, color }
+    pub fn new(fill: FillMode, color: impl Into<crate::core::color::ItemColor>) -> Self {
+        Self {
+            fill,
+            color: color.into(),
+        }
     }
 }
 
@@ -3675,11 +3678,11 @@ mod tests {
         assert_eq!(FillMode::default(), FillMode::Hatch);
         let s = SelectionStyle::default();
         assert_eq!(s.fill, FillMode::Hatch);
-        // silx setInteractiveMode(color="black"): opaque.
-        assert_eq!(s.color, egui::Color32::BLACK);
+        // silx setInteractiveMode(color="black"): unset, black on a white plot.
+        assert_eq!(s.color, crate::core::color::ItemColor::UNSET);
         let s = SelectionStyle::new(FillMode::Solid, egui::Color32::RED);
         assert_eq!(s.fill, FillMode::Solid);
-        assert_eq!(s.color, egui::Color32::RED);
+        assert_eq!(s.color, egui::Color32::RED.into());
     }
 
     #[test]

@@ -190,7 +190,7 @@ fn a_shape_adds_nothing_to_the_data_range() {
         x: &[10.0, 20.0],
         y: &[30.0, 40.0],
         kind: ShapeKind::Rectangle,
-        color: Color32::BLUE,
+        color: Color32::BLUE.into(),
         fill: false,
         overlay: false,
         line_style: LineStyle::Solid,

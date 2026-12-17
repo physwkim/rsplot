@@ -116,6 +116,7 @@ fn natural_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> (f3
     }
 }
 
+#[derive(Clone, Copy)]
 struct Shaped {
     /// The width in 26.6 pixels.
     sixty_fourths: f64,
@@ -124,8 +125,27 @@ struct Shaped {
 }
 
 /// `text` shaped at the face's ppem: the glyph advances shaped without kerning
-/// (truncated) plus the kerning shaping adds (rounded).
+/// (truncated) plus the kerning shaping adds (rounded). Widgets measure the
+/// same texts every frame, so results are kept per face, size and text; the
+/// face is told apart by its table directory, which holds every table's
+/// checksum.
 fn shaped(face: &SizedFace<'_>, text: &str) -> Option<Shaped> {
+    use crate::widget::memo::{Memo, memo};
+    use std::hash::{Hash, Hasher};
+    static CACHE: Memo<(u64, u32, u32, String), Option<Shaped>> = Memo::new();
+    let bytes = face.data.bytes();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (bytes.len(), &bytes[..bytes.len().min(1024)]).hash(&mut hasher);
+    let key = (
+        hasher.finish(),
+        face.data.index,
+        face.ppem.to_bits(),
+        text.to_owned(),
+    );
+    memo(&CACHE, key, || shape_uncached(face, text))
+}
+
+fn shape_uncached(face: &SizedFace<'_>, text: &str) -> Option<Shaped> {
     use skrifa::MetadataProvider;
     use skrifa::raw::TableProvider;
     let font = skrifa::FontRef::from_index(face.data.bytes(), face.data.index).ok()?;
@@ -332,6 +352,26 @@ pub(crate) fn drawn_text_sizes(output: &egui::FullOutput) -> Vec<(String, f32)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_shaping_matches_a_fresh_one() {
+        let ctx = egui::Context::default();
+        for size in [12.0, 13.0, 17.0] {
+            let font = egui::FontId::proportional(size);
+            let (kept, again, fresh) = with_face(&ctx, &font, |face| {
+                let width = |s: Option<Shaped>| s.map(|s| (s.sixty_fourths, s.overhang));
+                (
+                    width(shaped(&face, "Limits: -0.74043")),
+                    width(shaped(&face, "Limits: -0.74043")),
+                    width(shape_uncached(&face, "Limits: -0.74043")),
+                )
+            })
+            .unwrap();
+            assert!(fresh.is_some(), "{size}");
+            assert_eq!(kept, fresh, "{size}");
+            assert_eq!(again, fresh, "{size}");
+        }
+    }
 
     /// egui's glyph ascent at `text_font` is the ascent `font_metrics`
     /// measures; at the fractional size of egui's Body style (12.5 px) the

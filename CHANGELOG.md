@@ -11,6 +11,78 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
+### Breaking
+
+- **rsplot**: an overlay item's colour is an `ItemColor`, a chosen colour or
+  `ItemColor::UNSET`: `Marker::color`, `Shape::color`, `Line::color`,
+  `MarkerSpec::color`, `ShapeSpec::color`, `GraphCursor::color` and
+  `SelectionStyle::color`, and `Option<ItemColor>` in `Plot::zoom_color`,
+  `PlotWidget::set_zoom_color` and `PlotWidget::zoom_color`. A `Color32`
+  converts with `.into()`; `ItemColor::resolve` gives the colour drawn and
+  `ItemColor::chosen` the one set. `with_color`, `SelectionStyle::new` and
+  `PlotWidget::add_rectangle`, `add_point_marker`, `add_x_marker` and
+  `add_y_marker` take `impl Into<ItemColor>`, so a `Color32` still passes
+  there.
+- **rsplot**: `chrome::draw_markers`, `draw_shapes`, `draw_lines` and
+  `draw_crosshair` take the colour an unset item draws in,
+  `Plot::data_foreground`, and `PlotResponse` carries it as
+  `data_foreground`.
+- **rsplot**: `ProfileWindow::set_profile_curves` takes an `ItemColor` per
+  curve.
+
+### Added
+
+- **rsplot**: `ItemColor`, `Plot::data_foreground` and
+  `PlotWidget::data_foreground_color`, the colour an unset item draws in.
+- **rsplot**: `palette::plot_visuals`, `palette::fusion_dark_visuals` and
+  `palette::theme_background`, the palette a plot's rows take from its
+  background and the background an unset plot takes from the host theme.
+  `examples/plot_palette_light_dark.rs` draws an unset plot and one set
+  black side by side, with a host theme toggle.
+
+### Changed
+
+- **rsplot**: a plot's toolbars, Limits, readout, control and status rows
+  and docked panels take the palette of the plot's own background: Fusion's
+  light one, or a dark one when the background's luma is below half, the
+  host's own on a dark host. 0.8.3 drew them light whatever the plot's
+  colours, so a plot set dark sat in light rows.
+- **rsplot**: a plot with no colours set follows the host's egui theme until
+  its colours are set, by a setter or on the plot model: silx's white on a
+  light theme, the panel grey and a black data area on a dark one. Under
+  egui's default dark theme such a plot is no longer white; set the light
+  theme or the colours for silx's look.
+- **rsplot**: markers, shapes and lines with no colour of their own, the
+  crosshair, the box-zoom band, draw-mode outlines, error bars and the RGBA
+  profile's level curve keep silx's black on a light data area; on a dark
+  one, where black did not show, they draw in the plot's foreground (the
+  theme's light grey), or white when the foreground is dark too. A
+  highlighted curve legend is framed in the host's text colour, black under
+  the Fusion palette.
+- **rsplot**: the toolbar's grip cells between groups are left empty;
+  Fusion's handle dots are gone, and every button keeps silx's position.
+- **rsplot**: a linear axis always shows at least two tick labels. Where
+  silx's step leaves fewer than two in the view, the axis takes the next
+  finer nice step until it has two, so a 197 px axis over 1.47–3.53 reads
+  2 and 3 where silx shows a lone 2. Log axes keep silx's decade labels.
+
+### Fixed
+
+- **rsplot**: disabled text on a dark palette is egui's fade of its own text
+  and highlight; the light palette's grey 190 was brighter than the enabled
+  text there.
+- **rsplot**: the Limits row fills the item spacing below it, where the host
+  panel showed through.
+- **rsplot**: the pointer readout and crosshair no longer lag: text and
+  Fusion frame rasters are kept between frames, taking a frame of the
+  two-plot demo from about 10 ms to about 4 ms.
+- **rsplot**: a plot keeps its hover, drag and the state keyed on it when a
+  host shows `Plot1D`'s or `Plot2D`'s position bar only on some frames. Its
+  response took the Ui's auto id, which counts the widgets drawn before it;
+  it is now keyed on the plot's `PlotId`.
+
 ## [0.8.3] - 2026-12-17
 
 ### Added
@@ -735,7 +807,8 @@ instead of Qt `.ui` XML.
 - rsplot is now the root of a three-crate workspace; `rsdm` reaches egui/wgpu
   through `rsplot::egui` to keep a single egui/wgpu in the tree.
 
-[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/physwkim/rsplot/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/physwkim/rsplot/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/physwkim/rsplot/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/physwkim/rsplot/compare/v0.8.0...v0.8.1

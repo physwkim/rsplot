@@ -10,6 +10,7 @@
 
 use egui::{Color32, Pos2};
 
+use crate::core::color::ItemColor;
 use crate::core::items::{LineStyle, Symbol};
 use crate::core::shape::DrawSeq;
 use crate::core::transform::{Transform, YAxis};
@@ -263,7 +264,7 @@ pub struct Marker {
     /// What the marker is and where it sits.
     pub kind: MarkerKind,
     /// Line / symbol color (silx `color`).
-    pub color: Color32,
+    pub color: ItemColor,
     /// Optional label text drawn beside the marker (silx `text`).
     pub text: Option<String>,
     /// Background fill behind the label text (silx `bgcolor`); `None` draws no box.
@@ -299,7 +300,8 @@ pub struct Marker {
 }
 
 impl Marker {
-    /// A point marker at data `(x, y)`: a `+` at the default size, black (silx defaults),
+    /// A point marker at data `(x, y)`: a `+` at the default size in the plot's
+    /// data foreground (silx's black on its white plot),
     /// no text, bound to the left axis.
     pub fn point(x: f64, y: f64) -> Self {
         Self::with_kind(MarkerKind::Point {
@@ -329,7 +331,7 @@ impl Marker {
     fn with_kind(kind: MarkerKind) -> Self {
         Self {
             kind,
-            color: Color32::BLACK,
+            color: ItemColor::UNSET,
             text: None,
             bgcolor: None,
             font: None,
@@ -345,8 +347,8 @@ impl Marker {
     }
 
     /// Set the marker color.
-    pub fn with_color(mut self, color: Color32) -> Self {
-        self.color = color;
+    pub fn with_color(mut self, color: impl Into<ItemColor>) -> Self {
+        self.color = color.into();
         self
     }
 
@@ -579,13 +581,14 @@ mod tests {
 
     #[test]
     fn defaults_follow_silx_marker_base_and_marker() {
-        // silx `MarkerBase._DEFAULT_COLOR` is black, `Marker._DEFAULT_SYMBOL` is '+'.
+        // silx `MarkerBase._DEFAULT_COLOR` is black: unset here, the data
+        // foreground, black on a white plot. `Marker._DEFAULT_SYMBOL` is '+'.
         for m in [
             Marker::point(0.0, 0.0),
             Marker::vline(0.0),
             Marker::hline(0.0),
         ] {
-            assert_eq!(m.color, Color32::BLACK);
+            assert_eq!(m.color, ItemColor::UNSET);
         }
         match Marker::point(0.0, 0.0).kind {
             MarkerKind::Point { symbol, .. } => assert_eq!(symbol, Some(Symbol::Plus)),
@@ -605,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn point_defaults_are_plus_black_left_axis() {
+    fn point_defaults_are_plus_unset_colour_left_axis() {
         let m = Marker::point(1.0, 2.0);
         assert_eq!(
             m.kind,
@@ -616,7 +619,7 @@ mod tests {
                 size: DEFAULT_MARKER_SIZE,
             }
         );
-        assert_eq!(m.color, Color32::BLACK);
+        assert_eq!(m.color, ItemColor::UNSET);
         assert_eq!(m.y_axis, YAxis::Left);
         assert_eq!(m.line_style, LineStyle::Solid);
         assert!(m.text.is_none() && m.bgcolor.is_none());
@@ -631,7 +634,7 @@ mod tests {
             .with_symbol(Symbol::Diamond)
             .with_symbol_size(12.0)
             .with_y_axis(YAxis::Right);
-        assert_eq!(m.color, Color32::RED);
+        assert_eq!(m.color, Color32::RED.into());
         assert_eq!(m.text.as_deref(), Some("peak"));
         assert_eq!(m.bgcolor, Some(Color32::BLACK));
         assert_eq!(m.y_axis, YAxis::Right);

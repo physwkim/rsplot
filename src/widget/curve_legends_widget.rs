@@ -148,6 +148,8 @@ impl CurveLegendsWidget {
         ui.horizontal_wrapped(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
             ui.spacing_mut().item_spacing.x = 0.0;
+            // The enabled text colour, a hidden curve's highlight included.
+            let highlight = ui.visuals().text_color();
             for (index, e) in entries.iter().enumerate() {
                 let resp = ui
                     .scope(|ui| {
@@ -167,7 +169,7 @@ impl CurveLegendsWidget {
                                 ui.painter().rect_stroke(
                                     label.rect.expand(1.0),
                                     0.0,
-                                    Stroke::new(1.0, Color32::BLACK),
+                                    Stroke::new(1.0, highlight),
                                     egui::StrokeKind::Outside,
                                 );
                             }
@@ -377,6 +379,39 @@ mod tests {
         });
         // 10 px leading padding plus the icon; an empty label adds no width.
         assert_eq!(w.rects[0].width(), 10.0 + 50.0);
+    }
+
+    fn highlight_strokes(visuals: egui::Visuals) -> Vec<Color32> {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(visuals);
+        let mut w = CurveLegendsWidget::new();
+        let on = CurveLegendEntry {
+            highlighted: true,
+            ..entry("on")
+        };
+        let hidden = CurveLegendEntry {
+            visible: false,
+            ..on.clone()
+        };
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show(ui, &[on.clone(), hidden.clone()]);
+        });
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.stroke.color),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_highlight_is_framed_in_the_enabled_text_colour() {
+        let fusion = crate::widget::palette::fusion_visuals();
+        assert_eq!(highlight_strokes(fusion), [Color32::BLACK; 2]);
+        let dark = egui::Visuals::dark();
+        let text = dark.text_color();
+        assert_eq!(highlight_strokes(dark), [text; 2]);
     }
 
     #[test]

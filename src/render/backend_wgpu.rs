@@ -1651,6 +1651,8 @@ pub(crate) struct DataCallback {
     pub decimate_columns: u32,
     /// Which plot's GPU data to use.
     pub plot_id: PlotId,
+    /// The plot's data foreground, which error bars draw in.
+    pub data_foreground: Color32,
 }
 
 impl DataCallback {
@@ -1717,6 +1719,7 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                             self.viewport_px,
                             self.dots_per_inch,
                             screen_descriptor.pixels_per_point,
+                            self.data_foreground,
                         );
                         curve.prepare_fill(
                             device,
@@ -1880,7 +1883,7 @@ mod tests {
             x: Some(1.0),
             y: Some(2.0),
             text: Some("peak"),
-            color: Color32::RED,
+            color: Color32::RED.into(),
             symbol: Some(Symbol::Diamond),
             symbol_size: 11.0,
             line_style: LineStyle::Dotted,
@@ -1902,7 +1905,7 @@ mod tests {
             }
         );
         assert_eq!(marker.text.as_deref(), Some("peak"));
-        assert_eq!(marker.color, Color32::RED);
+        assert_eq!(marker.color, Color32::RED.into());
         assert_eq!(marker.bgcolor, Some(Color32::BLACK));
         assert_eq!(marker.line_style, LineStyle::Dotted);
         assert_eq!(marker.line_width, 3.0);
@@ -1920,7 +1923,7 @@ mod tests {
             x: Some(0.0),
             y: Some(0.0),
             text: None,
-            color: Color32::WHITE,
+            color: Color32::WHITE.into(),
             symbol: Some(Symbol::CaretUp),
             symbol_size: 8.0,
             line_style: LineStyle::Solid,
@@ -2065,7 +2068,7 @@ mod tests {
             x: Some(0.5),
             y: Some(0.5),
             text: None,
-            color: Color32::RED,
+            color: Color32::RED.into(),
             symbol: Some(Symbol::Cross),
             symbol_size: 7.0,
             line_style: LineStyle::Solid,

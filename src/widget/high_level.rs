@@ -22,6 +22,7 @@ use crate::core::backend::{
     ShapeSpec, TriangleSpec,
 };
 use crate::core::calibration::Calibration;
+use crate::core::color::ItemColor;
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::item_bounds::{AxisExtent, ItemBounds, ItemGeometry, item_bounds};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
@@ -1982,9 +1983,10 @@ fn run_toolbar_row<R>(
 /// click in either place is reported. The layout is measured one frame late.
 pub(crate) fn toolbar_row<R: Default + PartialEq>(
     ui: &mut egui::Ui,
+    background: egui::Color32,
     mut add: impl FnMut(&mut egui::Ui) -> R,
 ) -> R {
-    crate::widget::palette::with_plot_palette(ui, |ui| {
+    crate::widget::palette::with_plot_palette(ui, background, |ui| {
         let add: &mut dyn FnMut(&mut egui::Ui) -> R = &mut add;
         // Several rows can share a `Ui` (a profile window has two): the next
         // auto id keeps each one's measurement apart.
@@ -4157,6 +4159,64 @@ fn current_curve_style(base: &CurveData, highlight: &CurveStyle, highlighted: bo
 
 type LimitsSnapshot = ((f64, f64, f64, f64), (f64, f64));
 
+/// Where a [`PlotWidget`]'s colours come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlotColors {
+    /// The host theme's ([`PlotWidget::follow_theme`]); the plot still holds
+    /// these, the colours the theme or the plot's construction last wrote.
+    Theme(ThemeColors),
+    /// The owner's: through a colour setter, or written to the plot model by
+    /// any other path (`plot_mut`, `backend_mut`).
+    Owner,
+}
+
+/// The colours [`PlotWidget::follow_theme`] writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ThemeColors {
+    background: Color32,
+    data_background: Color32,
+    foreground: Color32,
+    grid: Option<Color32>,
+}
+
+impl ThemeColors {
+    fn of(plot: &Plot) -> Self {
+        Self {
+            background: plot.background,
+            data_background: plot.data_background,
+            foreground: plot.foreground,
+            grid: plot.grid_color,
+        }
+    }
+
+    /// Silx's white plot on a light theme; on a dark one a black data area in
+    /// the panel's grey, so the plot and its rows read as one with the window.
+    fn of_theme(visuals: &egui::Visuals) -> Self {
+        let (data_background, foreground, grid) = if visuals.dark_mode {
+            (
+                Color32::BLACK,
+                Color32::from_gray(200),
+                Color32::from_gray(60),
+            )
+        } else {
+            (Color32::WHITE, Color32::BLACK, Color32::from_gray(179))
+        };
+        Self {
+            background: crate::widget::palette::theme_background(visuals),
+            data_background,
+            foreground,
+            grid: Some(grid),
+        }
+    }
+
+    fn write(self, plot: &mut Plot) {
+        plot.background = self.background;
+        plot.data_background = self.data_background;
+        plot.foreground = self.foreground;
+        plot.grid_color = self.grid;
+    }
+}
+
 /// High-level plot widget matching silx `PlotWidget`'s role.
 ///
 /// It owns a [`WgpuBackend`] and offers item/axis methods. Use [`Self::show`] to
@@ -4182,6 +4242,8 @@ pub struct PlotWidget {
     /// The data-area background set explicitly (silx `_dataBackgroundColor`);
     /// `None` makes it follow the background colour.
     data_background_override: Option<Color32>,
+    /// Whether the plot's colours are the host theme's or the owner's.
+    colors: PlotColors,
     /// The last `Zoom`/`Pan` mode set (silx `_previousDefaultMode`).
     previous_default_mode: PlotInteractionMode,
     /// Limits of the on-plot ROI creation session (silx `setMaxRois` /
@@ -4344,6 +4406,7 @@ impl PlotWidget {
     /// Build from an existing backend.
     pub fn from_backend(backend: WgpuBackend) -> Self {
         let reported_limits = (backend.plot().limits, backend.plot().y2);
+        let colors = PlotColors::Theme(ThemeColors::of(backend.plot()));
         Self {
             backend,
             item_records: Vec::new(),
@@ -4357,6 +4420,7 @@ impl PlotWidget {
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
             data_background_override: None,
+            colors,
             previous_default_mode: PlotInteractionMode::Zoom,
             roi_limits: Default::default(),
             active: ActiveItems::default(),
@@ -4477,6 +4541,7 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         menu_ext: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) -> PlotResponse {
+        self.follow_theme(ui.visuals());
         // A write from outside this widget, such as a `SyncAxes` follower's
         // (silx `Axis.setLimits`, items/axis.py:134-142).
         self.push_limits_changed_if(self.reported_limits);
@@ -4844,13 +4909,14 @@ impl PlotWidget {
     }
 
     /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
-    /// color=)`); `None` draws no selection area. Black by default.
-    pub fn set_zoom_color(&mut self, color: Option<Color32>) {
+    /// color=)`); `None` draws no selection area. Unset by default: the
+    /// plot's data foreground.
+    pub fn set_zoom_color(&mut self, color: Option<ItemColor>) {
         self.backend.plot_mut().zoom_color = color;
     }
 
     /// The box-zoom rubber band colour set by [`Self::set_zoom_color`].
-    pub fn zoom_color(&self) -> Option<Color32> {
+    pub fn zoom_color(&self) -> Option<ItemColor> {
         self.backend.plot().zoom_color
     }
 
@@ -6834,7 +6900,7 @@ impl PlotWidget {
         y0: f64,
         x1: f64,
         y1: f64,
-        color: Color32,
+        color: impl Into<ItemColor>,
         fill: bool,
     ) -> ItemHandle {
         let x = [x0, x1];
@@ -6843,7 +6909,7 @@ impl PlotWidget {
             x: &x,
             y: &y,
             kind: ShapeKind::Rectangle,
-            color,
+            color: color.into(),
             fill,
             overlay: false,
             line_style: LineStyle::Solid,
@@ -6903,7 +6969,7 @@ impl PlotWidget {
             x: &[],
             y: &[],
             kind: ShapeKind::Polyline,
-            color: Color32::TRANSPARENT,
+            color: Color32::TRANSPARENT.into(),
             fill: false,
             overlay: false,
             line_style: LineStyle::Solid,
@@ -7003,14 +7069,14 @@ impl PlotWidget {
         &mut self,
         x: f64,
         y: f64,
-        color: Color32,
+        color: impl Into<ItemColor>,
         symbol: Symbol,
     ) -> ItemHandle {
         self.add_marker(MarkerSpec {
             x: Some(x),
             y: Some(y),
             text: None,
-            color,
+            color: color.into(),
             symbol: Some(symbol),
             symbol_size: crate::core::marker::DEFAULT_MARKER_SIZE,
             line_style: LineStyle::Solid,
@@ -7024,12 +7090,12 @@ impl PlotWidget {
     }
 
     /// Add a vertical marker line.
-    pub fn add_x_marker(&mut self, x: f64, color: Color32) -> ItemHandle {
+    pub fn add_x_marker(&mut self, x: f64, color: impl Into<ItemColor>) -> ItemHandle {
         self.add_marker(MarkerSpec {
             x: Some(x),
             y: None,
             text: None,
-            color,
+            color: color.into(),
             symbol: None,
             symbol_size: 0.0,
             line_style: LineStyle::Solid,
@@ -7043,12 +7109,12 @@ impl PlotWidget {
     }
 
     /// Add a horizontal marker line.
-    pub fn add_y_marker(&mut self, y: f64, color: Color32, axis: YAxis) -> ItemHandle {
+    pub fn add_y_marker(&mut self, y: f64, color: impl Into<ItemColor>, axis: YAxis) -> ItemHandle {
         self.add_marker(MarkerSpec {
             x: None,
             y: Some(y),
             text: None,
-            color,
+            color: color.into(),
             symbol: None,
             symbol_size: 0.0,
             line_style: LineStyle::Solid,
@@ -8768,7 +8834,8 @@ impl PlotWidget {
     /// so min ≤ max (silx `_xFloatEditChanged` swaps when `max < min`). The Y
     /// fields edit the primary (left) axis.
     pub fn show_limits_toolbar(&mut self, ui: &mut egui::Ui) {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self.themed_background(ui.visuals());
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             let current = self.backend.plot().limits;
             // Edits are held here until the field is released or loses focus
             // (silx `editingFinished`), so a drag does not move the plot per step.
@@ -8778,25 +8845,43 @@ impl PlotWidget {
             let mut edited = false;
             let mut finished = false;
             let mut active = false;
-            ui.horizontal(|ui| {
-                crate::widget::palette::qwidget_defaults(ui);
-                ui.label("Limits:");
-                for (label, a, b) in [("X:", &mut xmin, &mut xmax), ("Y:", &mut ymin, &mut ymax)] {
-                    ui.label(label);
-                    for (i, v) in [a, b].into_iter().enumerate() {
-                        let r = qt_line_edit(
-                            ui,
-                            ("limits_toolbar_field", label, i),
-                            v,
-                            |v| crate::widget::profile_window::format_g(*v),
-                            |t| t.parse::<f64>().ok().filter(|v| v.is_finite()),
-                        );
-                        edited |= r.changed();
-                        finished |= r.lost_focus();
-                        active |= r.has_focus();
+            // The row's ground is its palette's, not the host panel under it;
+            // like the toolbar area it also covers the spacing below it.
+            let fill = ui.visuals().panel_fill;
+            let gap = ui.spacing().item_spacing.y;
+            let row = egui::Frame::NONE.fill(fill).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
+                    ui.label("Limits:");
+                    for (label, a, b) in
+                        [("X:", &mut xmin, &mut xmax), ("Y:", &mut ymin, &mut ymax)]
+                    {
+                        ui.label(label);
+                        for (i, v) in [a, b].into_iter().enumerate() {
+                            let r = qt_line_edit(
+                                ui,
+                                ("limits_toolbar_field", label, i),
+                                v,
+                                |v| crate::widget::profile_window::format_g(*v),
+                                |t| t.parse::<f64>().ok().filter(|v| v.is_finite()),
+                            );
+                            edited |= r.changed();
+                            finished |= r.lost_focus();
+                            active |= r.has_focus();
+                        }
                     }
-                }
+                });
             });
+            let rect = row.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    rect.left_bottom(),
+                    rect.right_bottom() + egui::vec2(0.0, gap),
+                ),
+                0.0,
+                fill,
+            );
             if finished && (edited || pending.is_some()) {
                 let (x0, x1) = ordered_limits(xmin, xmax);
                 let (y0, y1) = ordered_limits(ymin, ymax);
@@ -8983,7 +9068,8 @@ impl PlotWidget {
                 egui::Sense::click(),
             )
         });
-        let result = toolbar_row(ui, |ui| {
+        let row_background = self.themed_background(ui.visuals());
+        let result = toolbar_row(ui, row_background, |ui| {
             let result = body(self, ui, &mut out);
             if kind.has_options_button() {
                 icons::toolbar_separator(ui);
@@ -9323,7 +9409,7 @@ impl PlotWidget {
                     // silx PlotWindow.getCrosshairAction: CrosshairAction(color="red"),
                     // which applies its own look on every trigger.
                     let look = GraphCursor {
-                        color: Color32::RED,
+                        color: Color32::RED.into(),
                         ..GraphCursor::default()
                     };
                     self.set_graph_cursor_with(cursor, look);
@@ -10018,10 +10104,12 @@ impl PlotWidget {
     }
 
     pub fn set_foreground_colors(&mut self, foreground: Color32, grid: Color32) {
+        self.colors = PlotColors::Owner;
         self.backend.set_foreground_colors(foreground, grid);
     }
 
     pub fn set_background_colors(&mut self, background: Color32, data_background: Color32) {
+        self.colors = PlotColors::Owner;
         self.data_background_override = Some(data_background);
         self.backend
             .set_background_colors(background, data_background);
@@ -10030,6 +10118,7 @@ impl PlotWidget {
     /// Set the chrome background (silx `setBackgroundColor`); the data area
     /// follows it unless it was set on its own.
     pub fn set_background_color(&mut self, color: Color32) {
+        self.colors = PlotColors::Owner;
         self.backend.plot_mut().background = color;
         self.sync_data_background();
     }
@@ -10037,6 +10126,7 @@ impl PlotWidget {
     /// Set the data-area background, or `None` to follow the background
     /// (silx `setDataBackgroundColor`).
     pub fn set_data_background_color(&mut self, color: Option<Color32>) {
+        self.colors = PlotColors::Owner;
         self.data_background_override = color;
         self.sync_data_background();
     }
@@ -10054,13 +10144,47 @@ impl PlotWidget {
     /// Set the foreground colour alone, keeping the grid colour (silx
     /// `setForegroundColor`).
     pub fn set_foreground_color(&mut self, color: Color32) {
+        self.colors = PlotColors::Owner;
         self.backend.plot_mut().foreground = color;
     }
 
     /// Set the grid colour, or `None` to follow the foreground (silx
     /// `setGridColor`).
     pub fn set_grid_color(&mut self, color: Option<Color32>) {
+        self.colors = PlotColors::Owner;
         self.backend.plot_mut().grid_color = color;
+    }
+
+    /// The background a row of this plot is drawn on, after taking this
+    /// frame's theme: every row reads it here, so one drawn before the plot
+    /// in a frame does not keep the previous theme's colours.
+    pub(crate) fn themed_background(&mut self, visuals: &egui::Visuals) -> Color32 {
+        self.follow_theme(visuals);
+        self.background_color()
+    }
+
+    /// [`Self::data_foreground_color`] after taking this frame's theme, for
+    /// what a row draws in it before the plot.
+    pub(crate) fn themed_data_foreground(&mut self, visuals: &egui::Visuals) -> Color32 {
+        self.follow_theme(visuals);
+        self.data_foreground_color()
+    }
+
+    /// Take the host theme's colours ([`ThemeColors::of_theme`]) while the
+    /// owner has set none. A colour that is no longer the one last written
+    /// was set by the owner, whatever path it took.
+    fn follow_theme(&mut self, visuals: &egui::Visuals) {
+        let PlotColors::Theme(written) = self.colors else {
+            return;
+        };
+        let plot = self.backend.plot_mut();
+        if ThemeColors::of(plot) != written {
+            self.colors = PlotColors::Owner;
+            return;
+        }
+        let theme = ThemeColors::of_theme(visuals);
+        theme.write(plot);
+        self.colors = PlotColors::Theme(theme);
     }
 
     pub fn data_background_color(&self) -> Color32 {
@@ -10069,6 +10193,11 @@ impl PlotWidget {
 
     pub fn foreground_color(&self) -> Color32 {
         self.backend.plot().foreground
+    }
+
+    /// The colour unset item colours draw in ([`Plot::data_foreground`]).
+    pub fn data_foreground_color(&self) -> Color32 {
+        self.backend.plot().data_foreground()
     }
 
     pub fn grid_color(&self) -> Option<Color32> {
@@ -12358,12 +12487,14 @@ impl PositionBar {
         &self,
         ui: &mut egui::Ui,
         plot_id: PlotId,
+        background: egui::Color32,
         shown: Option<[f64; 2]>,
         snapped: bool,
         extra: &[(&str, String)],
     ) {
         self.info.show_bar(
             ui,
+            background,
             egui::Id::unique(plot_id).with("position_bar"),
             shown,
             snapped,
@@ -12530,9 +12661,10 @@ impl Plot1D {
     /// `_positionWidget`).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         if self.position.visible {
+            let background = self.inner.themed_background(ui.visuals());
             let (shown, snapped) = self.position.displayed(&self.inner);
             self.position
-                .show(ui, self.inner.plot().id, shown, snapped, &[]);
+                .show(ui, self.inner.plot().id, background, shown, snapped, &[]);
         }
         let response = self.inner.show(ui);
         self.position.track(&response);
@@ -12781,7 +12913,7 @@ impl Plot1D {
             for k in 0..self.curves_rois.len() {
                 let CurveRoi { name, from, to } = self.curves_rois[k].clone();
                 let icr = name == "ICR";
-                let mut add = |x: f64, color: egui::Color32| {
+                let mut add = |x: f64, color: ItemColor| {
                     self.inner.add_marker(MarkerSpec {
                         x: Some(x),
                         y: None,
@@ -12799,14 +12931,14 @@ impl Plot1D {
                     })
                 };
                 let color = if icr {
-                    egui::Color32::BLACK
+                    ItemColor::UNSET
                 } else {
-                    egui::Color32::BLUE
+                    egui::Color32::BLUE.into()
                 };
                 let handles = CurvesRoiMarkers {
                     min: add(from, color),
                     max: add(to, color),
-                    middle: add(0.5 * (from + to), egui::Color32::YELLOW),
+                    middle: add(0.5 * (from + to), egui::Color32::YELLOW.into()),
                 };
                 self.curves_roi_markers.push(CurvesRoiMarkerSet {
                     handles,
@@ -13652,7 +13784,10 @@ impl HistogramWidget {
     /// rows with a 4 px margin (they show even with no histogram). Returns
     /// whether a control changed, so the caller re-reads the item.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self.plot.as_mut().map_or(egui::Color32::WHITE, |plot| {
+            plot.themed_background(ui.visuals())
+        });
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             let mut changed = false;
             let row = |height: f32| {
                 let fill = ui.visuals().panel_fill;
@@ -14909,18 +15044,22 @@ impl Plot2D {
         );
         let id = egui::Id::unique(self.inner.plot().id).with("mask_tools_dock");
         let hint = crate::widget::mask_tools::panel_hint(ui);
-        let response = crate::widget::dock::dock_widget(ui, id, "Mask", None, hint, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                crate::widget::mask_tools::MaskPanel::show(ui, |panel| {
-                    let state = self.inner.mask_panel_state();
-                    mask.set_enabled(state.panel_enabled());
-                    mask.pan_checked = self.inner.interaction_mode() == PlotInteractionMode::Pan;
-                    panel.enabled(state.panel_enabled(), |panel| {
-                        mask.show_tool_groups(panel);
-                        self.inner.show_mask_data_controls(panel, &mut mask, state);
+        let background = self.inner.themed_background(ui.visuals());
+        let response = crate::widget::palette::with_plot_palette(ui, background, |ui| {
+            crate::widget::dock::dock_widget(ui, id, "Mask", None, hint, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    crate::widget::mask_tools::MaskPanel::show(ui, |panel| {
+                        let state = self.inner.mask_panel_state();
+                        mask.set_enabled(state.panel_enabled());
+                        mask.pan_checked =
+                            self.inner.interaction_mode() == PlotInteractionMode::Pan;
+                        panel.enabled(state.panel_enabled(), |panel| {
+                            mask.show_tool_groups(panel);
+                            self.inner.show_mask_data_controls(panel, &mut mask, state);
+                        });
                     });
                 });
-            });
+            })
         });
         if std::mem::take(&mut mask.pan_requested) {
             self.inner.set_interaction_mode(PlotInteractionMode::Pan);
@@ -14936,10 +15075,11 @@ impl Plot2D {
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         self.show_mask_dock(ui);
         if self.position.visible {
+            let background = self.inner.themed_background(ui.visuals());
             let (shown, snapped) = self.position.displayed(&self.inner);
             let extra = self.position_extra(shown);
             self.position
-                .show(ui, self.inner.plot().id, shown, snapped, &extra);
+                .show(ui, self.inner.plot().id, background, shown, snapped, &extra);
         }
         let response = self.show_plot(ui);
         self.position.track(&response);
@@ -16771,8 +16911,9 @@ impl CompareImages {
     /// cursor, plus an `Align:` field summarising the SIFT affine when one is in
     /// effect ([`Self::transformation`], `AUTO` only), with the per-component
     /// breakdown on hover.
-    fn status_bar(&self, ui: &mut egui::Ui) {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let background = self.inner.themed_background(ui.visuals());
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields.
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -17728,7 +17869,14 @@ fn draw_scatter_profile_overlay(
     let t = plot.t;
     if let Some(item) = item {
         let shapes = scatter_slice_area_shapes(item, kind, geometry, color);
-        crate::widget::chrome::draw_shapes_from(painter, plot.frame, t, &shapes, true);
+        crate::widget::chrome::draw_shapes_from(
+            painter,
+            plot.frame,
+            t,
+            &shapes,
+            true,
+            plot.data_foreground,
+        );
     }
     // Only the slice ROIs follow `_DefaultScatterProfileSliceRoiMixIn._updateArea`.
     let slice = matches!(
@@ -17776,6 +17924,7 @@ fn draw_scatter_profile_overlay(
 struct OverlayPlot<'a> {
     frame: egui::Rect,
     t: &'a Transform,
+    data_foreground: Color32,
 }
 
 impl<'a> OverlayPlot<'a> {
@@ -17783,6 +17932,7 @@ impl<'a> OverlayPlot<'a> {
         Self {
             frame: response.response.rect,
             t: &response.transform,
+            data_foreground: response.data_foreground,
         }
     }
 }
@@ -17809,7 +17959,11 @@ fn profile_line_width(cross: bool) -> f32 {
 /// a segment, or the outline of a rectangle.
 fn draw_profile_line(
     painter: &egui::Painter,
-    OverlayPlot { frame, t }: OverlayPlot<'_>,
+    OverlayPlot {
+        frame,
+        t,
+        data_foreground,
+    }: OverlayPlot<'_>,
     roi: &Roi,
     width: f32,
     color: egui::Color32,
@@ -17824,7 +17978,7 @@ fn draw_profile_line(
             .with_line_width(width)
             .with_line_style(line_style.clone())
             .with_overlay(true);
-        crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true);
+        crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true, data_foreground);
     };
     match *roi {
         // silx markers: the path runs from the widget's edge
@@ -18052,6 +18206,7 @@ fn draw_profile_roi_overlay(
         plot.t,
         &profile_area_shapes(roi, geom, line_width, style.color),
         true,
+        plot.data_foreground,
     );
     draw_profile_roi_marks(painter, plot, roi, &style);
     draw_profile_roi_name(painter, plot.t, roi, style.name, style.color);
@@ -20830,7 +20985,8 @@ impl ScatterView {
             })
         });
         let id = egui::Id::unique(self.inner.plot().id).with("position_bar");
-        scatter_position_info(pick).show_bar(ui, id, self.cursor, true, &[]);
+        let background = self.inner.themed_background(ui.visuals());
+        scatter_position_info(pick).show_bar(ui, background, id, self.cursor, true, &[]);
     }
 
     /// Mask (or unmask) the scatter points inside the data-space rectangle with
@@ -20894,17 +21050,20 @@ impl ScatterView {
         }
         let points = Self::mask_points(&self.points, &self.colormap);
         let id = egui::Id::unique(self.inner.plot().id).with("scatter_mask_dock");
-        let response = crate::widget::dock::dock_widget(
-            ui,
-            id,
-            "Mask",
-            Some(crate::widget::dock::DockSide::Bottom),
-            // The bottom dock opens with a 260 px high panel.
-            egui::vec2(0.0, 260.0),
-            |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
-            },
-        );
+        let background = self.inner.themed_background(ui.visuals());
+        let response = crate::widget::palette::with_plot_palette(ui, background, |ui| {
+            crate::widget::dock::dock_widget(
+                ui,
+                id,
+                "Mask",
+                Some(crate::widget::dock::DockSide::Bottom),
+                // The bottom dock opens with a 260 px high panel.
+                egui::vec2(0.0, 260.0),
+                |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
+                },
+            )
+        });
         if response.close_clicked {
             self.mask_open = false;
         }
@@ -21012,7 +21171,8 @@ impl ScatterView {
         let pixel_histogram = &mut self.pixel_histogram;
         self.inner.tool_checked.colormap = self.colormap_dialog.open;
         let plot: &mut PlotWidget = &mut self.inner;
-        toolbar_row(ui, |ui| {
+        let background = plot.themed_background(ui.visuals());
+        toolbar_row(ui, background, |ui| {
             icons::toolbar_leading_grip(ui);
             InteractiveModeToolBar::new().draw(ui, plot, &mut out);
             icons::toolbar_separator(ui);
@@ -22291,7 +22451,7 @@ impl StackView {
         let [r, g, b, a] = colormap.cursor_color;
         self.inner.set_interaction_mode(PlotInteractionMode::Zoom);
         self.inner
-            .set_zoom_color(Some(Color32::from_rgba_unmultiplied(r, g, b, a)));
+            .set_zoom_color(Some(Color32::from_rgba_unmultiplied(r, g, b, a).into()));
         self.apply_colormap(colormap);
     }
 
@@ -22448,7 +22608,8 @@ impl StackView {
     /// silx `PlaneSelectionWidget`: "Axes selection:" and the plane combo, whose
     /// entries name the two displayed dimensions (`Dim1-Dim2` browses Dim0).
     fn plane_selection_ui(&mut self, ui: &mut egui::Ui) {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self.inner.themed_background(ui.visuals());
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             let first = self.first_stack_dimension;
             let name = |p: StackPerspective| {
                 let (y, x) = p.display_axes();
@@ -22505,7 +22666,8 @@ impl StackView {
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        crate::widget::palette::with_plot_palette(ui, |ui| {
+        let background = self.inner.themed_background(ui.visuals());
+        crate::widget::palette::with_plot_palette(ui, background, |ui| {
             if !self.options_visible {
                 return;
             }
@@ -22770,7 +22932,7 @@ mod tests {
             .build_ui(move |ui| {
                 let all = ui.max_rect();
                 ui.painter().rect_filled(all, 0.0, egui::Color32::WHITE);
-                bar.show(ui, 1, None, true, &[]);
+                bar.show(ui, 1, egui::Color32::WHITE, None, true, &[]);
                 let top = ui.available_rect_before_wrap().max.y;
                 let strip = egui::Rect::from_min_max(egui::pos2(all.min.x, top), all.max);
                 let font = egui::TextStyle::Body.resolve(ui.style());
@@ -22903,14 +23065,11 @@ mod tests {
 
     /// silx's CompareImages window has three toolbars (interactive mode,
     /// image, compare): a leading handle and one between each pair, the image
-    /// and compare toolbars one handle apart, not two. A handle is two columns
-    /// of six dots, 3px apart; the positions and the dots' grey are read off
-    /// silx's 700px-wide capture, from the toolbar's top left corner.
+    /// and compare toolbars one handle apart, not two. rsplot keeps the
+    /// handles' cells and draws no dots in them, so nothing outside the
+    /// buttons is darker than its row.
     #[test]
-    fn compare_images_toolbar_draws_the_grips_silx_draws() {
-        const COLUMNS: [u32; 6] = [5, 8, 87, 90, 268, 271];
-        const ROWS: [u32; 6] = [11, 14, 17, 20, 23, 26];
-        const GREY: [i32; 6] = [190, 190, 190, 189, 189, 189];
+    fn compare_images_toolbar_draws_no_grip_dots() {
         let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut cmp = super::CompareImages::new(&rs, 0);
@@ -22957,17 +23116,7 @@ mod tests {
                     .then_some((x, y))
             }));
         }
-        let silx: Vec<_> = ROWS.iter().flat_map(|&y| COLUMNS.map(|x| (x, y))).collect();
-        assert_eq!(dots, silx);
-        for (x, y) in dots {
-            let grey = GREY[ROWS.iter().position(|&r| r == y).unwrap()];
-            assert!((luma(x, y) - grey).abs() <= 3, "({x}, {y}) {}", luma(x, y));
-            // The light L right of and below each dot.
-            let ground = luma(x - 1, y);
-            for (dx, dy) in [(1, 0), (0, 1), (1, 1)] {
-                assert!(luma(x + dx, y + dy) > ground, "({x}, {y}) +({dx}, {dy})");
-            }
-        }
+        assert_eq!(dots, Vec::<(u32, u32)>::new());
     }
 
     /// silx `_setActiveItem` highlights whichever curve becomes active, also
@@ -23104,7 +23253,7 @@ mod tests {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.spacing_mut().window_margin = egui::Margin::ZERO;
             let top = ui.next_widget_position().y;
-            toolbar_row(ui, |ui| {
+            toolbar_row(ui, egui::Color32::WHITE, |ui| {
                 icons::icon_button(ui, "remove", false, true, "t");
             });
             height = ui.next_widget_position().y - top;
@@ -23205,7 +23354,7 @@ mod tests {
     fn toolbar_buttons_sit_4px_into_the_area() {
         let top = std::cell::Cell::new(f32::NAN);
         let _ = icons::textured_meshes(|ui| {
-            toolbar_row(ui, |ui| {
+            toolbar_row(ui, egui::Color32::WHITE, |ui| {
                 top.set(
                     icons::icon_button(ui, "remove", false, true, "t")
                         .rect
@@ -23221,7 +23370,7 @@ mod tests {
     fn toolbar_button_pitch_is_one_px_past_the_button() {
         let xs = std::cell::RefCell::new(Vec::new());
         let _ = icons::textured_meshes(|ui| {
-            toolbar_row(ui, |ui| {
+            toolbar_row(ui, egui::Color32::WHITE, |ui| {
                 for _ in 0..3 {
                     xs.borrow_mut().push(
                         icons::icon_button(ui, "remove", false, true, "t")
@@ -26541,7 +26690,16 @@ mod tests {
                 name: "",
                 line_style: line_style.clone(),
             };
-            draw_profile_roi_marks(painter, OverlayPlot { frame: t.area, t }, &roi, &style);
+            draw_profile_roi_marks(
+                painter,
+                OverlayPlot {
+                    frame: t.area,
+                    t,
+                    data_foreground: Color32::BLACK,
+                },
+                &roi,
+                &style,
+            );
         })
     }
 
@@ -26683,6 +26841,7 @@ mod tests {
                 OverlayPlot {
                     frame: t.area,
                     t: &inner,
+                    data_foreground: Color32::BLACK,
                 },
                 &Roi::HLine { y: 30.0 },
                 profile_line_width(false),
@@ -26784,7 +26943,7 @@ mod tests {
             (h[0].x.clone(), h[0].y.clone()),
             (vec![0.0, 2.0, 4.0, 6.0], vec![6.0; 4])
         );
-        assert!(h[0].fill && h[0].is_overlay && h[0].color == color);
+        assert!(h[0].fill && h[0].is_overlay && h[0].color == color.into());
         assert_eq!(h[0].line_style, LineStyle::Dashed);
         let v = shapes(
             ManagedKind::Roi(K::ScatterSliceV),
@@ -26877,7 +27036,11 @@ mod tests {
                 move |painter, t| {
                     draw_scatter_profile_overlay(
                         painter,
-                        OverlayPlot { frame: t.area, t },
+                        OverlayPlot {
+                            frame: t.area,
+                            t,
+                            data_foreground: Color32::BLACK,
+                        },
                         kind,
                         ManagedGeometry::Position(30.0),
                         egui::Color32::RED,
@@ -27040,7 +27203,7 @@ mod tests {
             assert_eq!(s.kind, ShapeKind::Polygon);
             assert!(s.fill && s.is_overlay);
             assert_eq!(s.line_style, LineStyle::Dashed);
-            assert_eq!(s.color, color);
+            assert_eq!(s.color, color.into());
         }
     }
 
@@ -27073,7 +27236,11 @@ mod tests {
                 painter.rect_filled(area, 0.0, egui::Color32::WHITE);
                 draw_profile_roi_overlay(
                     &painter,
-                    OverlayPlot { frame, t: &t },
+                    OverlayPlot {
+                        frame,
+                        t: &t,
+                        data_foreground: Color32::BLACK,
+                    },
                     &Roi::HRange { y: (33.5, 33.5) },
                     AREA_IMAGE,
                     1,

@@ -31,10 +31,11 @@ impl Shot {
         let [r, g, _] = self.px(x, y);
         (f32::from(r) - f32::from(g)) / 255.0
     }
-    /// Black coverage (0..1) over the dark background (channel sum 56).
-    fn dark(&self, x: f64, y: f64) -> f32 {
-        let sum: f32 = self.px(x, y).iter().map(|&v| f32::from(v)).sum();
-        (1.0 - sum / 56.0).clamp(0.0, 1.0)
+    /// White coverage (0..1) over the dark background (darkest channel 16):
+    /// error bars draw in the data foreground, white past a black foreground.
+    fn white(&self, x: f64, y: f64) -> f32 {
+        let least = self.px(x, y).into_iter().min().unwrap_or(0);
+        ((f32::from(least) - 16.0) / (255.0 - 16.0)).clamp(0.0, 1.0)
     }
 }
 
@@ -112,9 +113,9 @@ fn error_bars_span_their_asinh_interval() {
         c.y_error = Some(ErrorBars::Symmetric(5.0));
         p.add_curve_spec(c);
     });
-    assert!(s.dark(0.0, 13.0) > 0.5, "bar between 10 and 15");
-    assert!(s.dark(0.0, 6.0) > 0.5, "bar between 5 and 10");
-    assert!(s.dark(0.0, 20.0) < 0.1, "above the bar");
+    assert!(s.white(0.0, 13.0) > 0.5, "bar between 10 and 15");
+    assert!(s.white(0.0, 6.0) > 0.5, "bar between 5 and 10");
+    assert!(s.white(0.0, 20.0) < 0.1, "above the bar");
 }
 
 /// A two-column image whose cells meet at data x = 50, drawn on an asinh x

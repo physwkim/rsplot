@@ -8,7 +8,7 @@ fn spec(overlay: bool) -> ShapeSpec<'static> {
         x: &[0.0, 1.0],
         y: &[0.0, 1.0],
         kind: ShapeKind::Rectangle,
-        color: Color32::RED,
+        color: Color32::RED.into(),
         fill: false,
         overlay,
         line_style: LineStyle::Solid,

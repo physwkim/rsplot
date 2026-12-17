@@ -354,6 +354,9 @@ impl PlotInteractionMode {
 pub struct PlotResponse {
     pub response: egui::Response,
     pub transform: Transform,
+    /// The plot's [`Plot::data_foreground`] this frame: an unset item colour
+    /// ([`crate::ItemColor`]) drawn over the plot resolves to it.
+    pub data_foreground: egui::Color32,
     /// Index into `Plot::rois` of the region whose bounds changed this frame
     /// from an edge drag or whole-ROI translate, or `None` (`doc/design.md`
     /// §13 C3).
@@ -659,8 +662,15 @@ impl<'a> PlotView<'a> {
         });
         let bar_w = side_bar.as_ref().map_or(0.0, ColorBarWidget::column_width);
         let avail = ui.available_size();
-        let (rect, response) = ui.allocate_exact_size(
+        let (rect, space) = ui.allocate_exact_size(
             egui::vec2((avail.x - bar_w).max(0.0), avail.y),
+            Sense::hover(),
+        );
+        // The plot's state is keyed on its response id. The space's own id counts
+        // the widgets drawn before it, a position bar shown some frames among them.
+        let response = ui.interact(
+            space.rect,
+            egui::Id::unique(plot.id).with("plot"),
             Sense::click_and_drag(),
         );
         if let Some(bar) = &side_bar {
@@ -843,6 +853,7 @@ impl<'a> PlotView<'a> {
                     x_window: (transform.x.min, transform.x.max),
                     decimate_columns,
                     plot_id: plot.id,
+                    data_foreground: plot.data_foreground(),
                 },
             )
         };
@@ -879,6 +890,7 @@ impl<'a> PlotView<'a> {
                         &transform,
                         std::slice::from_ref(&plot.shapes[i]),
                         false,
+                        plot.data_foreground(),
                     );
                 }
                 BaseEntry::Line(i) => {
@@ -887,6 +899,7 @@ impl<'a> PlotView<'a> {
                         &transform,
                         std::slice::from_ref(&plot.lines()[i]),
                         false,
+                        plot.data_foreground(),
                     );
                 }
                 BaseEntry::Gpu(_) => unreachable!("GPU entries are grouped into runs above"),
@@ -1000,6 +1013,7 @@ impl<'a> PlotView<'a> {
                 rois: &plot.rois,
                 look: plot.look,
                 frame: rect,
+                data_foreground: plot.data_foreground(),
             },
             plot.roi_color,
             &style,
@@ -1032,6 +1046,7 @@ impl<'a> PlotView<'a> {
                     x_time_zone: plot.x_time_zone(),
                 }),
                 &plot.crosshair_style,
+                plot.data_foreground(),
             );
         }
 
@@ -1040,7 +1055,8 @@ impl<'a> PlotView<'a> {
         // — an unfilled dashed rectangle, not a solid fill
         // (PlotInteraction.py:430). Routed through the same selection-overlay
         // renderer as the draw-mode preview so both stay identical.
-        if let (Some(sel), Some(zoom_color)) = (zoomed_area, plot.zoom_color) {
+        let zoom_color = plot.zoom_color.map(|c| c.resolve(plot.data_foreground()));
+        if let (Some(sel), Some(zoom_color)) = (zoomed_area, zoom_color) {
             let corners = [
                 sel.left_top(),
                 sel.right_top(),
@@ -1052,13 +1068,11 @@ impl<'a> PlotView<'a> {
                 response.rect,
                 &corners,
                 true,
-                interaction::SelectionStyle::new(
-                    interaction::FillMode::None,
-                    crate::core::color::scale_alpha(zoom_color, 0.25),
-                ),
+                interaction::FillMode::None,
+                crate::core::color::scale_alpha(zoom_color, 0.25),
             );
         }
-        if let (Some(sel), Some(zoom_color)) = (selection, plot.zoom_color) {
+        if let (Some(sel), Some(zoom_color)) = (selection, zoom_color) {
             let corners = [
                 sel.left_top(),
                 sel.right_top(),
@@ -1070,13 +1084,15 @@ impl<'a> PlotView<'a> {
                 response.rect,
                 &corners,
                 true,
-                interaction::SelectionStyle::new(interaction::FillMode::None, zoom_color),
+                interaction::FillMode::None,
+                zoom_color,
             );
         }
 
         PlotResponse {
             response,
             transform,
+            data_foreground: plot.data_foreground(),
             roi_changed,
             roi_editing_started,
             roi_editing_finished,
@@ -1178,7 +1194,14 @@ impl<'a> PlotView<'a> {
             )
         };
         // Paint the in-progress preview overlay (the rubber band).
-        paint_draw_preview(ui.painter(), response.rect, &transform, draw, style);
+        paint_draw_preview(
+            ui.painter(),
+            response.rect,
+            &transform,
+            draw,
+            style.fill,
+            style.color.resolve(plot.data_foreground()),
+        );
 
         plot_response.draw_events = events;
 
@@ -1197,7 +1220,8 @@ fn draw_overlay(
     transform: &Transform,
     mode: interaction::DrawMode,
     points: &[(f64, f64)],
-    style: interaction::SelectionStyle,
+    fill: interaction::FillMode,
+    color: egui::Color32,
 ) {
     use interaction::DrawMode;
 
@@ -1214,7 +1238,7 @@ fn draw_overlay(
         mode,
         DrawMode::FreeHand | DrawMode::Line | DrawMode::HLine | DrawMode::VLine
     );
-    draw_selection_polygon(painter, frame, &pix, closed, style);
+    draw_selection_polygon(painter, frame, &pix, closed, fill, color);
 }
 
 /// Paint a selection-area overlay from screen-space polygon vertices `pix`:
@@ -1228,7 +1252,8 @@ fn draw_selection_polygon(
     frame: Rect,
     pix: &[Pos2],
     closed: bool,
-    style: interaction::SelectionStyle,
+    fill: interaction::FillMode,
+    color: egui::Color32,
 ) {
     use interaction::FillMode;
 
@@ -1238,8 +1263,8 @@ fn draw_selection_polygon(
 
     if closed && pix.len() >= 3 {
         // silx maps every `fill != "none"` to its hatch shader.
-        if style.fill != FillMode::None {
-            chrome::hatch_polygon(painter, frame, pix, style.color);
+        if fill != FillMode::None {
+            chrome::hatch_polygon(painter, frame, pix, color);
         }
     }
 
@@ -1249,7 +1274,7 @@ fn draw_selection_polygon(
         outline.push(outline[0]);
     }
     let dpi = crate::core::items::dots_per_inch(painter.ctx());
-    for shape in preview_outline_shapes(&outline, style.color, dpi) {
+    for shape in preview_outline_shapes(&outline, color, dpi) {
         painter.add(shape);
     }
 }
@@ -1313,15 +1338,16 @@ pub(crate) fn paint_draw_preview(
     frame: Rect,
     transform: &Transform,
     draw: &interaction::DrawState,
-    style: interaction::SelectionStyle,
+    fill: interaction::FillMode,
+    color: egui::Color32,
 ) {
     if let Some(points) = draw.preview() {
-        draw_overlay(painter, frame, transform, draw.mode(), &points, style);
+        draw_overlay(painter, frame, transform, draw.mode(), &points, fill, color);
         // Polygon close target around the first vertex (silx updateFirstPoint).
         if draw.mode() == interaction::DrawMode::Polygon
             && let Some(&first) = points.first()
         {
-            draw_polygon_first_point(painter, transform, first, style.color);
+            draw_polygon_first_point(painter, transform, first, color);
         }
     }
 }
@@ -6094,8 +6120,10 @@ mod tests {
         // only the ROI being created is shown, never the selection area.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
-        // The chrome is black by default, as is the selection colour.
-        plot.foreground = egui::Color32::RED;
+        // The selection area draws in the zoom colour, by default the
+        // foreground the chrome is drawn in: give it one of its own.
+        let selection = egui::Color32::from_rgb(1, 2, 3);
+        plot.zoom_color = Some(selection.into());
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon);
         let screen = egui::vec2(200.0, 200.0);
@@ -6105,7 +6133,6 @@ mod tests {
         let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, a));
         let b = area.center() + egui::vec2(30.0, 10.0);
         let colors = frame_stroke_colors(&ctx, &mut plot, mode, move_to(screen, b));
-        let selection = interaction::SelectionStyle::default().color;
         assert!(
             !colors.contains(&selection),
             "selection-area outline painted: {colors:?}"
@@ -6855,7 +6882,11 @@ mod tests {
         let b = area.center() + egui::vec2(20.0, 20.0);
         let _ = run_mode_frame(&ctx, plot, mode, press_at(screen, a));
         let colors = frame_stroke_colors(&ctx, plot, mode, move_to(screen, b));
-        let quarter = crate::core::color::scale_alpha(plot.zoom_color.expect("zoom colour"), 0.25);
+        let zoom = plot
+            .zoom_color
+            .expect("zoom colour")
+            .resolve(plot.data_foreground());
+        let quarter = crate::core::color::scale_alpha(zoom, 0.25);
         colors.iter().filter(|c| **c == quarter).count()
     }
 
@@ -6877,15 +6908,16 @@ mod tests {
 
     #[test]
     fn box_zoom_rubber_band_uses_the_silx_zoom_colour() {
-        // silx `setInteractiveMode(color="black")`; `color=None` draws no area.
+        // silx `setInteractiveMode(color="black")`: unset, black on a white
+        // plot; `color=None` draws no area.
         let black = egui::Color32::BLACK;
         let red = egui::Color32::from_rgb(200, 0, 0);
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        assert_eq!(plot.zoom_color, Some(black));
+        assert_eq!(plot.zoom_color, Some(crate::core::color::ItemColor::UNSET));
         assert!(rubber_band_strokes(&mut plot, black) > 0);
 
-        plot.zoom_color = Some(red);
+        plot.zoom_color = Some(red.into());
         assert!(rubber_band_strokes(&mut plot, red) > 0);
 
         plot.zoom_color = None;
@@ -7019,13 +7051,7 @@ mod tests {
         let tri = HATCH_TRI.map(|(x, y)| frame.min + egui::vec2(x, y));
         let color = egui::Color32::from_rgb(10, 20, 30);
         let out = ctx.run_headless(raw, |ui| {
-            draw_selection_polygon(
-                ui.painter(),
-                frame,
-                &tri,
-                true,
-                interaction::SelectionStyle::new(fill, color),
-            );
+            draw_selection_polygon(ui.painter(), frame, &tri, true, fill, color);
         });
         let mut lit = std::collections::BTreeSet::new();
         for c in &out.shapes {
@@ -7189,12 +7215,15 @@ mod tests {
         let input = interaction::DrawInput::from_pixel(&t, first);
         draw.on_press(input);
         draw.on_release(input);
-        let style = interaction::SelectionStyle::new(
-            interaction::FillMode::Hatch,
-            egui::Color32::from_rgb(200, 0, 0),
-        );
         let out = ctx.run_headless(screen_input(egui::vec2(200.0, 200.0)), |ui| {
-            paint_draw_preview(ui.painter(), Rect::NOTHING, &t, &draw, style);
+            paint_draw_preview(
+                ui.painter(),
+                Rect::NOTHING,
+                &t,
+                &draw,
+                interaction::FillMode::Hatch,
+                egui::Color32::from_rgb(200, 0, 0),
+            );
         });
         fn circles(s: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
             match s {
@@ -7462,10 +7491,10 @@ mod tests {
             let mut plot = Plot::new(0);
             plot.crosshair = true;
             plot.crosshair_style = GraphCursor {
-                color: cursor,
+                color: cursor.into(),
                 ..GraphCursor::default()
             };
-            plot.zoom_color = Some(zoom);
+            plot.zoom_color = Some(zoom.into());
             let mut draw = interaction::DrawState::new(interaction::DrawMode::Rectangle);
             let style = interaction::SelectionStyle::new(interaction::FillMode::None, preview);
             let mut frame = |plot: &mut Plot, raw| {

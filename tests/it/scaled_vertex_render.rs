@@ -38,10 +38,11 @@ impl Shot {
         let [r, g, _] = self.rgb(col, row);
         (r - g) / 255.0
     }
-    /// Black coverage (0..1) over the dark background (channel sum 56).
-    fn dark(&self, col: usize, row: usize) -> f64 {
-        let sum: f64 = self.rgb(col, row).iter().sum();
-        (1.0 - sum / 56.0).clamp(0.0, 1.0)
+    /// White coverage (0..1) over the dark background (darkest channel 16):
+    /// error bars draw in the data foreground, white past a black foreground.
+    fn white(&self, col: usize, row: usize) -> f64 {
+        let least = self.rgb(col, row).into_iter().fold(f64::MAX, f64::min);
+        ((least - 16.0) / (255.0 - 16.0)).clamp(0.0, 1.0)
     }
     /// The coverage-weighted centre of the pixels whose centres lie within
     /// `half` columns and rows of `at`.
@@ -246,7 +247,7 @@ fn y_error_caps_on_log_y_sit_on_gl_ends() {
         let want = s.to_px(0.0, revert(Scale::Log10, offset + f64::from(end)));
         // The cap beside the bar, clear of the bar itself.
         for side in [-3.0, 3.0] {
-            let got = s.centroid([want[0] + side, want[1]], [0.5, 6.0], Shot::dark)[1];
+            let got = s.centroid([want[0] + side, want[1]], [0.5, 6.0], Shot::white)[1];
             assert!(
                 (got - want[1]).abs() < 0.25,
                 "cap at row {got}, GL at {}",

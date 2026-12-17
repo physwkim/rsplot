@@ -2,6 +2,7 @@ use egui::Color32;
 use egui_wgpu::RenderState;
 
 use crate::core::backend::ItemHandle;
+use crate::core::color::ItemColor;
 use crate::core::plot::{DataMargins, PlotId};
 use crate::core::roi::Roi;
 use crate::core::transform::YAxis;
@@ -238,7 +239,7 @@ pub struct ProfileLabels {
 /// and vertical sub-profiles), which is why extraction returns a `Vec`.
 struct ProfileCurve {
     label: &'static str,
-    color: Color32,
+    color: ItemColor,
     x: Vec<f64>,
     y: Vec<f64>,
 }
@@ -312,7 +313,7 @@ fn profiles_for_roi(
                 .ok()
                 .map(|(x, y)| ProfileCurve {
                     label: "profile",
-                    color: Color32::YELLOW,
+                    color: Color32::YELLOW.into(),
                     x,
                     y,
                 })
@@ -324,7 +325,7 @@ fn profiles_for_roi(
                 .ok()
                 .map(|(x, y)| ProfileCurve {
                     label: "profile",
-                    color: Color32::YELLOW,
+                    color: Color32::YELLOW.into(),
                     x,
                     y,
                 })
@@ -336,7 +337,7 @@ fn profiles_for_roi(
             horizontal_profile_xy(width, height, data, row, line_width, method)
                 .map(|(x, y)| ProfileCurve {
                     label: "profile",
-                    color: Color32::YELLOW,
+                    color: Color32::YELLOW.into(),
                     x,
                     y,
                 })
@@ -348,7 +349,7 @@ fn profiles_for_roi(
             vertical_profile_xy(width, height, data, col, line_width, method)
                 .map(|(x, y)| ProfileCurve {
                     label: "profile",
-                    color: Color32::YELLOW,
+                    color: Color32::YELLOW.into(),
                     x,
                     y,
                 })
@@ -364,7 +365,7 @@ fn profiles_for_roi(
                 horizontal_profile_xy(width, height, data, cy, line_width, method).map(|(x, y)| {
                     ProfileCurve {
                         label: "h profile",
-                        color: Color32::YELLOW,
+                        color: Color32::YELLOW.into(),
                         x,
                         y,
                     }
@@ -373,7 +374,7 @@ fn profiles_for_roi(
                 vertical_profile_xy(width, height, data, cx, line_width, method).map(|(x, y)| {
                     ProfileCurve {
                         label: "v profile",
-                        color: Color32::from_rgb(0, 200, 255),
+                        color: Color32::from_rgb(0, 200, 255).into(),
                         x,
                         y,
                     }
@@ -413,7 +414,7 @@ fn directed_line_curves(
     let x = (0..y.len()).map(|i| size * i as f64 / last).collect();
     vec![ProfileCurve {
         label: "profile",
-        color: Color32::YELLOW,
+        color: Color32::YELLOW.into(),
         x,
         y,
     }]
@@ -443,7 +444,10 @@ pub struct ProfileWindow {
     /// Handles of the live profile curves. One for a line/range/rect ROI; two
     /// for a cross ROI (the horizontal and vertical sub-profiles). Rebuilt when
     /// the curve count changes between updates (silx `ProfileImageCrossROI`).
-    curve_handles: Vec<ItemHandle>,
+    /// Each keeps its colour: an unset one draws in [`Self::data_foreground`].
+    curve_handles: Vec<(ItemHandle, ItemColor)>,
+    /// The plot's data foreground the unset curve colours were last drawn in.
+    data_foreground: Color32,
     window: DetachedWindow,
     open: bool,
     /// Band width in pixels for the profile integration (silx
@@ -480,10 +484,12 @@ impl ProfileWindow {
             ..DataMargins::default()
         });
 
+        let data_foreground = plot.data_foreground_color();
         Self {
             plot,
             source: None,
             curve_handles: Vec::new(),
+            data_foreground,
             // silx: Qt's default size for the window's `Plot1D`.
             window: DetachedWindow::new(
                 egui::Id::unique(plot_id).with("profile_window"),
@@ -566,7 +572,7 @@ impl ProfileWindow {
     pub fn curve_legends(&self) -> Vec<String> {
         self.curve_handles
             .iter()
-            .filter_map(|&h| self.plot.item_legend(h).map(str::to_string))
+            .filter_map(|&(h, _)| self.plot.item_legend(h).map(str::to_string))
             .collect()
     }
 
@@ -579,7 +585,7 @@ impl ProfileWindow {
     /// open and empty (silx `ProfileWindow.setProfile(None)`).
     pub fn clear(&mut self) {
         self.source = None;
-        for handle in self.curve_handles.drain(..) {
+        for (handle, _) in self.curve_handles.drain(..) {
             self.plot.remove(handle);
         }
     }
@@ -724,14 +730,20 @@ impl ProfileWindow {
         self.plot.set_graph_x_label(labels.x_label.clone());
         self.plot
             .set_graph_y_label(labels.y_label.clone(), YAxis::Left);
-        self.set_curves(vec![ProfileCurve { label, color, x, y }]);
+        self.set_curves(vec![ProfileCurve {
+            label,
+            color: color.into(),
+            x,
+            y,
+        }]);
     }
 
     /// Display several precomputed curves `(legend, colour, x, y)` under one
     /// title and pair of axis labels (silx `ProfileWindow._setRgbaProfile`).
+    /// An unset colour draws in the plot's data foreground.
     pub fn set_profile_curves(
         &mut self,
-        curves: Vec<(&'static str, Color32, Vec<f64>, Vec<f64>)>,
+        curves: Vec<(&'static str, ItemColor, Vec<f64>, Vec<f64>)>,
         labels: &ProfileLabels,
     ) {
         if curves.first().is_none_or(|c| c.2.is_empty()) {
@@ -762,20 +774,20 @@ impl ProfileWindow {
         // When the curve count changes (line/range/rect ↔ cross), drop the old
         // handles so stale curves do not linger; otherwise update in place.
         if self.curve_handles.len() != curves.len() {
-            for handle in self.curve_handles.drain(..) {
+            for (handle, _) in self.curve_handles.drain(..) {
                 self.plot.remove(handle);
             }
         }
 
         for (i, c) in curves.into_iter().enumerate() {
-            if let Some(&handle) = self.curve_handles.get(i) {
-                let curve = CurveData::new(c.x, c.y, c.color);
-                self.plot.update_curve_data(handle, &curve);
+            let color = c.color.resolve(self.data_foreground);
+            if let Some(entry) = self.curve_handles.get_mut(i) {
+                entry.1 = c.color;
+                let curve = CurveData::new(c.x, c.y, color);
+                self.plot.update_curve_data(entry.0, &curve);
             } else {
-                let handle = self
-                    .plot
-                    .add_curve_with_legend(&c.x, &c.y, c.color, c.label);
-                self.curve_handles.push(handle);
+                let handle = self.plot.add_curve_with_legend(&c.x, &c.y, color, c.label);
+                self.curve_handles.push((handle, c.color));
             }
         }
         // Auto-scale limits based on data.
@@ -842,6 +854,16 @@ impl ProfileWindow {
             self.method = method;
             self.recompute();
         }
+        let data_foreground = self.plot.themed_data_foreground(ui.visuals());
+        if data_foreground != self.data_foreground {
+            self.data_foreground = data_foreground;
+            for &(handle, color) in &self.curve_handles {
+                if color == ItemColor::UNSET {
+                    self.plot
+                        .set_curve_color(handle, color.resolve(data_foreground));
+                }
+            }
+        }
         self.plot.show(ui);
     }
 
@@ -890,6 +912,39 @@ mod tests {
     fn window_opens_at_silx_default_size() {
         let w = window();
         assert_eq!(w.window.size(), egui::vec2(640.0, 536.0));
+    }
+
+    #[test]
+    fn an_unset_curve_follows_the_data_foreground_onto_a_dark_host() {
+        // silx draws the RGBA profile's level curve black on its white plot.
+        let mut w = window();
+        let xy = || (vec![0.0, 1.0], vec![0.0, 1.0]);
+        let (x, y) = xy();
+        let (rx, ry) = xy();
+        w.set_profile_curves(
+            vec![
+                ("level", ItemColor::UNSET, x, y),
+                ("red", Color32::RED.into(), rx, ry),
+            ],
+            &ProfileLabels::default(),
+        );
+        let color = |w: &ProfileWindow, i: usize| {
+            w.plot
+                .curve_data(w.curve_handles[i].0)
+                .expect("curve")
+                .color
+        };
+        assert_eq!(color(&w, 0), Color32::BLACK);
+        let mut h = egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| w.ui(ui));
+        h.ctx.set_visuals(egui::Visuals::dark());
+        h.run();
+        drop(h);
+        let fg = w.plot.data_foreground_color();
+        assert_ne!(fg, Color32::BLACK);
+        assert_eq!(color(&w, 0), fg);
+        assert_eq!(color(&w, 1), Color32::RED);
     }
 
     #[test]

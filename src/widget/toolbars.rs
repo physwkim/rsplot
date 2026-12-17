@@ -69,7 +69,8 @@ fn standalone(
     mut draw: impl FnMut(&mut egui::Ui, &mut PlotWidget, &mut ToolbarResponse),
 ) -> ToolbarResponse {
     let mut out = ToolbarResponse::default();
-    toolbar_row(ui, |ui| draw(ui, plot, &mut out));
+    let background = plot.themed_background(ui.visuals());
+    toolbar_row(ui, background, |ui| draw(ui, plot, &mut out));
     #[cfg(not(target_arch = "wasm32"))]
     plot.pump_print_dialog(ui);
     out
@@ -290,7 +291,8 @@ impl ScatterToolBar {
         let mut out = ToolbarResponse::default();
         let mut change = None;
         view.sync_colormap_action();
-        toolbar_row(ui, |ui| change = self.draw(ui, view, &mut out));
+        let background = view.themed_background(ui.visuals());
+        toolbar_row(ui, background, |ui| change = self.draw(ui, view, &mut out));
         if let Some(change) = change {
             view.apply_tool_change(change);
         }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::ink_edge::{clipped_area, outline};
 use super::{DEJAVU_SANS, Face, Raster, pair_kerning};
+use crate::widget::memo::{Memo, memo};
 
 /// An 8 bit coverage image, row 0 on top, the same crop silx makes: one blank
 /// column before the ink (none if it starts in column 0), one after, and one
@@ -95,8 +96,19 @@ pub(crate) struct PlacedGlyph {
 
 /// The [`GlyphImage`] of `glyphs`, each set on the 26.6 grid and given the
 /// area coverage FreeType's smooth rasteriser accumulates, cropped as silx
-/// crops. `None` for a glyph its face lacks or a text without ink.
+/// crops. `None` for a glyph its face lacks or a text without ink. A plot
+/// redraws the same texts every frame, so images are kept by their glyphs.
 pub(crate) fn rasterise(glyphs: &[PlacedGlyph]) -> Option<Arc<GlyphImage>> {
+    type Key = Vec<(Face, char, u32, u64, u64)>;
+    static CACHE: Memo<Key, Option<Arc<GlyphImage>>> = Memo::new();
+    let key = glyphs
+        .iter()
+        .map(|g| (g.face, g.c, g.ppem, g.x.to_bits(), g.baseline.to_bits()))
+        .collect();
+    memo(&CACHE, key, || rasterise_uncached(glyphs))
+}
+
+fn rasterise_uncached(glyphs: &[PlacedGlyph]) -> Option<Arc<GlyphImage>> {
     let rows = glyphs
         .iter()
         .map(|g| g.baseline.ceil().max(0.0) as usize + g.ppem as usize + 2)
@@ -161,4 +173,40 @@ pub(crate) fn rasterise(glyphs: &[PlacedGlyph]) -> Option<Arc<GlyphImage>> {
         left,
         ink_x: first_col - left,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn glyphs(x: f64) -> Vec<PlacedGlyph> {
+        "0.5"
+            .chars()
+            .enumerate()
+            .map(|(i, c)| PlacedGlyph {
+                face: Face::Regular,
+                c,
+                ppem: 13,
+                x: x + 8.0 * i as f64,
+                baseline: 12.0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_text_drawn_again_reuses_its_image() {
+        let first = rasterise(&glyphs(0.0)).unwrap();
+        let again = rasterise(&glyphs(0.0)).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(
+            first.coverage,
+            rasterise_uncached(&glyphs(0.0)).unwrap().coverage
+        );
+        let shifted = rasterise(&glyphs(0.25)).unwrap();
+        assert!(!Arc::ptr_eq(&first, &shifted));
+        assert_eq!(
+            shifted.coverage,
+            rasterise_uncached(&glyphs(0.25)).unwrap().coverage
+        );
+    }
 }

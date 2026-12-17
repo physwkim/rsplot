@@ -66,9 +66,13 @@ fn frame(button: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(button.center(), egui::Vec2::splat(10.0))
 }
 
+/// A plot's mask dock is one of its rows: a plot set white keeps it in the
+/// light palette under a dark host theme.
 #[test]
-fn the_dock_keeps_the_plot_palette_on_a_dark_host() {
-    let (mut h, _) = plot2d();
+fn the_mask_dock_takes_its_plot_palette_on_a_dark_host() {
+    let (mut h, plot) = plot2d();
+    plot.borrow_mut()
+        .set_background_colors(egui::Color32::WHITE, egui::Color32::WHITE);
     h.ctx.set_visuals(egui::Visuals::dark());
     h.run();
     let img = h.render().expect("headless wgpu render");
@@ -111,6 +115,36 @@ fn a_host_panel_sits_in_the_public_dock_frame_and_closes() {
     h.run();
     assert!(!*open.borrow());
     assert!(h.query_by_label("Tools").is_none());
+}
+
+/// A dock with no plot behind it is the host's: dark under a dark theme.
+#[test]
+fn a_host_dock_takes_the_host_theme() {
+    use rsplot::widget::dock::dock_widget;
+    let mut h = Harness::builder()
+        .with_accessibility_check(false)
+        .with_size(egui::vec2(1000.0, 620.0))
+        .with_pixels_per_point(1.0)
+        .with_theme(egui::Theme::Dark)
+        .renderer(WgpuTestRenderer::from_render_state(
+            crate::gpu::render_state(),
+        ))
+        .build_ui(|ui| {
+            dock_widget(
+                ui,
+                egui::Id::unique("host"),
+                "Tools",
+                Some(rsplot::widget::dock::DockSide::Right),
+                egui::vec2(200.0, 50.0),
+                |_| {},
+            );
+        });
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let close = h.get_by_label("Close").rect();
+    let p = img.get_pixel((close.min.x - 5.0) as u32, (close.min.y + 4.0) as u32);
+    let panel = egui::Visuals::dark().panel_fill;
+    assert_eq!([p[0], p[1], p[2]], [panel.r(), panel.g(), panel.b()]);
 }
 
 /// `QMainWindow` opens a dock at its content's `sizeHint` (which holds the

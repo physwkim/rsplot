@@ -821,7 +821,8 @@ fn navigation_toolbar_ui(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    crate::widget::palette::with_plot_palette(ui, |ui| {
+    let background = crate::widget::palette::theme_background(ui.visuals());
+    crate::widget::palette::with_plot_palette(ui, background, |ui| {
         ui.horizontal(|ui| navigation_controls(ui, current, len, play))
             .inner
     })
@@ -862,7 +863,8 @@ fn browser_row(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    crate::widget::palette::with_plot_palette(ui, |ui| {
+    let background = crate::widget::palette::theme_background(ui.visuals());
+    crate::widget::palette::with_plot_palette(ui, background, |ui| {
         let mut action = None;
         let caller_spacing =
             std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
@@ -2017,7 +2019,11 @@ impl ImageStack {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f32(self.play.interval()));
         }
-        if let Some(action) = navigation_toolbar_ui(ui, current, len, &mut self.play) {
+        let background = self.plot.themed_background(ui.visuals());
+        let action = crate::widget::palette::with_plot_palette(ui, background, |ui| {
+            navigation_toolbar_ui(ui, current, len, &mut self.play)
+        });
+        if let Some(action) = action {
             self.navigate(|nav| action.apply(nav));
         }
     }
