@@ -2,10 +2,13 @@
 //! (`BackendOpenGL.getDefaultFont`, BackendOpenGL.py:1187, which loads matplotlib's
 //! `sans-serif` file `DejaVuSans.ttf`). Bundled with its licence under
 //! `assets/fonts/` and registered additively into its own named family, so the
-//! application's own `FontDefinitions` are never replaced.
+//! application's own `FontDefinitions` are never replaced. The family falls
+//! back to the host's proportional fonts, as Qt falls back to the system's,
+//! so a character DejaVu Sans lacks (Hangul, CJK) is drawn by the font the
+//! host's own UI draws it with.
 
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-use egui::{Context, FontData, FontFamily, FontId};
+use egui::{Context, FontData, FontDefinitions, FontFamily, FontId, Id};
 
 const FAMILY_NAME: &str = "rsplot-dejavu-sans";
 /// Name of the font family drawing Qt-style bold labels (`<b>` in silx's
@@ -42,27 +45,83 @@ pub(crate) fn text_font(ctx: &Context) -> FontId {
 /// family cannot be laid out, so until it is active the proportional family stands
 /// in for that one pass and a repaint is requested.
 pub(crate) fn font_id(ctx: &Context, size: f32) -> FontId {
-    let registered = ctx.fonts(|f| f.families().contains(&family()));
-    if registered {
-        return FontId::new(size, family());
+    let (registered, missing) = ctx.fonts(|f| {
+        let defs = f.definitions();
+        (defs.families.contains_key(&family()), missing_fonts(defs))
+    });
+    if !missing.is_empty() {
+        let pass = FontsQueued(ctx.cumulative_pass_nr());
+        // A font added now is in the definitions only from the next pass.
+        if ctx.data(|d| d.get_temp::<FontsQueued>(Id::NULL)) != Some(pass) {
+            ctx.data_mut(|d| d.insert_temp(Id::NULL, pass));
+            for font in missing {
+                ctx.add_font(font);
+            }
+            ctx.request_repaint();
+        }
     }
-    let host_bold = ctx.fonts(|f| f.families().contains(&bold_family()));
-    let bundled = [
+    if registered {
+        FontId::new(size, family())
+    } else {
+        FontId::proportional(size)
+    }
+}
+
+/// The pass in which [`font_id`] last asked egui for its missing fonts.
+#[derive(Clone, Copy, PartialEq)]
+struct FontsQueued(u64);
+
+/// What rsplot's families lack in `defs`: the bundled DejaVu Sans faces, and
+/// after them each of the host's proportional fonts, under a name of the
+/// family's own (`add_font` passes over a name already defined). A bold
+/// family the host defined is its own and left as it is.
+fn missing_fonts(defs: &FontDefinitions) -> Vec<FontInsert> {
+    let host = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .map_or(&[][..], Vec::as_slice);
+    let mut missing = Vec::new();
+    for (own, data, family) in [
         (FAMILY_NAME, DEJAVU_SANS, family()),
         (BOLD_FAMILY_NAME, DEJAVU_SANS_BOLD, bold_family()),
-    ];
-    for (name, data, family) in bundled.into_iter().take(if host_bold { 1 } else { 2 }) {
-        ctx.add_font(FontInsert::new(
-            name,
-            FontData::from_static(data),
-            vec![InsertFontFamily {
-                family,
-                priority: FontPriority::Highest,
-            }],
-        ));
+    ] {
+        let list = defs.families.get(&family);
+        match list.and_then(|l| l.first()) {
+            None => missing.push(FontInsert::new(
+                own,
+                FontData::from_static(data),
+                vec![InsertFontFamily {
+                    family: family.clone(),
+                    priority: FontPriority::Highest,
+                }],
+            )),
+            Some(first) if first != own => continue,
+            Some(_) => {}
+        }
+        let list = list.map_or(&[][..], Vec::as_slice);
+        for name in host {
+            let present = list.iter().any(|n| {
+                n.strip_prefix(own)
+                    .and_then(|n| n.strip_prefix('/'))
+                    .is_some_and(|n| n == name)
+            });
+            if present {
+                continue;
+            }
+            let Some(data) = defs.font_data.get(name) else {
+                continue;
+            };
+            missing.push(FontInsert::new(
+                &format!("{own}/{name}"),
+                (**data).clone(),
+                vec![InsertFontFamily {
+                    family: family.clone(),
+                    priority: FontPriority::Lowest,
+                }],
+            ));
+        }
     }
-    ctx.request_repaint();
-    FontId::proportional(size)
+    missing
 }
 
 /// A DejaVu Sans Bold font of `size` logical pixels, with the same
@@ -472,6 +531,49 @@ mod tests {
         // plot family, narrower than the bundled DejaVu Bold.
         let (bold, regular) = settled(&ctx);
         assert!((bold - regular).abs() < 0.01, "{bold} vs {regular}");
+    }
+
+    /// ⌚: in egui's bundled emoji fonts, not in DejaVu Sans.
+    const EMOJI: char = '\u{231A}';
+
+    fn draws(ctx: &Context, font: impl Fn(&Context) -> FontId, c: char) -> bool {
+        let font = font(ctx);
+        ctx.fonts_mut(|f| f.has_glyph(&font, c))
+    }
+
+    #[test]
+    fn a_character_dejavu_lacks_is_drawn_by_the_hosts_font() {
+        let dejavu = skrifa::FontRef::new(DEJAVU_SANS).unwrap();
+        use skrifa::MetadataProvider;
+        assert!(dejavu.charmap().map(EMOJI).is_none());
+        let ctx = Context::default();
+        settled(&ctx);
+        assert!(draws(&ctx, |_| FontId::proportional(12.0), EMOJI));
+        assert!(draws(&ctx, |c| font_id(c, 12.0), EMOJI));
+        assert!(draws(&ctx, |c| bold_font_id(c, 12.0), EMOJI));
+        assert!(draws(&ctx, |c| font_id(c, 12.0), 'A'));
+    }
+
+    #[test]
+    fn a_font_the_host_adds_later_is_fallen_back_to_as_well() {
+        let ctx = Context::default();
+        let defaults = egui::FontDefinitions::default();
+        let mut defs = defaults.clone();
+        defs.families
+            .insert(FontFamily::Proportional, vec!["Ubuntu-Light".into()]);
+        ctx.set_fonts(defs);
+        settled(&ctx);
+        assert!(!draws(&ctx, |c| font_id(c, 12.0), EMOJI));
+        ctx.add_font(FontInsert::new(
+            "host-emoji",
+            (*defaults.font_data["NotoEmoji-Regular"]).clone(),
+            vec![InsertFontFamily {
+                family: FontFamily::Proportional,
+                priority: FontPriority::Lowest,
+            }],
+        ));
+        settled(&ctx);
+        assert!(draws(&ctx, |c| font_id(c, 12.0), EMOJI));
     }
 
     /// Baseline row of `rasterMathText("100")` (last ink row + 1, measured on
