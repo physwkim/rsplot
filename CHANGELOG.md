@@ -11,6 +11,15 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-21
+
+### Fixed
+
+- **rsplot**: plot text (titles, axis labels, legends) in Hangul, CJK or any
+  other script DejaVu Sans lacks is drawn in the host's own font instead of
+  as boxes: the plot font families fall back to the host's proportional
+  fonts, including ones the host adds later.
+
 ## [0.9.0] - 2026-12-17
 
 ### Breaking
@@ -807,7 +816,8 @@ instead of Qt `.ui` XML.
 - rsplot is now the root of a three-crate workspace; `rsdm` reaches egui/wgpu
   through `rsplot::egui` to keep a single egui/wgpu in the tree.
 
-[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/physwkim/rsplot/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/physwkim/rsplot/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/physwkim/rsplot/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/physwkim/rsplot/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/physwkim/rsplot/compare/v0.8.1...v0.8.2
